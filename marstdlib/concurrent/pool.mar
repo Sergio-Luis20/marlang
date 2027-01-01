@@ -7,7 +7,7 @@ import parent concurrent;
  * @see ThreadPool
  * @since 0.1.6
  */
-public class FutureHandle<T> {
+class FutureHandle<T> {
   private CountDownLatch latch;
   internal T resultVal;
   internal Throwable errorVal;
@@ -17,7 +17,7 @@ public class FutureHandle<T> {
     this.errorVal = null;
   }
 
-  public boolean isDone => latch.count == 0ul;
+  boolean isDone => latch.count == 0ul;
 
   internal void complete(T value) {
     resultVal = value;
@@ -34,7 +34,7 @@ public class FutureHandle<T> {
    *
    * @return The resulting `T` value.
    */
-  public T get() {
+  T get() {
     latch.wait();
     if (errorVal != null) {
       throw errorVal;
@@ -48,7 +48,7 @@ public class FutureHandle<T> {
    * @param timeout Maximum duration to wait before timing out.
    * @return A `Maybe<T>` containing the result if present, or `Maybe.none()` otherwise.
    */
-  public Maybe<T> getTimeout(Duration timeout) {
+  Maybe<T> getTimeout(Duration timeout) {
     if (!latch.waitTimeout(timeout)) {
       return Maybe<T>.none();
     }
@@ -67,7 +67,7 @@ public class FutureHandle<T> {
  * @see FutureHandle
  * @since 0.1.6
  */
-public class ThreadPool implements Executor, Closeable {
+class ThreadPool implements Executor, Closeable {
   private Channel<Runnable> tasks;
   private JoinHandle<boolean>[] workers;
   private boolean shutDown;
@@ -78,7 +78,7 @@ public class ThreadPool implements Executor, Closeable {
    * @param workerCount The worker count (`ulong`).
    * @throws IllegalArgumentException If threadPool workerCount must be > 0.
    */
-  public ThreadPool(ulong workerCount) {
+  ThreadPool(ulong workerCount) {
     if (workerCount == 0ul) {
       throw new IllegalArgumentException("ThreadPool workerCount must be > 0");
     }
@@ -86,7 +86,7 @@ public class ThreadPool implements Executor, Closeable {
     this.workers = new JoinHandle<boolean>[workerCount];
     this.shutDown = false;
 
-    for (ulong i = 0ul; i < workerCount; i++) {
+    for (ulong i = 0; i < workerCount; i++) {
       Channel<Runnable> q = this.tasks;
       this.workers[i] = spawn_run("mar-pool-\{i}", () -> {
         while (true) {
@@ -110,10 +110,10 @@ public class ThreadPool implements Executor, Closeable {
   }
 
   /** Number of worker OS threads in this pool. */
-  public ulong workerCount => workers.length;
+  ulong workerCount => workers.length;
 
   @Override
-  public void execute(Runnable task) {
+  void execute(Runnable task) {
     if (task == null) throw new NullPointerException("task must not be null.");
     tasks.send(task);
   }
@@ -125,7 +125,7 @@ public class ThreadPool implements Executor, Closeable {
    * @return The resulting `FutureHandle<T>` value.
    * @throws NullPointerException If task must not be null.
    */
-  public <T> FutureHandle<T> submit(Supplier<T> task) {
+  <T> FutureHandle<T> submit(Supplier<T> task) {
     if (task == null) throw new NullPointerException("task must not be null.");
     FutureHandle<T> fut = new FutureHandle<T>();
     execute(() -> {
@@ -139,30 +139,30 @@ public class ThreadPool implements Executor, Closeable {
   }
 
   /** Gracefully stops accepting new tasks and waits for queued tasks and workers to finish. */
-  public synchronized void shutdown() {
+  synchronized void shutdown() {
     if (shutDown) return;
     shutDown = true;
     tasks.close();
-    for (ulong i = 0ul; i < workers.length; i++) {
+    for (ulong i = 0; i < workers.length; i++) {
       workers[i].join();
     }
   }
 
   /** Immediately closes the queue, interrupts all worker threads, and joins them. */
-  public synchronized void shutdownNow() {
+  synchronized void shutdownNow() {
     if (shutDown) return;
     shutDown = true;
     tasks.close();
-    for (ulong i = 0ul; i < workers.length; i++) {
+    for (ulong i = 0; i < workers.length; i++) {
       workers[i].interrupt();
     }
-    for (ulong i = 0ul; i < workers.length; i++) {
+    for (ulong i = 0; i < workers.length; i++) {
       workers[i].join();
     }
   }
 
   @Override
-  public void close() {
+  void close() {
     shutdown();
   }
 }
@@ -173,14 +173,14 @@ public class ThreadPool implements Executor, Closeable {
  *
  * @since 0.1.6
  */
-public class ThreadScope implements Closeable {
+class ThreadScope implements Closeable {
   private ArrayList<JoinHandle<boolean>> handles;
   private boolean closed;
 
   /**
    * Constructs a new `ThreadScope` instance.
    */
-  public ThreadScope() {
+  ThreadScope() {
     this.handles = new ArrayList<JoinHandle<boolean>>(8);
     this.closed = false;
   }
@@ -192,7 +192,7 @@ public class ThreadScope implements Closeable {
    * @return The resulting `JoinHandle<boolean>` value.
    * @throws IllegalStateException If threadScope is already closed.
    */
-  public JoinHandle<boolean> spawn(Runnable task) {
+  JoinHandle<boolean> spawn(Runnable task) {
     if (closed) throw new IllegalStateException("ThreadScope is already closed");
     JoinHandle<boolean> h = spawn_run(task);
     handles.add(h);
@@ -200,19 +200,19 @@ public class ThreadScope implements Closeable {
   }
 
   /** Interrupts all threads currently tracked by this scope. */
-  public void interruptAll() {
-    for (ulong i = 0ul; i < handles.size(); i++) {
+  void interruptAll() {
+    for (ulong i = 0; i < handles.size(); i++) {
       handles[i].interrupt();
     }
   }
 
   /** Joins all tracked threads, propagating the first uncaught exception if any. */
   @Override
-  public void close() {
+  void close() {
     if (closed) return;
     closed = true;
     Throwable firstErr = null;
-    for (ulong i = 0ul; i < handles.size(); i++) {
+    for (ulong i = 0; i < handles.size(); i++) {
       try {
         handles[i].join();
       } catch (Throwable ex) {

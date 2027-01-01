@@ -3,11 +3,11 @@ import parent db;
 private class DriverRegistryState {
   private ArrayList<Driver> drivers;
 
-  public DriverRegistryState() {
+  DriverRegistryState() {
     this.drivers = new ArrayList<Driver>(4ul);
   }
 
-  public synchronized void register(Driver driver) {
+  synchronized void register(Driver driver) {
     if (driver == null) {
       throw new NullPointerException("driver must not be null.");
     }
@@ -19,9 +19,9 @@ private class DriverRegistryState {
     drivers.add(driver);
   }
 
-  public synchronized boolean unregister(Driver driver) {
+  synchronized boolean unregister(Driver driver) {
     if (driver == null) return false;
-    for (ulong i = 0ul; i < drivers.size(); i++) {
+    for (ulong i = 0; i < drivers.size(); i++) {
       if (drivers[i] === driver) {
         drivers.removeAt(i);
         return true;
@@ -30,11 +30,11 @@ private class DriverRegistryState {
     return false;
   }
 
-  public synchronized Driver[] list() {
+  synchronized Driver[] list() {
     return drivers.toArray();
   }
 
-  public synchronized Maybe<Driver> find(string url) {
+  synchronized Maybe<Driver> find(string url) {
     for (var d : drivers) {
       if (d.acceptsUrl(url)) {
         return some(d);
@@ -54,24 +54,24 @@ private const DriverRegistryState DB_DRIVER_REGISTRY = new DriverRegistryState()
  *
  * @since 0.1.7
  */
-public class DriverManager {
+class DriverManager {
   /** Registers `driver` (idempotent by reference identity). */
-  public static void registerDriver(Driver driver) {
+  static void registerDriver(Driver driver) {
     DB_DRIVER_REGISTRY.register(driver);
   }
 
   /** Unregisters a previously registered `driver`. */
-  public static boolean unregisterDriver(Driver driver) {
+  static boolean unregisterDriver(Driver driver) {
     return DB_DRIVER_REGISTRY.unregister(driver);
   }
 
   /** Returns a snapshot of all currently registered drivers. */
-  public static Driver[] registeredDrivers() {
+  static Driver[] registeredDrivers() {
     return DB_DRIVER_REGISTRY.list();
   }
 
   /** Looks up the first registered driver that accepts `url`. */
-  public static Maybe<Driver> findDriver(string url) {
+  static Maybe<Driver> findDriver(string url) {
     return DB_DRIVER_REGISTRY.find(url);
   }
 
@@ -80,7 +80,7 @@ public class DriverManager {
    *
    * @throws SqlException If no registered driver accepts `config.url`.
    */
-  public static Connection connect(ConnectionConfig config) {
+  static Connection connect(ConnectionConfig config) {
     if (config == null) {
       throw new NullPointerException("config must not be null.");
     }
@@ -92,7 +92,7 @@ public class DriverManager {
   }
 
   /** Opens a `Connection` for `url` with default `ConnectionConfig` settings. */
-  public static Connection connect(string url) {
+  static Connection connect(string url) {
     return connect(new ConnectionConfig(url));
   }
 }

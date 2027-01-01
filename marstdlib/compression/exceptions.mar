@@ -9,12 +9,12 @@ import parent compression;
  */
 class CompressionException extends IOException {
   /** Creates a `CompressionException` with the given diagnostic message. */
-  public CompressionException(string message) {
+  CompressionException(string message) {
     super(message);
   }
 
   /** Creates a `CompressionException` with a message and underlying cause. */
-  public CompressionException(string message, Throwable cause) {
+  CompressionException(string message, Throwable cause) {
     super(message, cause);
   }
 }

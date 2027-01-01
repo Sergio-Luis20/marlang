@@ -5,15 +5,15 @@ import parent logging;
  *
  * @since 0.1.7
  */
-public class LogRecord {
-  public const SystemTime timestamp;
-  public const LogLevel level;
-  public const string loggerName;
-  public const string message;
-  public const Throwable error;
-  public const ulong threadId;
+class LogRecord {
+  const SystemTime timestamp;
+  const LogLevel level;
+  const string loggerName;
+  const string message;
+  const Throwable error;
+  const ulong threadId;
 
-  public LogRecord(
+  LogRecord(
       SystemTime timestamp,
       LogLevel level,
       string loggerName,
@@ -35,7 +35,7 @@ public class LogRecord {
  *
  * @since 0.1.7
  */
-public interface LogFormatter {
+interface LogFormatter {
   string format(LogRecord rec);
 }
 
@@ -44,7 +44,7 @@ public interface LogFormatter {
  *
  * @since 0.1.7
  */
-public interface LogHandler {
+interface LogHandler {
   void handle(LogRecord rec);
   default void flush() {}
 }
@@ -58,7 +58,7 @@ public interface LogHandler {
  *
  * @since 0.1.7
  */
-public interface Logger {
+interface Logger {
   /** Hierarchical name of this logger (e.g. `"myapp.http.server"`). */
   string name();
 
@@ -143,6 +143,6 @@ public interface Logger {
  *
  * @since 0.1.7
  */
-public interface LoggerProvider {
+interface LoggerProvider {
   Logger getLogger(string name);
 }

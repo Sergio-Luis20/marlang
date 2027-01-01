@@ -5,21 +5,21 @@ import parent xml;
  *
  * @since 0.1.7
  */
-public struct XmlParseOptions {
+struct XmlParseOptions {
   /** Maximum element nesting depth (default `128`). */
-  public ulong maxDepth;
+  ulong maxDepth;
   /** Whether to retain whitespace-only text nodes between elements (default `false`). */
-  public boolean preserveWhitespaceText;
+  boolean preserveWhitespaceText;
   /** Whether to retain `<!-- ... -->` comment nodes in the DOM (default `true`). */
-  public boolean preserveComments;
+  boolean preserveComments;
 
-  public XmlParseOptions() {
+  XmlParseOptions() {
     this.maxDepth = 128ul;
     this.preserveWhitespaceText = false;
     this.preserveComments = true;
   }
 
-  public XmlParseOptions(ulong maxDepth, boolean preserveWhitespaceText, boolean preserveComments) {
+  XmlParseOptions(ulong maxDepth, boolean preserveWhitespaceText, boolean preserveComments) {
     this.maxDepth = maxDepth;
     this.preserveWhitespaceText = preserveWhitespaceText;
     this.preserveComments = preserveComments;
@@ -58,7 +58,7 @@ private class XmlReader {
   private ulong col;
   private XmlParseOptions opts;
 
-  public XmlReader(string input, XmlParseOptions opts) {
+  XmlReader(string input, XmlParseOptions opts) {
     this.src = input;
     this.buf = (const ubyte*) input.buffer;
     this.len = input.length;
@@ -90,14 +90,14 @@ private class XmlReader {
   private boolean startsWithAt(string lit) {
     if (pos + lit.length > len) return false;
     const ubyte* lb = (const ubyte*) lit.buffer;
-    for (ulong i = 0ul; i < lit.length; i++) {
+    for (ulong i = 0; i < lit.length; i++) {
       if (buf[pos + i] != lb[i]) return false;
     }
     return true;
   }
 
   private void advanceN(ulong count) {
-    for (ulong i = 0ul; i < count; i++) {
+    for (ulong i = 0; i < count; i++) {
       advance();
     }
   }
@@ -124,7 +124,7 @@ private class XmlReader {
     const ubyte* rb = (const ubyte*) raw.buffer;
     ulong rlen = raw.length;
     StringBuilder sb = new StringBuilder(rlen);
-    ulong i = 0ul;
+    ulong i = 0;
     while (i < rlen) {
       if (rb[i] != (ubyte) '&') {
         sb.appendBytes(rb, i, 1ul);
@@ -146,16 +146,16 @@ private class XmlReader {
       else if (ent == "apos") sb.append('\'');
       else if (ent.length >= 2ul && ((const ubyte*) ent.buffer)[0] == (ubyte) '#') {
         const ubyte* eb = (const ubyte*) ent.buffer;
-        uint cp = 0u32;
+        uint cp = 0;
         if (ent.length >= 3ul && (eb[1] == (ubyte) 'x' || eb[1] == (ubyte) 'X')) {
-          for (ulong k = 2ul; k < ent.length; k++) {
+          for (ulong k = 2; k < ent.length; k++) {
             int d = xml_hex_digit(eb[k]);
             if (d < 0) throw fail("Invalid hexadecimal character reference '&#\{ent};'");
             if (cp > 0x10FFFFu32) throw fail("Character reference out of Unicode range");
             cp = (cp << 4u32) | (uint) d;
           }
         } else {
-          for (ulong k = 1ul; k < ent.length; k++) {
+          for (ulong k = 1; k < ent.length; k++) {
             if (eb[k] < (ubyte) '0' || eb[k] > (ubyte) '9') {
               throw fail("Invalid decimal character reference '&#\{ent};'");
             }
@@ -347,7 +347,7 @@ private class XmlReader {
     if (enc != null) doc.encoding = enc!;
   }
 
-  public XmlDocument parseDocument() {
+  XmlDocument parseDocument() {
     skipWs();
     boolean hasDecl = false;
     string declData = "";
@@ -400,23 +400,23 @@ private class XmlReader {
 }
 
 /** Parses an XML 1.0 document (rejecting `<!DOCTYPE>`/`<!ENTITY>` for XXE safety). */
-public XmlDocument xml_parse(string text) {
+XmlDocument xml_parse(string text) {
   return xml_parse(text, XmlParseOptions());
 }
 
 /** Parses an XML 1.0 document using custom `XmlParseOptions`. */
-public XmlDocument xml_parse(string text, XmlParseOptions options) {
+XmlDocument xml_parse(string text, XmlParseOptions options) {
   XmlReader reader = new XmlReader(text, options);
   return reader.parseDocument();
 }
 
 /** Convenience shortcut returning the root `XmlNode` element directly. */
-public XmlNode xml_parse_element(string text) {
+XmlNode xml_parse_element(string text) {
   return xml_parse(text).root;
 }
 
 /** Attempts to parse `text` as XML, returning `Maybe.none()` on syntax/security error. */
-public Maybe<XmlDocument> xml_try_parse(string text) {
+Maybe<XmlDocument> xml_try_parse(string text) {
   try {
     return some(xml_parse(text));
   } catch (XmlException ignored) {
@@ -454,7 +454,7 @@ private class XmlStreamReader {
   private ulong col;
   private XmlParseOptions opts;
 
-  public XmlStreamReader(TextSource source, XmlParseOptions opts) {
+  XmlStreamReader(TextSource source, XmlParseOptions opts) {
     if (source == null) {
       throw new NullPointerException("source must not be null.");
     }
@@ -485,7 +485,7 @@ private class XmlStreamReader {
     }
     ulong rem = winLen - winPos;
     if (winPos > 0ul) {
-      for (ulong i = 0ul; i < rem; i++) {
+      for (ulong i = 0; i < rem; i++) {
         win[i] = win[winPos + i];
       }
       winPos = 0ul;
@@ -499,7 +499,7 @@ private class XmlStreamReader {
           eof = true;
           break;
         }
-        for (ulong i = 0ul; i < got; i++) {
+        for (ulong i = 0; i < got; i++) {
           win[winLen + i] = chunk[i];
         }
         winLen += got;
@@ -533,7 +533,7 @@ private class XmlStreamReader {
   }
 
   private void advanceN(ulong count) {
-    for (ulong i = 0ul; i < count; i++) {
+    for (ulong i = 0; i < count; i++) {
       advance();
     }
   }
@@ -542,7 +542,7 @@ private class XmlStreamReader {
     ulong need = asciiLit.length;
     if (!ensureAvail(need)) return false;
     const ubyte* lb = (const ubyte*) asciiLit.buffer;
-    for (ulong i = 0ul; i < need; i++) {
+    for (ulong i = 0; i < need; i++) {
       if ((uint) win[winPos + i] != (uint) lb[i]) return false;
     }
     return true;
@@ -570,7 +570,7 @@ private class XmlStreamReader {
     const ubyte* rb = (const ubyte*) raw.buffer;
     ulong rlen = raw.length;
     StringBuilder sb = new StringBuilder(rlen);
-    ulong i = 0ul;
+    ulong i = 0;
     while (i < rlen) {
       if (rb[i] != (ubyte) '&') {
         sb.appendBytes(rb, i, 1ul);
@@ -592,16 +592,16 @@ private class XmlStreamReader {
       else if (ent == "apos") sb.append('\'');
       else if (ent.length >= 2ul && ((const ubyte*) ent.buffer)[0] == (ubyte) '#') {
         const ubyte* eb = (const ubyte*) ent.buffer;
-        uint cp = 0u32;
+        uint cp = 0;
         if (ent.length >= 3ul && (eb[1] == (ubyte) 'x' || eb[1] == (ubyte) 'X')) {
-          for (ulong k = 2ul; k < ent.length; k++) {
+          for (ulong k = 2; k < ent.length; k++) {
             int d = xml_hex_digit(eb[k]);
             if (d < 0) throw fail("Invalid hexadecimal character reference '&#\{ent};'");
             if (cp > 0x10FFFFu32) throw fail("Character reference out of Unicode range");
             cp = (cp << 4u32) | (uint) d;
           }
         } else {
-          for (ulong k = 1ul; k < ent.length; k++) {
+          for (ulong k = 1; k < ent.length; k++) {
             if (eb[k] < (ubyte) '0' || eb[k] > (ubyte) '9') {
               throw fail("Invalid decimal character reference '&#\{ent};'");
             }
@@ -776,7 +776,7 @@ private class XmlStreamReader {
     throw fail("Unclosed XML element '<\{tagName}>'");
   }
 
-  public XmlDocument parseDocument() {
+  XmlDocument parseDocument() {
     skipWs();
     boolean hasDecl = false;
     string declData = "";
@@ -833,23 +833,23 @@ private class XmlStreamReader {
 }
 
 /** Incrementally parses an XXE-safe XML 1.0 document from a `TextSource` (any `mario.Reader`). */
-public XmlDocument xml_parse(TextSource source) {
+XmlDocument xml_parse(TextSource source) {
   return xml_parse(source, XmlParseOptions());
 }
 
 /** Incrementally parses an XML 1.0 document from a `TextSource` using custom options. */
-public XmlDocument xml_parse(TextSource source, XmlParseOptions options) {
+XmlDocument xml_parse(TextSource source, XmlParseOptions options) {
   XmlStreamReader reader = new XmlStreamReader(source, options);
   return reader.parseDocument();
 }
 
 /** Convenience shortcut returning the root `XmlNode` element directly from a `TextSource`. */
-public XmlNode xml_parse_element(TextSource source) {
+XmlNode xml_parse_element(TextSource source) {
   return xml_parse(source).root;
 }
 
 /** Attempts to incrementally parse XML from a `TextSource`, returning `Maybe.none()` on error. */
-public Maybe<XmlDocument> xml_try_parse(TextSource source) {
+Maybe<XmlDocument> xml_try_parse(TextSource source) {
   try {
     return some(xml_parse(source));
   } catch (XmlException ignored) {

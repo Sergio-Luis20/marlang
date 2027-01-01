@@ -8,35 +8,35 @@ internal class HashSetIterator<T> implements Iterator<T> {
   }
 
   @Override
-  public boolean hasNext() {
+  boolean hasNext() {
     return inner.hasNext();
   }
 
   @UnsafeCall
   @Override
-  public boolean hasNext() {
+  boolean hasNext() {
     return inner.hasNext();
   }
 
   @Override
-  public T next() {
+  T next() {
     return inner.next().key;
   }
 
   @UnsafeCall
   @Override
-  public T next() {
+  T next() {
     return inner.next().key;
   }
 
   @Override
-  public void remove() {
+  void remove() {
     inner.remove();
   }
 
   @UnsafeCall
   @Override
-  public void remove() {
+  void remove() {
     inner.remove();
   }
 }
@@ -59,23 +59,23 @@ class HashSet<T> implements Set<T>, Cloneable {
   private HashMap<T, boolean> map;
 
   /** Number of unique elements currently stored in this set. */
-  public ulong length => map.size();
+  ulong length => map.size();
 
   /** Allocated slot capacity of the internal hash table. */
-  public ulong capacity => map.capacity;
+  ulong capacity => map.capacity;
 
   /** Creates an empty `HashSet<T>` with the default capacity. */
-  public HashSet() {
+  HashSet() {
     this.map = new HashMap<T, boolean>();
   }
 
   /** Creates an empty `HashSet<T>` pre-sized for `expectedElements`. */
-  public HashSet(ulong expectedElements) {
+  HashSet(ulong expectedElements) {
     this.map = new HashMap<T, boolean>(expectedElements);
   }
 
   /** Creates a `HashSet<T>` initialized with all elements of `items`. */
-  public HashSet(T[] items) {
+  HashSet(T[] items) {
     this.map = new HashMap<T, boolean>(items.length);
     for (ulong i = 0; i < items.length; i++) {
       this.map.put(items[i], true);
@@ -83,7 +83,7 @@ class HashSet<T> implements Set<T>, Cloneable {
   }
 
   /** Creates a `HashSet<T>` initialized with all elements of `items`. */
-  public HashSet(Slice<T> items) {
+  HashSet(Slice<T> items) {
     this.map = new HashMap<T, boolean>(items.length);
     for (ulong i = 0; i < items.length; i++) {
       this.map.put(items[i], true);
@@ -91,7 +91,7 @@ class HashSet<T> implements Set<T>, Cloneable {
   }
 
   /** Creates a `HashSet<T>` initialized with all elements yielded by `other`. */
-  public HashSet(ReadOnlyIterable<T> other) {
+  HashSet(ReadOnlyIterable<T> other) {
     if (other == null) {
       throw new NullPointerException("other must not be null.");
     }
@@ -100,52 +100,52 @@ class HashSet<T> implements Set<T>, Cloneable {
   }
 
   /** Ensures the backing table can store at least `expectedElements` without rehashing. */
-  public void ensureCapacity(ulong expectedElements) {
+  void ensureCapacity(ulong expectedElements) {
     map.ensureCapacity(expectedElements);
   }
 
   @Override
-  public ulong size() {
+  ulong size() {
     return map.size();
   }
 
   @Override
-  public boolean isEmpty() {
+  boolean isEmpty() {
     return map.isEmpty();
   }
 
   @Override
-  public boolean contains(T value) {
+  boolean contains(T value) {
     return map.containsKey(value);
   }
 
   @Override
-  public boolean add(T value) {
+  boolean add(T value) {
     return map.putIfAbsent(value, true);
   }
 
   @Override
-  public boolean remove(T value) {
+  boolean remove(T value) {
     return map.remove(value).isPresent;
   }
 
   @Override
-  public void clear() {
+  void clear() {
     map.clear();
   }
 
   @Override
-  public T[] toArray() {
+  T[] toArray() {
     return map.keys();
   }
 
   @Override
-  public Iterator<T> iterator() {
+  Iterator<T> iterator() {
     return new HashSetIterator<T>(map.iterator());
   }
 
   @Override
-  public void forEach(Consumer<T> action) {
+  void forEach(Consumer<T> action) {
     if (action == null) {
       throw new NullPointerException("action must not be null.");
     }
@@ -157,7 +157,7 @@ class HashSet<T> implements Set<T>, Cloneable {
 
   @UnsafeCall
   @Override
-  public void forEach(Consumer<T> action) {
+  void forEach(Consumer<T> action) {
     if (action == null) {
       throw new NullPointerException("action must not be null.");
     }
@@ -168,7 +168,7 @@ class HashSet<T> implements Set<T>, Cloneable {
   }
 
   /** Returns a new `HashSet<T>` containing all elements from `this` and `other`. */
-  public HashSet<T> unite(ReadOnlyIterable<T> other) {
+  HashSet<T> unite(ReadOnlyIterable<T> other) {
     if (other == null) {
       throw new NullPointerException("other must not be null.");
     }
@@ -178,7 +178,7 @@ class HashSet<T> implements Set<T>, Cloneable {
   }
 
   /** Returns a new `HashSet<T>` containing only elements present in both `this` and `other`. */
-  public HashSet<T> intersect(ReadOnlySet<T> other) {
+  HashSet<T> intersect(ReadOnlySet<T> other) {
     if (other == null) {
       throw new NullPointerException("other must not be null.");
     }
@@ -204,7 +204,7 @@ class HashSet<T> implements Set<T>, Cloneable {
   }
 
   /** Returns a new `HashSet<T>` containing elements present in `this` but not in `other`. */
-  public HashSet<T> difference(ReadOnlySet<T> other) {
+  HashSet<T> difference(ReadOnlySet<T> other) {
     if (other == null) {
       throw new NullPointerException("other must not be null.");
     }
@@ -220,7 +220,7 @@ class HashSet<T> implements Set<T>, Cloneable {
   }
 
   /** Returns `true` if every element of `this` is also contained in `other`. */
-  public boolean isSubsetOf(ReadOnlySet<T> other) {
+  boolean isSubsetOf(ReadOnlySet<T> other) {
     if (other == null) {
       throw new NullPointerException("other must not be null.");
     }
@@ -237,7 +237,7 @@ class HashSet<T> implements Set<T>, Cloneable {
   }
 
   /** Returns `true` if `this` and `other` share no common elements. */
-  public boolean isDisjoint(ReadOnlySet<T> other) {
+  boolean isDisjoint(ReadOnlySet<T> other) {
     if (other == null) {
       throw new NullPointerException("other must not be null.");
     }
@@ -261,7 +261,7 @@ class HashSet<T> implements Set<T>, Cloneable {
 
   /** Returns a shallow copy of this `HashSet<T>`. */
   @Override
-  public HashSet<T> clone() {
+  HashSet<T> clone() {
     HashSet<T> copy = new HashSet<T>();
     copy.map = map.clone();
     return copy;

@@ -236,8 +236,19 @@ public final class LlvmTypeMapper {
     }
 
     public static EncodedBytes encodeUtf8NullTerminated(String text) {
-        byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
-        StringBuilder sb = new StringBuilder(bytes.length + 12);
+        return encodeBytesNullTerminated(text.getBytes(StandardCharsets.UTF_8));
+    }
+
+    public static EncodedBytes encodeBytesNullTerminated(byte[] bytes) {
+        return encodeBytesInternal(bytes, true);
+    }
+
+    public static EncodedBytes encodeRawBytes(byte[] bytes) {
+        return encodeBytesInternal(bytes, false);
+    }
+
+    private static EncodedBytes encodeBytesInternal(byte[] bytes, boolean nullTerminated) {
+        StringBuilder sb = new StringBuilder(bytes.length + 16);
         sb.append("c\"");
         for (byte b : bytes) {
             int unsigned = b & 0xFF;
@@ -247,7 +258,11 @@ public final class LlvmTypeMapper {
                 sb.append(String.format(Locale.ROOT, "\\%02X", unsigned));
             }
         }
-        sb.append("\\00\"");
-        return new EncodedBytes(sb.toString(), bytes.length + 1, bytes.length);
+        if (nullTerminated) {
+            sb.append("\\00");
+        }
+        sb.append('"');
+        int arrayLen = nullTerminated ? bytes.length + 1 : bytes.length;
+        return new EncodedBytes(sb.toString(), arrayLen, bytes.length);
     }
 }

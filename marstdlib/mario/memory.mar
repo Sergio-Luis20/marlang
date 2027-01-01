@@ -10,23 +10,23 @@ import parent mario;
  * @see ByteArrayInputStream
  * @since 0.1.2
  */
-public class ByteArrayOutputStream extends OutputStream {
+class ByteArrayOutputStream extends OutputStream {
   /** Default initial capacity in bytes. */
-  public static const ulong DEFAULT_INITIAL_CAPACITY = 64ul;
+  static const ulong DEFAULT_INITIAL_CAPACITY = 64;
 
   private ubyte[] buffer;
   private ulong count;
 
   /** Number of bytes currently written to this stream. */
-  public ulong size => count;
+  ulong size => count;
 
   /** Current allocated capacity of the internal buffer in bytes. */
-  public ulong capacity => buffer.length;
+  ulong capacity => buffer.length;
 
   /**
    * Creates an in-memory output stream with the default initial capacity (64 bytes).
    */
-  public ByteArrayOutputStream() {
+  ByteArrayOutputStream() {
     this(DEFAULT_INITIAL_CAPACITY);
   }
 
@@ -36,7 +36,7 @@ public class ByteArrayOutputStream extends OutputStream {
    * @param initialCapacity Initial capacity in bytes (must be greater than 0).
    * @throws IllegalArgumentException If `initialCapacity == 0`.
    */
-  public ByteArrayOutputStream(ulong initialCapacity) {
+  ByteArrayOutputStream(ulong initialCapacity) {
     super(-1, false);
     if (initialCapacity == 0) {
       throw new IllegalArgumentException("Initial capacity must be greater than 0");
@@ -78,7 +78,7 @@ public class ByteArrayOutputStream extends OutputStream {
    * @throws IOException If the stream is closed.
    */
   @Override
-  public synchronized ulong write(const byte* ptr, ulong offset, ulong length) {
+  synchronized ulong write(const byte* ptr, ulong offset, ulong length) {
     ensureOpen();
     if (length == 0) {
       return 0;
@@ -101,7 +101,7 @@ public class ByteArrayOutputStream extends OutputStream {
    * @throws IOException If the stream is closed.
    */
   @Override
-  public synchronized void writeByte(ubyte value) {
+  synchronized void writeByte(ubyte value) {
     ensureOpen();
     ensureCapacity(count + 1);
     buffer[count] = value;
@@ -111,7 +111,7 @@ public class ByteArrayOutputStream extends OutputStream {
   /**
    * Resets the byte count to zero without reallocating the internal buffer.
    */
-  public synchronized void reset() {
+  synchronized void reset() {
     ensureOpen();
     count = 0;
   }
@@ -123,7 +123,7 @@ public class ByteArrayOutputStream extends OutputStream {
    *          previously returned slices, as ARC retains the backing buffer.
    * @return Slice view of the written bytes (`0..size`).
    */
-  public synchronized Slice<ubyte> toSlice() {
+  synchronized Slice<ubyte> toSlice() {
     return buffer[0..count];
   }
 
@@ -132,7 +132,7 @@ public class ByteArrayOutputStream extends OutputStream {
    *
    * @return Copy of the written bytes.
    */
-  public synchronized ubyte[] toByteArray() {
+  synchronized ubyte[] toByteArray() {
     ubyte[] result = new ubyte[count];
     for (ulong i = 0; i < count; i++) {
       result[i] = buffer[i];
@@ -145,7 +145,7 @@ public class ByteArrayOutputStream extends OutputStream {
    *
    * @return String containing the written UTF-8 bytes.
    */
-  public synchronized string toString() {
+  synchronized string toString() {
     return string.fromBytes(buffer[0..count]);
   }
 
@@ -157,7 +157,7 @@ public class ByteArrayOutputStream extends OutputStream {
    * @throws IllegalArgumentException If `target` is `null`.
    * @throws IOException If writing to `target` fails.
    */
-  public synchronized ulong writeTo(OutputStream target) {
+  synchronized ulong writeTo(OutputStream target) {
     if (target == null) {
       throw new IllegalArgumentException("Target OutputStream cannot be null");
     }
@@ -168,12 +168,12 @@ public class ByteArrayOutputStream extends OutputStream {
   }
 
   @Override
-  public synchronized void flush() {
+  synchronized void flush() {
     ensureOpen();
   }
 
   @Override
-  public synchronized void close() {
+  synchronized void close() {
     closed = true;
   }
 }
@@ -185,18 +185,18 @@ public class ByteArrayOutputStream extends OutputStream {
  * @see ByteArrayOutputStream
  * @since 0.1.2
  */
-public class ByteArrayInputStream extends InputStream {
-  private Slice<ubyte> source;
+class ByteArrayInputStream extends InputStream {
+  private Slice<const ubyte> source;
   private ulong pos;
 
   /** Current read cursor position in bytes. */
-  public ulong position => pos;
+  ulong position => pos;
 
   /** Number of unread bytes remaining in this stream. */
-  public ulong remaining => pos < source.length ? source.length - pos : 0;
+  ulong remaining => pos < source.length ? source.length - pos : 0;
 
   @Override
-  public ulong available {
+  ulong available {
     get {
       ensureOpen();
       return remaining;
@@ -208,7 +208,7 @@ public class ByteArrayInputStream extends InputStream {
    *
    * @param data Source byte array to read from.
    */
-  public ByteArrayInputStream(ubyte[] data) {
+  ByteArrayInputStream(ubyte[] data) {
     super(-1, false);
     this.source = data[0..data.length];
     this.pos = 0;
@@ -219,7 +219,7 @@ public class ByteArrayInputStream extends InputStream {
    *
    * @param data Source slice view to read from.
    */
-  public ByteArrayInputStream(Slice<ubyte> data) {
+  ByteArrayInputStream(Slice<const ubyte> data) {
     super(-1, false);
     this.source = data;
     this.pos = 0;
@@ -243,7 +243,7 @@ public class ByteArrayInputStream extends InputStream {
    * @throws IOException If the stream is closed.
    */
   @Override
-  public synchronized ulong read(byte* ptr, ulong offset, ulong length) {
+  synchronized ulong read(byte* ptr, ulong offset, ulong length) {
     ensureOpen();
     if (length == 0 || pos >= source.length) {
       return 0;
@@ -268,7 +268,7 @@ public class ByteArrayInputStream extends InputStream {
    * @throws IOException If the stream is closed.
    */
   @Override
-  public synchronized ubyte? readByte() {
+  synchronized ubyte? readByte() {
     ensureOpen();
     if (pos >= source.length) {
       return null;
@@ -279,7 +279,7 @@ public class ByteArrayInputStream extends InputStream {
   }
 
   @Override
-  public synchronized ulong transferTo(OutputStream out) {
+  synchronized ulong transferTo(OutputStream out) {
     ensureOpen();
     if (out == null) {
       throw new IllegalArgumentException("Target OutputStream cannot be null");
@@ -296,13 +296,13 @@ public class ByteArrayInputStream extends InputStream {
   /**
    * Rewinds the read cursor back to the beginning of the stream.
    */
-  public synchronized void reset() {
+  synchronized void reset() {
     ensureOpen();
     pos = 0;
   }
 
   @Override
-  public synchronized void close() {
+  synchronized void close() {
     closed = true;
   }
 }

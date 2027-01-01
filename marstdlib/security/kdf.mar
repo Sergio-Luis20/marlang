@@ -11,7 +11,7 @@ import parent security;
  * @see hmac_verify
  * @since 0.1.6
  */
-public class Hmac {
+class Hmac {
   private HashAlgorithm alg;
   private Hasher innerHasher;
   private Hasher outerHasher;
@@ -24,7 +24,7 @@ public class Hmac {
    * @param alg The alg (`HashAlgorithm`).
    * @param key Key to look up or associate.
    */
-  public Hmac(HashAlgorithm alg, Slice<const ubyte> key) {
+  Hmac(HashAlgorithm alg, Slice<const ubyte> key) {
     this.alg = alg;
     this.innerHasher = new_hasher(alg);
     this.outerHasher = new_hasher(alg);
@@ -52,10 +52,10 @@ public class Hmac {
   }
 
   /** MAC output length in bytes. */
-  public ulong digestSize => innerHasher.digestSize();
+  ulong digestSize => innerHasher.digestSize();
 
   /** Resets the HMAC state for computing a new tag with the same key. */
-  public void reset() {
+  void reset() {
     innerHasher.reset();
     innerHasher.update(iPad);
   }
@@ -65,7 +65,7 @@ public class Hmac {
    *
    * @param data Input byte data.
    */
-  public void update(Slice<const ubyte> data) {
+  void update(Slice<const ubyte> data) {
     innerHasher.update(data);
   }
 
@@ -74,7 +74,7 @@ public class Hmac {
    *
    * @param text Input text string.
    */
-  public void update(string text) {
+  void update(string text) {
     innerHasher.update(text);
   }
 
@@ -83,7 +83,7 @@ public class Hmac {
    *
    * @return The resulting `ubyte[]` value.
    */
-  public ubyte[] digest() {
+  ubyte[] digest() {
     ubyte[] inner = innerHasher.digest();
     outerHasher.reset();
     outerHasher.update(oPad);
@@ -100,7 +100,7 @@ public class Hmac {
    * @param expectedTag The expected tag (`Slice<const ubyte>`).
    * @return `true` if the operation succeeded or matched, `false` otherwise.
    */
-  public boolean verify(Slice<const ubyte> expectedTag) {
+  boolean verify(Slice<const ubyte> expectedTag) {
     ubyte[] actual = digest();
     boolean ok = constant_time_equal(actual, expectedTag);
     secure_zero(actual);
@@ -108,7 +108,7 @@ public class Hmac {
   }
 
   /** Securely wipes the derived key pads from memory. */
-  public void wipe() {
+  void wipe() {
     secure_zero(iPad);
     secure_zero(oPad);
   }
@@ -122,7 +122,7 @@ public class Hmac {
  * @param data Input byte data.
  * @return The resulting `ubyte[]` value.
  */
-public ubyte[] hmac(HashAlgorithm alg, Slice<const ubyte> key, Slice<const ubyte> data) {
+ubyte[] hmac(HashAlgorithm alg, Slice<const ubyte> key, Slice<const ubyte> data) {
   Hmac m = new Hmac(alg, key);
   m.update(data);
   ubyte[] tag = m.digest();
@@ -137,7 +137,7 @@ public ubyte[] hmac(HashAlgorithm alg, Slice<const ubyte> key, Slice<const ubyte
  * @param data Input byte data.
  * @return The resulting `ubyte[]` value.
  */
-public ubyte[] hmac_sha1(Slice<const ubyte> key, Slice<const ubyte> data) {
+ubyte[] hmac_sha1(Slice<const ubyte> key, Slice<const ubyte> data) {
   return hmac(HashAlgorithm.SHA1, key, data);
 }
 
@@ -148,7 +148,7 @@ public ubyte[] hmac_sha1(Slice<const ubyte> key, Slice<const ubyte> data) {
  * @param data Input byte data.
  * @return The resulting `ubyte[]` value.
  */
-public ubyte[] hmac_sha256(Slice<const ubyte> key, Slice<const ubyte> data) {
+ubyte[] hmac_sha256(Slice<const ubyte> key, Slice<const ubyte> data) {
   return hmac(HashAlgorithm.SHA256, key, data);
 }
 
@@ -159,7 +159,7 @@ public ubyte[] hmac_sha256(Slice<const ubyte> key, Slice<const ubyte> data) {
  * @param data Input byte data.
  * @return The resulting `ubyte[]` value.
  */
-public ubyte[] hmac_sha384(Slice<const ubyte> key, Slice<const ubyte> data) {
+ubyte[] hmac_sha384(Slice<const ubyte> key, Slice<const ubyte> data) {
   return hmac(HashAlgorithm.SHA384, key, data);
 }
 
@@ -170,7 +170,7 @@ public ubyte[] hmac_sha384(Slice<const ubyte> key, Slice<const ubyte> data) {
  * @param data Input byte data.
  * @return The resulting `ubyte[]` value.
  */
-public ubyte[] hmac_sha512(Slice<const ubyte> key, Slice<const ubyte> data) {
+ubyte[] hmac_sha512(Slice<const ubyte> key, Slice<const ubyte> data) {
   return hmac(HashAlgorithm.SHA512, key, data);
 }
 
@@ -183,7 +183,7 @@ public ubyte[] hmac_sha512(Slice<const ubyte> key, Slice<const ubyte> data) {
  * @param expectedTag The expected tag (`Slice<const ubyte>`).
  * @return `true` if the operation succeeded or matched, `false` otherwise.
  */
-public boolean hmac_verify(HashAlgorithm alg, Slice<const ubyte> key, Slice<const ubyte> data, Slice<const ubyte> expectedTag) {
+boolean hmac_verify(HashAlgorithm alg, Slice<const ubyte> key, Slice<const ubyte> data, Slice<const ubyte> expectedTag) {
   ubyte[] actual = hmac(alg, key, data);
   boolean ok = constant_time_equal(actual, expectedTag);
   secure_zero(actual);
@@ -202,7 +202,7 @@ public boolean hmac_verify(HashAlgorithm alg, Slice<const ubyte> key, Slice<cons
  * @return The resulting `ubyte[]` value.
  * @since 0.1.6
  */
-public ubyte[] hkdf_extract(HashAlgorithm alg, Slice<const ubyte> salt, Slice<const ubyte> ikm) {
+ubyte[] hkdf_extract(HashAlgorithm alg, Slice<const ubyte> salt, Slice<const ubyte> ikm) {
   if (salt.length == 0) {
     ulong hashLen = new_hasher(alg).digestSize();
     ubyte[] zeroSalt = new ubyte[hashLen];
@@ -224,7 +224,7 @@ public ubyte[] hkdf_extract(HashAlgorithm alg, Slice<const ubyte> salt, Slice<co
  * @return The resulting `ubyte[]` value.
  * @since 0.1.6
  */
-public ubyte[] hkdf_expand(HashAlgorithm alg, Slice<const ubyte> prk, Slice<const ubyte> info, ulong outLen) {
+ubyte[] hkdf_expand(HashAlgorithm alg, Slice<const ubyte> prk, Slice<const ubyte> info, ulong outLen) {
   ulong hashLen = new_hasher(alg).digestSize();
   ulong maxLen = 255 * hashLen;
   if (outLen > maxLen) {
@@ -278,7 +278,7 @@ public ubyte[] hkdf_expand(HashAlgorithm alg, Slice<const ubyte> prk, Slice<cons
  * @param outLen The out len (`ulong`).
  * @return The resulting `ubyte[]` value.
  */
-public ubyte[] hkdf(HashAlgorithm alg, Slice<const ubyte> salt, Slice<const ubyte> ikm, Slice<const ubyte> info, ulong outLen) {
+ubyte[] hkdf(HashAlgorithm alg, Slice<const ubyte> salt, Slice<const ubyte> ikm, Slice<const ubyte> info, ulong outLen) {
   ubyte[] prk = hkdf_extract(alg, salt, ikm);
   ubyte[] okm = hkdf_expand(alg, prk, info, outLen);
   secure_zero(prk);
@@ -294,7 +294,7 @@ public ubyte[] hkdf(HashAlgorithm alg, Slice<const ubyte> salt, Slice<const ubyt
  * @param outLen The out len (`ulong`).
  * @return The resulting `ubyte[]` value.
  */
-public ubyte[] hkdf_sha256(Slice<const ubyte> salt, Slice<const ubyte> ikm, Slice<const ubyte> info, ulong outLen) {
+ubyte[] hkdf_sha256(Slice<const ubyte> salt, Slice<const ubyte> ikm, Slice<const ubyte> info, ulong outLen) {
   return hkdf(HashAlgorithm.SHA256, salt, ikm, info, outLen);
 }
 
@@ -307,7 +307,7 @@ public ubyte[] hkdf_sha256(Slice<const ubyte> salt, Slice<const ubyte> ikm, Slic
  * @param outLen The out len (`ulong`).
  * @return The resulting `ubyte[]` value.
  */
-public ubyte[] hkdf_sha384(Slice<const ubyte> salt, Slice<const ubyte> ikm, Slice<const ubyte> info, ulong outLen) {
+ubyte[] hkdf_sha384(Slice<const ubyte> salt, Slice<const ubyte> ikm, Slice<const ubyte> info, ulong outLen) {
   return hkdf(HashAlgorithm.SHA384, salt, ikm, info, outLen);
 }
 
@@ -326,7 +326,7 @@ public ubyte[] hkdf_sha384(Slice<const ubyte> salt, Slice<const ubyte> ikm, Slic
  * @return The resulting `ubyte[]` value.
  * @since 0.1.6
  */
-public ubyte[] pbkdf2(
+ubyte[] pbkdf2(
     HashAlgorithm alg,
     Slice<const ubyte> password,
     Slice<const ubyte> salt,
@@ -391,7 +391,7 @@ public ubyte[] pbkdf2(
  * @param outLen The out len (`ulong`).
  * @return The resulting `ubyte[]` value.
  */
-public ubyte[] pbkdf2_sha256(Slice<const ubyte> password, Slice<const ubyte> salt, uint iterations, ulong outLen) {
+ubyte[] pbkdf2_sha256(Slice<const ubyte> password, Slice<const ubyte> salt, uint iterations, ulong outLen) {
   return pbkdf2(HashAlgorithm.SHA256, password, salt, iterations, outLen);
 }
 
@@ -404,6 +404,6 @@ public ubyte[] pbkdf2_sha256(Slice<const ubyte> password, Slice<const ubyte> sal
  * @param outLen The out len (`ulong`).
  * @return The resulting `ubyte[]` value.
  */
-public ubyte[] pbkdf2_sha512(Slice<const ubyte> password, Slice<const ubyte> salt, uint iterations, ulong outLen) {
+ubyte[] pbkdf2_sha512(Slice<const ubyte> password, Slice<const ubyte> salt, uint iterations, ulong outLen) {
   return pbkdf2(HashAlgorithm.SHA512, password, salt, iterations, outLen);
 }

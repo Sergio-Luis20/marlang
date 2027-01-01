@@ -38,19 +38,19 @@ internal class LinkedHashMapIterator<K, V> implements Iterator<MapEntry<K, V>> {
   }
 
   @Override
-  public boolean hasNext() {
+  boolean hasNext() {
     checkForComodification();
     return cursor != null;
   }
 
   @UnsafeCall
   @Override
-  public boolean hasNext() {
+  boolean hasNext() {
     return cursor != null;
   }
 
   @Override
-  public MapEntry<K, V> next() {
+  MapEntry<K, V> next() {
     checkForComodification();
     if (cursor == null) {
       throw new NoSuchElementException("LinkedHashMap iterator exhausted");
@@ -63,7 +63,7 @@ internal class LinkedHashMapIterator<K, V> implements Iterator<MapEntry<K, V>> {
 
   @UnsafeCall
   @Override
-  public MapEntry<K, V> next() {
+  MapEntry<K, V> next() {
     if (cursor == null) {
       throw new NoSuchElementException("LinkedHashMap iterator exhausted");
     }
@@ -74,7 +74,7 @@ internal class LinkedHashMapIterator<K, V> implements Iterator<MapEntry<K, V>> {
   }
 
   @Override
-  public void remove() {
+  void remove() {
     checkForComodification();
     if (lastReturned == null) {
       throw new IllegalStateException("Cannot call remove() before next() or twice for the same element");
@@ -87,7 +87,7 @@ internal class LinkedHashMapIterator<K, V> implements Iterator<MapEntry<K, V>> {
 
   @UnsafeCall
   @Override
-  public void remove() {
+  void remove() {
     if (lastReturned == null) {
       throw new IllegalStateException("Cannot call remove() before next() or twice for the same element");
     }
@@ -111,9 +111,9 @@ internal class LinkedHashMapIterator<K, V> implements Iterator<MapEntry<K, V>> {
  * @since 0.1.6
  */
 class LinkedHashMap<K, V> implements Map<K, V>, Cloneable {
-  public static const ulong DEFAULT_INITIAL_CAPACITY = 16ul;
-  public static const ulong MAX_CAPACITY = 1ul << 62;
-  public static const ulong MAX_ENTRIES = (MAX_CAPACITY >> 2) * 3ul;
+  static const ulong DEFAULT_INITIAL_CAPACITY = 16;
+  static const ulong MAX_CAPACITY = 1ul << 62;
+  static const ulong MAX_ENTRIES = (MAX_CAPACITY >> 2) * 3ul;
 
   private LinkedHashNode<K, V>[] buckets;
   private LinkedHashNode<K, V> head;
@@ -123,10 +123,10 @@ class LinkedHashMap<K, V> implements Map<K, V>, Cloneable {
   internal ulong modCount;
 
   /** Number of entries currently stored in this map. */
-  public ulong length => count;
+  ulong length => count;
 
   /** Whether this map maintains access order (LRU) instead of insertion order. */
-  public boolean isAccessOrder => accessOrder;
+  boolean isAccessOrder => accessOrder;
 
   private static ulong capacityForEntries(ulong expectedEntries) {
     return hash_table_capacity_for(expectedEntries, DEFAULT_INITIAL_CAPACITY, MAX_ENTRIES, "LinkedHashMap");
@@ -147,12 +147,12 @@ class LinkedHashMap<K, V> implements Map<K, V>, Cloneable {
   }
 
   /** Creates an empty insertion-ordered `LinkedHashMap<K, V>`. */
-  public LinkedHashMap() {
+  LinkedHashMap() {
     this(0ul, false);
   }
 
   /** Creates an empty insertion-ordered `LinkedHashMap<K, V>` sized for `expectedEntries`. */
-  public LinkedHashMap(ulong expectedEntries) {
+  LinkedHashMap(ulong expectedEntries) {
     this(expectedEntries, false);
   }
 
@@ -160,7 +160,7 @@ class LinkedHashMap<K, V> implements Map<K, V>, Cloneable {
    * Creates an empty `LinkedHashMap<K, V>` with `expectedEntries` and explicit ordering mode:
    * `accessOrder == false` for insertion order, `accessOrder == true` for LRU access order.
    */
-  public LinkedHashMap(ulong expectedEntries, boolean accessOrder) {
+  LinkedHashMap(ulong expectedEntries, boolean accessOrder) {
     ulong cap = capacityForEntries(expectedEntries);
     this.buckets = new LinkedHashNode<K, V>[cap];
     this.head = null;
@@ -256,17 +256,17 @@ class LinkedHashMap<K, V> implements Map<K, V>, Cloneable {
   }
 
   @Override
-  public ulong size() {
+  ulong size() {
     return count;
   }
 
   @Override
-  public boolean isEmpty() {
+  boolean isEmpty() {
     return count == 0ul;
   }
 
   @Override
-  public V get(K key) {
+  V get(K key) {
     LinkedHashNode<K, V> n = findNode(key);
     if (n == null) {
       throw new NoSuchElementException("Key not found in LinkedHashMap");
@@ -276,12 +276,12 @@ class LinkedHashMap<K, V> implements Map<K, V>, Cloneable {
   }
 
   @Override
-  public void set(K key, V value) {
+  void set(K key, V value) {
     put(key, value);
   }
 
   @Override
-  public Maybe<V> tryGet(K key) {
+  Maybe<V> tryGet(K key) {
     LinkedHashNode<K, V> n = findNode(key);
     if (n == null) {
       return Maybe<V>();
@@ -291,7 +291,7 @@ class LinkedHashMap<K, V> implements Map<K, V>, Cloneable {
   }
 
   @Override
-  public Maybe<V> put(K key, V value) {
+  Maybe<V> put(K key, V value) {
     ulong h = hashOf(key);
     ulong idx = h & (buckets.length - 1ul);
     LinkedHashNode<K, V> cur = buckets[idx];
@@ -322,7 +322,7 @@ class LinkedHashMap<K, V> implements Map<K, V>, Cloneable {
   }
 
   @Override
-  public boolean putIfAbsent(K key, V value) {
+  boolean putIfAbsent(K key, V value) {
     if (findNode(key) != null) {
       return false;
     }
@@ -331,12 +331,12 @@ class LinkedHashMap<K, V> implements Map<K, V>, Cloneable {
   }
 
   @Override
-  public boolean containsKey(K key) {
+  boolean containsKey(K key) {
     return findNode(key) != null;
   }
 
   @Override
-  public boolean containsValue(V value) {
+  boolean containsValue(V value) {
     LinkedHashNode<K, V> cur = head;
     while (cur != null) {
       if (cur.value == value) {
@@ -348,7 +348,7 @@ class LinkedHashMap<K, V> implements Map<K, V>, Cloneable {
   }
 
   @Override
-  public Maybe<V> remove(K key) {
+  Maybe<V> remove(K key) {
     LinkedHashNode<K, V> n = findNode(key);
     if (n == null) {
       return Maybe<V>();
@@ -359,7 +359,7 @@ class LinkedHashMap<K, V> implements Map<K, V>, Cloneable {
   }
 
   @Override
-  public void clear() {
+  void clear() {
     LinkedHashNode<K, V> cur = head;
     head = null;
     tail = null;
@@ -370,7 +370,7 @@ class LinkedHashMap<K, V> implements Map<K, V>, Cloneable {
       cur.hashNext = null;
       cur = nxt;
     }
-    for (ulong i = 0ul; i < buckets.length; i++) {
+    for (ulong i = 0; i < buckets.length; i++) {
       buckets[i] = null;
     }
     count = 0ul;
@@ -378,7 +378,7 @@ class LinkedHashMap<K, V> implements Map<K, V>, Cloneable {
   }
 
   /** Returns the oldest (first) entry in iteration order, or `Maybe.none()` if empty. */
-  public Maybe<MapEntry<K, V>> firstEntry() {
+  Maybe<MapEntry<K, V>> firstEntry() {
     if (head == null) {
       return Maybe<MapEntry<K, V>>();
     }
@@ -386,7 +386,7 @@ class LinkedHashMap<K, V> implements Map<K, V>, Cloneable {
   }
 
   /** Returns the newest (last) entry in iteration order, or `Maybe.none()` if empty. */
-  public Maybe<MapEntry<K, V>> lastEntry() {
+  Maybe<MapEntry<K, V>> lastEntry() {
     if (tail == null) {
       return Maybe<MapEntry<K, V>>();
     }
@@ -394,7 +394,7 @@ class LinkedHashMap<K, V> implements Map<K, V>, Cloneable {
   }
 
   /** Removes and returns the oldest (first) entry, or `Maybe.none()` if empty. */
-  public Maybe<MapEntry<K, V>> pollFirstEntry() {
+  Maybe<MapEntry<K, V>> pollFirstEntry() {
     if (head == null) {
       return Maybe<MapEntry<K, V>>();
     }
@@ -404,7 +404,7 @@ class LinkedHashMap<K, V> implements Map<K, V>, Cloneable {
   }
 
   /** Removes and returns the newest (last) entry, or `Maybe.none()` if empty. */
-  public Maybe<MapEntry<K, V>> pollLastEntry() {
+  Maybe<MapEntry<K, V>> pollLastEntry() {
     if (tail == null) {
       return Maybe<MapEntry<K, V>>();
     }
@@ -414,9 +414,9 @@ class LinkedHashMap<K, V> implements Map<K, V>, Cloneable {
   }
 
   @Override
-  public K[] keys() {
+  K[] keys() {
     K[] out = new K[count];
-    ulong i = 0ul;
+    ulong i = 0;
     LinkedHashNode<K, V> cur = head;
     while (cur != null) {
       out[i] = cur.key;
@@ -427,9 +427,9 @@ class LinkedHashMap<K, V> implements Map<K, V>, Cloneable {
   }
 
   @Override
-  public V[] values() {
+  V[] values() {
     V[] out = new V[count];
-    ulong i = 0ul;
+    ulong i = 0;
     LinkedHashNode<K, V> cur = head;
     while (cur != null) {
       out[i] = cur.value;
@@ -440,9 +440,9 @@ class LinkedHashMap<K, V> implements Map<K, V>, Cloneable {
   }
 
   @Override
-  public MapEntry<K, V>[] entries() {
+  MapEntry<K, V>[] entries() {
     MapEntry<K, V>[] out = new MapEntry<K, V>[count];
-    ulong i = 0ul;
+    ulong i = 0;
     LinkedHashNode<K, V> cur = head;
     while (cur != null) {
       out[i] = MapEntry<K, V>(cur.key, cur.value);
@@ -453,12 +453,12 @@ class LinkedHashMap<K, V> implements Map<K, V>, Cloneable {
   }
 
   @Override
-  public Iterator<MapEntry<K, V>> iterator() {
+  Iterator<MapEntry<K, V>> iterator() {
     return new LinkedHashMapIterator<K, V>(this, head);
   }
 
   @Override
-  public LinkedHashMap<K, V> clone() {
+  LinkedHashMap<K, V> clone() {
     LinkedHashMap<K, V> copy = new LinkedHashMap<K, V>(count, accessOrder);
     LinkedHashNode<K, V> cur = head;
     while (cur != null) {

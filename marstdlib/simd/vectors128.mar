@@ -9,26 +9,26 @@ import parent simd;
  */
 struct U8x16 {
   /** Number of lanes in this vector (`16`). */
-  public static const ulong LANES = 16ul;
+  static const ulong LANES = 16;
 
   /** Underlying contiguous lane storage. */
-  public ubyte[16] lanes;
+  ubyte[16] lanes;
 
   /** Creates a zero-initialized `U8x16` vector. */
   @Inline(InlineMode.ALWAYS)
-  public static U8x16 zero() {
+  static U8x16 zero() {
     return __simd_u8x16_splat(0u8);
   }
 
   /** Broadcasts scalar `value` into all `16` lanes. */
   @Inline(InlineMode.ALWAYS)
-  public static U8x16 splat(ubyte value) {
+  static U8x16 splat(ubyte value) {
     return __simd_u8x16_splat(value);
   }
 
   /** Performs an unaligned SIMD load of `16` `ubyte` elements from `ptr`. */
   @Inline(InlineMode.ALWAYS)
-  public static U8x16 load(const ubyte* ptr) {
+  static U8x16 load(const ubyte* ptr) {
     return __simd_u8x16_load(ptr);
   }
 
@@ -38,7 +38,7 @@ struct U8x16 {
    * @throws IndexOutOfBoundsException If `src.length < 16`.
    */
   @Inline(InlineMode.ALWAYS)
-  public static U8x16 load(Slice<const ubyte> src) {
+  static U8x16 load(Slice<const ubyte> src) {
     if (src.length < 16ul) {
       throw new IndexOutOfBoundsException("U8x16.load requires at least 16 elements");
     }
@@ -47,7 +47,7 @@ struct U8x16 {
 
   /** Performs an unaligned SIMD store of all `16` lanes to `ptr`. */
   @Inline(InlineMode.ALWAYS)
-  public void store(ubyte* ptr) {
+  void store(ubyte* ptr) {
     __simd_u8x16_store(ptr, *this);
   }
 
@@ -57,7 +57,7 @@ struct U8x16 {
    * @throws IndexOutOfBoundsException If `dst.length < 16`.
    */
   @Inline(InlineMode.ALWAYS)
-  public void store(Slice<ubyte> dst) {
+  void store(Slice<ubyte> dst) {
     if (dst.length < 16ul) {
       throw new IndexOutOfBoundsException("U8x16.store requires at least 16 elements");
     }
@@ -66,16 +66,16 @@ struct U8x16 {
 
   /** Returns lane `index` (`0 <= index < 16`). */
   @Inline(InlineMode.ALWAYS)
-  public ubyte get(ulong index) {
+  ubyte get(ulong index) {
     if (index >= 16ul) {
       throw new IndexOutOfBoundsException("U8x16 lane index out of bounds");
     }
     return lanes[index];
   }
 
-  @Inline(InlineMode.ALWAYS) public U8x16 add(U8x16 other) { return __simd_u8x16_add(*this, other); }
-  @Inline(InlineMode.ALWAYS) public U8x16 sub(U8x16 other) { return __simd_u8x16_sub(*this, other); }
-  @Inline(InlineMode.ALWAYS) public U8x16 mul(U8x16 other) { return __simd_u8x16_mul(*this, other); }
+  @Inline(InlineMode.ALWAYS) U8x16 add(U8x16 other) { return __simd_u8x16_add(*this, other); }
+  @Inline(InlineMode.ALWAYS) U8x16 sub(U8x16 other) { return __simd_u8x16_sub(*this, other); }
+  @Inline(InlineMode.ALWAYS) U8x16 mul(U8x16 other) { return __simd_u8x16_mul(*this, other); }
   /**
    * Safe lane-wise integer division.
    *
@@ -84,7 +84,7 @@ struct U8x16 {
    * raw LLVM `udiv` without zero checks (caller guarantees all divisor lanes are non-zero).
    */
   @Inline(InlineMode.ALWAYS)
-  public U8x16 div(U8x16 other) {
+  U8x16 div(U8x16 other) {
     if (other.eq(zero()).any) {
       throw new ArithmeticException("U8x16.div: integer division by zero");
     }
@@ -94,13 +94,13 @@ struct U8x16 {
   /** Unchecked raw LLVM `udiv` inside `unsafe { ... }` (UB if any divisor lane is `0`). */
   @UnsafeCall
   @Inline(InlineMode.ALWAYS)
-  public U8x16 div(U8x16 other) {
+  U8x16 div(U8x16 other) {
     return __simd_u8x16_div(*this, other);
   }
 
   /** Total branchless wrapping division: lanes with divisor `0` yield `0` (never throws, never UB). */
   @Inline(InlineMode.ALWAYS)
-  public U8x16 divWrap(U8x16 other) {
+  U8x16 divWrap(U8x16 other) {
     SimdMask isZ = other.eq(zero());
     U8x16 safeDiv = splat(1u8).select(isZ, other);
     return zero().select(isZ, __simd_u8x16_div(*this, safeDiv));
@@ -108,30 +108,30 @@ struct U8x16 {
 
   /** Total branchless saturating/clamping division: lanes with divisor `0` yield `0` (never throws, never UB). */
   @Inline(InlineMode.ALWAYS)
-  public U8x16 divSat(U8x16 other) {
+  U8x16 divSat(U8x16 other) {
     return divWrap(other);
   }
-  @Inline(InlineMode.ALWAYS) public U8x16 min(U8x16 other) { return __simd_u8x16_min(*this, other); }
-  @Inline(InlineMode.ALWAYS) public U8x16 max(U8x16 other) { return __simd_u8x16_max(*this, other); }
-  @Inline(InlineMode.ALWAYS) public U8x16 addSat(U8x16 other) { return __simd_u8x16_add_sat(*this, other); }
-  @Inline(InlineMode.ALWAYS) public U8x16 subSat(U8x16 other) { return __simd_u8x16_sub_sat(*this, other); }
-  @Inline(InlineMode.ALWAYS) public U8x16 and(U8x16 other) { return __simd_u8x16_and(*this, other); }
-  @Inline(InlineMode.ALWAYS) public U8x16 or(U8x16 other) { return __simd_u8x16_or(*this, other); }
-  @Inline(InlineMode.ALWAYS) public U8x16 xor(U8x16 other) { return __simd_u8x16_xor(*this, other); }
-  @Inline(InlineMode.ALWAYS) public U8x16 not() { return __simd_u8x16_not(*this); }
+  @Inline(InlineMode.ALWAYS) U8x16 min(U8x16 other) { return __simd_u8x16_min(*this, other); }
+  @Inline(InlineMode.ALWAYS) U8x16 max(U8x16 other) { return __simd_u8x16_max(*this, other); }
+  @Inline(InlineMode.ALWAYS) U8x16 addSat(U8x16 other) { return __simd_u8x16_add_sat(*this, other); }
+  @Inline(InlineMode.ALWAYS) U8x16 subSat(U8x16 other) { return __simd_u8x16_sub_sat(*this, other); }
+  @Inline(InlineMode.ALWAYS) U8x16 and(U8x16 other) { return __simd_u8x16_and(*this, other); }
+  @Inline(InlineMode.ALWAYS) U8x16 or(U8x16 other) { return __simd_u8x16_or(*this, other); }
+  @Inline(InlineMode.ALWAYS) U8x16 xor(U8x16 other) { return __simd_u8x16_xor(*this, other); }
+  @Inline(InlineMode.ALWAYS) U8x16 not() { return __simd_u8x16_not(*this); }
   /**
    * Safe lane-wise shift left using wrap/mask semantics (`shift & 7`).
    *
    * @apiNote Inside `unsafe { ... }`, the `@UnsafeCall` sibling emits an unmasked
    * LLVM `shl` (caller guarantees `shift < 8`).
    */
-  @Inline(InlineMode.ALWAYS) public U8x16 shl(uint shift) { return __simd_u8x16_shl(*this, shift); }
+  @Inline(InlineMode.ALWAYS) U8x16 shl(uint shift) { return __simd_u8x16_shl(*this, shift); }
   /** Unchecked raw LLVM `shl` inside `unsafe { ... }` (UB/poison if `shift >= 8`). */
-  @UnsafeCall @Inline(InlineMode.ALWAYS) public U8x16 shl(uint shift) { return __simd_u8x16_shl_unchecked(*this, shift); }
+  @UnsafeCall @Inline(InlineMode.ALWAYS) U8x16 shl(uint shift) { return __simd_u8x16_shl_unchecked(*this, shift); }
   /** Explicit wrap/mask shift left (`shift & 7`), guaranteed safe even inside `unsafe`. */
-  @Inline(InlineMode.ALWAYS) public U8x16 shlWrap(uint shift) { return __simd_u8x16_shl(*this, shift); }
+  @Inline(InlineMode.ALWAYS) U8x16 shlWrap(uint shift) { return __simd_u8x16_shl(*this, shift); }
   /** Clamping/saturating shift left: returns `zero()` when `shift >= 8`. */
-  @Inline(InlineMode.ALWAYS) public U8x16 shlClamp(uint shift) { return shift >= 8u32 ? zero() : __simd_u8x16_shl(*this, shift); }
+  @Inline(InlineMode.ALWAYS) U8x16 shlClamp(uint shift) { return shift >= 8u32 ? zero() : __simd_u8x16_shl(*this, shift); }
 
   /**
    * Safe lane-wise logical shift right using wrap/mask semantics (`shift & 7`).
@@ -139,33 +139,33 @@ struct U8x16 {
    * @apiNote Inside `unsafe { ... }`, the `@UnsafeCall` sibling emits an unmasked
    * LLVM `lshr` (caller guarantees `shift < 8`).
    */
-  @Inline(InlineMode.ALWAYS) public U8x16 shr(uint shift) { return __simd_u8x16_shr(*this, shift); }
+  @Inline(InlineMode.ALWAYS) U8x16 shr(uint shift) { return __simd_u8x16_shr(*this, shift); }
   /** Unchecked raw LLVM `lshr` inside `unsafe { ... }` (UB/poison if `shift >= 8`). */
-  @UnsafeCall @Inline(InlineMode.ALWAYS) public U8x16 shr(uint shift) { return __simd_u8x16_shr_unchecked(*this, shift); }
+  @UnsafeCall @Inline(InlineMode.ALWAYS) U8x16 shr(uint shift) { return __simd_u8x16_shr_unchecked(*this, shift); }
   /** Explicit wrap/mask shift right (`shift & 7`), guaranteed safe even inside `unsafe`. */
-  @Inline(InlineMode.ALWAYS) public U8x16 shrWrap(uint shift) { return __simd_u8x16_shr(*this, shift); }
+  @Inline(InlineMode.ALWAYS) U8x16 shrWrap(uint shift) { return __simd_u8x16_shr(*this, shift); }
   /** Clamping/saturating shift right: returns `zero()` when `shift >= 8`. */
-  @Inline(InlineMode.ALWAYS) public U8x16 shrClamp(uint shift) { return shift >= 8u32 ? zero() : __simd_u8x16_shr(*this, shift); }
-  @Inline(InlineMode.ALWAYS) public SimdMask eq(U8x16 other) { return SimdMask(__simd_u8x16_cmpeq(*this, other), 16u32); }
-  @Inline(InlineMode.ALWAYS) public SimdMask ne(U8x16 other) { return SimdMask(__simd_u8x16_cmpne(*this, other), 16u32); }
-  @Inline(InlineMode.ALWAYS) public SimdMask lt(U8x16 other) { return SimdMask(__simd_u8x16_cmplt(*this, other), 16u32); }
-  @Inline(InlineMode.ALWAYS) public SimdMask le(U8x16 other) { return SimdMask(__simd_u8x16_cmple(*this, other), 16u32); }
-  @Inline(InlineMode.ALWAYS) public SimdMask gt(U8x16 other) { return SimdMask(__simd_u8x16_cmpgt(*this, other), 16u32); }
-  @Inline(InlineMode.ALWAYS) public SimdMask ge(U8x16 other) { return SimdMask(__simd_u8x16_cmpge(*this, other), 16u32); }
+  @Inline(InlineMode.ALWAYS) U8x16 shrClamp(uint shift) { return shift >= 8u32 ? zero() : __simd_u8x16_shr(*this, shift); }
+  @Inline(InlineMode.ALWAYS) SimdMask eq(U8x16 other) { return SimdMask(__simd_u8x16_cmpeq(*this, other), 16u32); }
+  @Inline(InlineMode.ALWAYS) SimdMask ne(U8x16 other) { return SimdMask(__simd_u8x16_cmpne(*this, other), 16u32); }
+  @Inline(InlineMode.ALWAYS) SimdMask lt(U8x16 other) { return SimdMask(__simd_u8x16_cmplt(*this, other), 16u32); }
+  @Inline(InlineMode.ALWAYS) SimdMask le(U8x16 other) { return SimdMask(__simd_u8x16_cmple(*this, other), 16u32); }
+  @Inline(InlineMode.ALWAYS) SimdMask gt(U8x16 other) { return SimdMask(__simd_u8x16_cmpgt(*this, other), 16u32); }
+  @Inline(InlineMode.ALWAYS) SimdMask ge(U8x16 other) { return SimdMask(__simd_u8x16_cmpge(*this, other), 16u32); }
 
   /** Selects lanes from `this` where `mask` is `1`, or from `whenFalse` where `0`. */
   @Inline(InlineMode.ALWAYS)
-  public U8x16 select(SimdMask mask, U8x16 whenFalse) {
+  U8x16 select(SimdMask mask, U8x16 whenFalse) {
     return __simd_u8x16_select(mask.bits, *this, whenFalse);
   }
 
-  @Inline(InlineMode.ALWAYS) public ubyte reduceAdd() { return __simd_u8x16_reduce_add(*this); }
-  @Inline(InlineMode.ALWAYS) public ubyte reduceMin() { return __simd_u8x16_reduce_min(*this); }
-  @Inline(InlineMode.ALWAYS) public ubyte reduceMax() { return __simd_u8x16_reduce_max(*this); }
-  @Inline(InlineMode.ALWAYS) public ubyte reduceAnd() { return __simd_u8x16_reduce_and(*this); }
-  @Inline(InlineMode.ALWAYS) public ubyte reduceOr() { return __simd_u8x16_reduce_or(*this); }
-  @Inline(InlineMode.ALWAYS) public ubyte reduceXor() { return __simd_u8x16_reduce_xor(*this); }
-  @Inline(InlineMode.ALWAYS) public U8x16 reverse() { return __simd_u8x16_reverse(*this); }
+  @Inline(InlineMode.ALWAYS) ubyte reduceAdd() { return __simd_u8x16_reduce_add(*this); }
+  @Inline(InlineMode.ALWAYS) ubyte reduceMin() { return __simd_u8x16_reduce_min(*this); }
+  @Inline(InlineMode.ALWAYS) ubyte reduceMax() { return __simd_u8x16_reduce_max(*this); }
+  @Inline(InlineMode.ALWAYS) ubyte reduceAnd() { return __simd_u8x16_reduce_and(*this); }
+  @Inline(InlineMode.ALWAYS) ubyte reduceOr() { return __simd_u8x16_reduce_or(*this); }
+  @Inline(InlineMode.ALWAYS) ubyte reduceXor() { return __simd_u8x16_reduce_xor(*this); }
+  @Inline(InlineMode.ALWAYS) U8x16 reverse() { return __simd_u8x16_reverse(*this); }
 }
 
 /**
@@ -175,26 +175,26 @@ struct U8x16 {
  */
 struct I8x16 {
   /** Number of lanes in this vector (`16`). */
-  public static const ulong LANES = 16ul;
+  static const ulong LANES = 16;
 
   /** Underlying contiguous lane storage. */
-  public byte[16] lanes;
+  byte[16] lanes;
 
   /** Creates a zero-initialized `I8x16` vector. */
   @Inline(InlineMode.ALWAYS)
-  public static I8x16 zero() {
+  static I8x16 zero() {
     return __simd_i8x16_splat(0);
   }
 
   /** Broadcasts scalar `value` into all `16` lanes. */
   @Inline(InlineMode.ALWAYS)
-  public static I8x16 splat(byte value) {
+  static I8x16 splat(byte value) {
     return __simd_i8x16_splat(value);
   }
 
   /** Performs an unaligned SIMD load of `16` `byte` elements from `ptr`. */
   @Inline(InlineMode.ALWAYS)
-  public static I8x16 load(const byte* ptr) {
+  static I8x16 load(const byte* ptr) {
     return __simd_i8x16_load(ptr);
   }
 
@@ -204,7 +204,7 @@ struct I8x16 {
    * @throws IndexOutOfBoundsException If `src.length < 16`.
    */
   @Inline(InlineMode.ALWAYS)
-  public static I8x16 load(Slice<const byte> src) {
+  static I8x16 load(Slice<const byte> src) {
     if (src.length < 16ul) {
       throw new IndexOutOfBoundsException("I8x16.load requires at least 16 elements");
     }
@@ -213,7 +213,7 @@ struct I8x16 {
 
   /** Performs an unaligned SIMD store of all `16` lanes to `ptr`. */
   @Inline(InlineMode.ALWAYS)
-  public void store(byte* ptr) {
+  void store(byte* ptr) {
     __simd_i8x16_store(ptr, *this);
   }
 
@@ -223,7 +223,7 @@ struct I8x16 {
    * @throws IndexOutOfBoundsException If `dst.length < 16`.
    */
   @Inline(InlineMode.ALWAYS)
-  public void store(Slice<byte> dst) {
+  void store(Slice<byte> dst) {
     if (dst.length < 16ul) {
       throw new IndexOutOfBoundsException("I8x16.store requires at least 16 elements");
     }
@@ -232,16 +232,16 @@ struct I8x16 {
 
   /** Returns lane `index` (`0 <= index < 16`). */
   @Inline(InlineMode.ALWAYS)
-  public byte get(ulong index) {
+  byte get(ulong index) {
     if (index >= 16ul) {
       throw new IndexOutOfBoundsException("I8x16 lane index out of bounds");
     }
     return lanes[index];
   }
 
-  @Inline(InlineMode.ALWAYS) public I8x16 add(I8x16 other) { return __simd_i8x16_add(*this, other); }
-  @Inline(InlineMode.ALWAYS) public I8x16 sub(I8x16 other) { return __simd_i8x16_sub(*this, other); }
-  @Inline(InlineMode.ALWAYS) public I8x16 mul(I8x16 other) { return __simd_i8x16_mul(*this, other); }
+  @Inline(InlineMode.ALWAYS) I8x16 add(I8x16 other) { return __simd_i8x16_add(*this, other); }
+  @Inline(InlineMode.ALWAYS) I8x16 sub(I8x16 other) { return __simd_i8x16_sub(*this, other); }
+  @Inline(InlineMode.ALWAYS) I8x16 mul(I8x16 other) { return __simd_i8x16_mul(*this, other); }
   /**
    * Safe lane-wise signed integer division (`MIN / -1` wraps to `MIN` in two's complement).
    *
@@ -250,7 +250,7 @@ struct I8x16 {
    * raw LLVM `sdiv` without zero or `MIN / -1` guards (caller assumes valid operands).
    */
   @Inline(InlineMode.ALWAYS)
-  public I8x16 div(I8x16 other) {
+  I8x16 div(I8x16 other) {
     if (other.eq(zero()).any) {
       throw new ArithmeticException("I8x16.div: integer division by zero");
     }
@@ -262,7 +262,7 @@ struct I8x16 {
   /** Unchecked raw LLVM `sdiv` inside `unsafe { ... }` (UB if any divisor lane is `0` or `MIN / -1`). */
   @UnsafeCall
   @Inline(InlineMode.ALWAYS)
-  public I8x16 div(I8x16 other) {
+  I8x16 div(I8x16 other) {
     return __simd_i8x16_div(*this, other);
   }
 
@@ -271,7 +271,7 @@ struct I8x16 {
    * divisor `0` yields `0`, and `MIN / -1` wraps to `MIN`.
    */
   @Inline(InlineMode.ALWAYS)
-  public I8x16 divWrap(I8x16 other) {
+  I8x16 divWrap(I8x16 other) {
     SimdMask isZ = other.eq(zero());
     SimdMask ovf = eq(splat(byte.MIN_VALUE)).and(other.eq(splat(-1i8)));
     I8x16 safeDiv = splat(1i8).select(isZ.or(ovf), other);
@@ -283,36 +283,36 @@ struct I8x16 {
    * divisor `0` yields `0`, and `MIN / -1` saturates to `MAX`.
    */
   @Inline(InlineMode.ALWAYS)
-  public I8x16 divSat(I8x16 other) {
+  I8x16 divSat(I8x16 other) {
     SimdMask isZ = other.eq(zero());
     SimdMask ovf = eq(splat(byte.MIN_VALUE)).and(other.eq(splat(-1i8)));
     I8x16 safeDiv = splat(1i8).select(isZ.or(ovf), other);
     I8x16 q = __simd_i8x16_div(*this, safeDiv);
     return splat(byte.MAX_VALUE).select(ovf, zero().select(isZ, q));
   }
-  @Inline(InlineMode.ALWAYS) public I8x16 min(I8x16 other) { return __simd_i8x16_min(*this, other); }
-  @Inline(InlineMode.ALWAYS) public I8x16 max(I8x16 other) { return __simd_i8x16_max(*this, other); }
-  @Inline(InlineMode.ALWAYS) public I8x16 neg() { return __simd_i8x16_neg(*this); }
-  @Inline(InlineMode.ALWAYS) public I8x16 abs() { return __simd_i8x16_abs(*this); }
-  @Inline(InlineMode.ALWAYS) public I8x16 addSat(I8x16 other) { return __simd_i8x16_add_sat(*this, other); }
-  @Inline(InlineMode.ALWAYS) public I8x16 subSat(I8x16 other) { return __simd_i8x16_sub_sat(*this, other); }
-  @Inline(InlineMode.ALWAYS) public I8x16 and(I8x16 other) { return __simd_i8x16_and(*this, other); }
-  @Inline(InlineMode.ALWAYS) public I8x16 or(I8x16 other) { return __simd_i8x16_or(*this, other); }
-  @Inline(InlineMode.ALWAYS) public I8x16 xor(I8x16 other) { return __simd_i8x16_xor(*this, other); }
-  @Inline(InlineMode.ALWAYS) public I8x16 not() { return __simd_i8x16_not(*this); }
+  @Inline(InlineMode.ALWAYS) I8x16 min(I8x16 other) { return __simd_i8x16_min(*this, other); }
+  @Inline(InlineMode.ALWAYS) I8x16 max(I8x16 other) { return __simd_i8x16_max(*this, other); }
+  @Inline(InlineMode.ALWAYS) I8x16 neg() { return __simd_i8x16_neg(*this); }
+  @Inline(InlineMode.ALWAYS) I8x16 abs() { return __simd_i8x16_abs(*this); }
+  @Inline(InlineMode.ALWAYS) I8x16 addSat(I8x16 other) { return __simd_i8x16_add_sat(*this, other); }
+  @Inline(InlineMode.ALWAYS) I8x16 subSat(I8x16 other) { return __simd_i8x16_sub_sat(*this, other); }
+  @Inline(InlineMode.ALWAYS) I8x16 and(I8x16 other) { return __simd_i8x16_and(*this, other); }
+  @Inline(InlineMode.ALWAYS) I8x16 or(I8x16 other) { return __simd_i8x16_or(*this, other); }
+  @Inline(InlineMode.ALWAYS) I8x16 xor(I8x16 other) { return __simd_i8x16_xor(*this, other); }
+  @Inline(InlineMode.ALWAYS) I8x16 not() { return __simd_i8x16_not(*this); }
   /**
    * Safe lane-wise shift left using wrap/mask semantics (`shift & 7`).
    *
    * @apiNote Inside `unsafe { ... }`, the `@UnsafeCall` sibling emits an unmasked
    * LLVM `shl` (caller guarantees `shift < 8`).
    */
-  @Inline(InlineMode.ALWAYS) public I8x16 shl(uint shift) { return __simd_i8x16_shl(*this, shift); }
+  @Inline(InlineMode.ALWAYS) I8x16 shl(uint shift) { return __simd_i8x16_shl(*this, shift); }
   /** Unchecked raw LLVM `shl` inside `unsafe { ... }` (UB/poison if `shift >= 8`). */
-  @UnsafeCall @Inline(InlineMode.ALWAYS) public I8x16 shl(uint shift) { return __simd_i8x16_shl_unchecked(*this, shift); }
+  @UnsafeCall @Inline(InlineMode.ALWAYS) I8x16 shl(uint shift) { return __simd_i8x16_shl_unchecked(*this, shift); }
   /** Explicit wrap/mask shift left (`shift & 7`), guaranteed safe even inside `unsafe`. */
-  @Inline(InlineMode.ALWAYS) public I8x16 shlWrap(uint shift) { return __simd_i8x16_shl(*this, shift); }
+  @Inline(InlineMode.ALWAYS) I8x16 shlWrap(uint shift) { return __simd_i8x16_shl(*this, shift); }
   /** Clamping/saturating shift left: returns `zero()` when `shift >= 8`. */
-  @Inline(InlineMode.ALWAYS) public I8x16 shlClamp(uint shift) { return shift >= 8u32 ? zero() : __simd_i8x16_shl(*this, shift); }
+  @Inline(InlineMode.ALWAYS) I8x16 shlClamp(uint shift) { return shift >= 8u32 ? zero() : __simd_i8x16_shl(*this, shift); }
 
   /**
    * Safe lane-wise arithmetic shift right using wrap/mask semantics (`shift & 7`).
@@ -320,33 +320,33 @@ struct I8x16 {
    * @apiNote Inside `unsafe { ... }`, the `@UnsafeCall` sibling emits an unmasked
    * LLVM `ashr` (caller guarantees `shift < 8`).
    */
-  @Inline(InlineMode.ALWAYS) public I8x16 shr(uint shift) { return __simd_i8x16_shr(*this, shift); }
+  @Inline(InlineMode.ALWAYS) I8x16 shr(uint shift) { return __simd_i8x16_shr(*this, shift); }
   /** Unchecked raw LLVM `ashr` inside `unsafe { ... }` (UB/poison if `shift >= 8`). */
-  @UnsafeCall @Inline(InlineMode.ALWAYS) public I8x16 shr(uint shift) { return __simd_i8x16_shr_unchecked(*this, shift); }
+  @UnsafeCall @Inline(InlineMode.ALWAYS) I8x16 shr(uint shift) { return __simd_i8x16_shr_unchecked(*this, shift); }
   /** Explicit wrap/mask shift right (`shift & 7`), guaranteed safe even inside `unsafe`. */
-  @Inline(InlineMode.ALWAYS) public I8x16 shrWrap(uint shift) { return __simd_i8x16_shr(*this, shift); }
+  @Inline(InlineMode.ALWAYS) I8x16 shrWrap(uint shift) { return __simd_i8x16_shr(*this, shift); }
   /** Clamping/saturating shift right: propagates the sign bit (`-1` or `0`) when `shift >= 8`. */
-  @Inline(InlineMode.ALWAYS) public I8x16 shrClamp(uint shift) { return shift >= 8u32 ? __simd_i8x16_shr(*this, 7u32) : __simd_i8x16_shr(*this, shift); }
-  @Inline(InlineMode.ALWAYS) public SimdMask eq(I8x16 other) { return SimdMask(__simd_i8x16_cmpeq(*this, other), 16u32); }
-  @Inline(InlineMode.ALWAYS) public SimdMask ne(I8x16 other) { return SimdMask(__simd_i8x16_cmpne(*this, other), 16u32); }
-  @Inline(InlineMode.ALWAYS) public SimdMask lt(I8x16 other) { return SimdMask(__simd_i8x16_cmplt(*this, other), 16u32); }
-  @Inline(InlineMode.ALWAYS) public SimdMask le(I8x16 other) { return SimdMask(__simd_i8x16_cmple(*this, other), 16u32); }
-  @Inline(InlineMode.ALWAYS) public SimdMask gt(I8x16 other) { return SimdMask(__simd_i8x16_cmpgt(*this, other), 16u32); }
-  @Inline(InlineMode.ALWAYS) public SimdMask ge(I8x16 other) { return SimdMask(__simd_i8x16_cmpge(*this, other), 16u32); }
+  @Inline(InlineMode.ALWAYS) I8x16 shrClamp(uint shift) { return shift >= 8u32 ? __simd_i8x16_shr(*this, 7u32) : __simd_i8x16_shr(*this, shift); }
+  @Inline(InlineMode.ALWAYS) SimdMask eq(I8x16 other) { return SimdMask(__simd_i8x16_cmpeq(*this, other), 16u32); }
+  @Inline(InlineMode.ALWAYS) SimdMask ne(I8x16 other) { return SimdMask(__simd_i8x16_cmpne(*this, other), 16u32); }
+  @Inline(InlineMode.ALWAYS) SimdMask lt(I8x16 other) { return SimdMask(__simd_i8x16_cmplt(*this, other), 16u32); }
+  @Inline(InlineMode.ALWAYS) SimdMask le(I8x16 other) { return SimdMask(__simd_i8x16_cmple(*this, other), 16u32); }
+  @Inline(InlineMode.ALWAYS) SimdMask gt(I8x16 other) { return SimdMask(__simd_i8x16_cmpgt(*this, other), 16u32); }
+  @Inline(InlineMode.ALWAYS) SimdMask ge(I8x16 other) { return SimdMask(__simd_i8x16_cmpge(*this, other), 16u32); }
 
   /** Selects lanes from `this` where `mask` is `1`, or from `whenFalse` where `0`. */
   @Inline(InlineMode.ALWAYS)
-  public I8x16 select(SimdMask mask, I8x16 whenFalse) {
+  I8x16 select(SimdMask mask, I8x16 whenFalse) {
     return __simd_i8x16_select(mask.bits, *this, whenFalse);
   }
 
-  @Inline(InlineMode.ALWAYS) public byte reduceAdd() { return __simd_i8x16_reduce_add(*this); }
-  @Inline(InlineMode.ALWAYS) public byte reduceMin() { return __simd_i8x16_reduce_min(*this); }
-  @Inline(InlineMode.ALWAYS) public byte reduceMax() { return __simd_i8x16_reduce_max(*this); }
-  @Inline(InlineMode.ALWAYS) public byte reduceAnd() { return __simd_i8x16_reduce_and(*this); }
-  @Inline(InlineMode.ALWAYS) public byte reduceOr() { return __simd_i8x16_reduce_or(*this); }
-  @Inline(InlineMode.ALWAYS) public byte reduceXor() { return __simd_i8x16_reduce_xor(*this); }
-  @Inline(InlineMode.ALWAYS) public I8x16 reverse() { return __simd_i8x16_reverse(*this); }
+  @Inline(InlineMode.ALWAYS) byte reduceAdd() { return __simd_i8x16_reduce_add(*this); }
+  @Inline(InlineMode.ALWAYS) byte reduceMin() { return __simd_i8x16_reduce_min(*this); }
+  @Inline(InlineMode.ALWAYS) byte reduceMax() { return __simd_i8x16_reduce_max(*this); }
+  @Inline(InlineMode.ALWAYS) byte reduceAnd() { return __simd_i8x16_reduce_and(*this); }
+  @Inline(InlineMode.ALWAYS) byte reduceOr() { return __simd_i8x16_reduce_or(*this); }
+  @Inline(InlineMode.ALWAYS) byte reduceXor() { return __simd_i8x16_reduce_xor(*this); }
+  @Inline(InlineMode.ALWAYS) I8x16 reverse() { return __simd_i8x16_reverse(*this); }
 }
 
 /**
@@ -356,26 +356,26 @@ struct I8x16 {
  */
 struct U16x8 {
   /** Number of lanes in this vector (`8`). */
-  public static const ulong LANES = 8ul;
+  static const ulong LANES = 8;
 
   /** Underlying contiguous lane storage. */
-  public ushort[8] lanes;
+  ushort[8] lanes;
 
   /** Creates a zero-initialized `U16x8` vector. */
   @Inline(InlineMode.ALWAYS)
-  public static U16x8 zero() {
+  static U16x8 zero() {
     return __simd_u16x8_splat(0u16);
   }
 
   /** Broadcasts scalar `value` into all `8` lanes. */
   @Inline(InlineMode.ALWAYS)
-  public static U16x8 splat(ushort value) {
+  static U16x8 splat(ushort value) {
     return __simd_u16x8_splat(value);
   }
 
   /** Performs an unaligned SIMD load of `8` `ushort` elements from `ptr`. */
   @Inline(InlineMode.ALWAYS)
-  public static U16x8 load(const ushort* ptr) {
+  static U16x8 load(const ushort* ptr) {
     return __simd_u16x8_load(ptr);
   }
 
@@ -385,7 +385,7 @@ struct U16x8 {
    * @throws IndexOutOfBoundsException If `src.length < 8`.
    */
   @Inline(InlineMode.ALWAYS)
-  public static U16x8 load(Slice<const ushort> src) {
+  static U16x8 load(Slice<const ushort> src) {
     if (src.length < 8ul) {
       throw new IndexOutOfBoundsException("U16x8.load requires at least 8 elements");
     }
@@ -394,7 +394,7 @@ struct U16x8 {
 
   /** Performs an unaligned SIMD store of all `8` lanes to `ptr`. */
   @Inline(InlineMode.ALWAYS)
-  public void store(ushort* ptr) {
+  void store(ushort* ptr) {
     __simd_u16x8_store(ptr, *this);
   }
 
@@ -404,7 +404,7 @@ struct U16x8 {
    * @throws IndexOutOfBoundsException If `dst.length < 8`.
    */
   @Inline(InlineMode.ALWAYS)
-  public void store(Slice<ushort> dst) {
+  void store(Slice<ushort> dst) {
     if (dst.length < 8ul) {
       throw new IndexOutOfBoundsException("U16x8.store requires at least 8 elements");
     }
@@ -413,16 +413,16 @@ struct U16x8 {
 
   /** Returns lane `index` (`0 <= index < 8`). */
   @Inline(InlineMode.ALWAYS)
-  public ushort get(ulong index) {
+  ushort get(ulong index) {
     if (index >= 8ul) {
       throw new IndexOutOfBoundsException("U16x8 lane index out of bounds");
     }
     return lanes[index];
   }
 
-  @Inline(InlineMode.ALWAYS) public U16x8 add(U16x8 other) { return __simd_u16x8_add(*this, other); }
-  @Inline(InlineMode.ALWAYS) public U16x8 sub(U16x8 other) { return __simd_u16x8_sub(*this, other); }
-  @Inline(InlineMode.ALWAYS) public U16x8 mul(U16x8 other) { return __simd_u16x8_mul(*this, other); }
+  @Inline(InlineMode.ALWAYS) U16x8 add(U16x8 other) { return __simd_u16x8_add(*this, other); }
+  @Inline(InlineMode.ALWAYS) U16x8 sub(U16x8 other) { return __simd_u16x8_sub(*this, other); }
+  @Inline(InlineMode.ALWAYS) U16x8 mul(U16x8 other) { return __simd_u16x8_mul(*this, other); }
   /**
    * Safe lane-wise integer division.
    *
@@ -431,7 +431,7 @@ struct U16x8 {
    * raw LLVM `udiv` without zero checks (caller guarantees all divisor lanes are non-zero).
    */
   @Inline(InlineMode.ALWAYS)
-  public U16x8 div(U16x8 other) {
+  U16x8 div(U16x8 other) {
     if (other.eq(zero()).any) {
       throw new ArithmeticException("U16x8.div: integer division by zero");
     }
@@ -441,13 +441,13 @@ struct U16x8 {
   /** Unchecked raw LLVM `udiv` inside `unsafe { ... }` (UB if any divisor lane is `0`). */
   @UnsafeCall
   @Inline(InlineMode.ALWAYS)
-  public U16x8 div(U16x8 other) {
+  U16x8 div(U16x8 other) {
     return __simd_u16x8_div(*this, other);
   }
 
   /** Total branchless wrapping division: lanes with divisor `0` yield `0` (never throws, never UB). */
   @Inline(InlineMode.ALWAYS)
-  public U16x8 divWrap(U16x8 other) {
+  U16x8 divWrap(U16x8 other) {
     SimdMask isZ = other.eq(zero());
     U16x8 safeDiv = splat(1u16).select(isZ, other);
     return zero().select(isZ, __simd_u16x8_div(*this, safeDiv));
@@ -455,30 +455,30 @@ struct U16x8 {
 
   /** Total branchless saturating/clamping division: lanes with divisor `0` yield `0` (never throws, never UB). */
   @Inline(InlineMode.ALWAYS)
-  public U16x8 divSat(U16x8 other) {
+  U16x8 divSat(U16x8 other) {
     return divWrap(other);
   }
-  @Inline(InlineMode.ALWAYS) public U16x8 min(U16x8 other) { return __simd_u16x8_min(*this, other); }
-  @Inline(InlineMode.ALWAYS) public U16x8 max(U16x8 other) { return __simd_u16x8_max(*this, other); }
-  @Inline(InlineMode.ALWAYS) public U16x8 addSat(U16x8 other) { return __simd_u16x8_add_sat(*this, other); }
-  @Inline(InlineMode.ALWAYS) public U16x8 subSat(U16x8 other) { return __simd_u16x8_sub_sat(*this, other); }
-  @Inline(InlineMode.ALWAYS) public U16x8 and(U16x8 other) { return __simd_u16x8_and(*this, other); }
-  @Inline(InlineMode.ALWAYS) public U16x8 or(U16x8 other) { return __simd_u16x8_or(*this, other); }
-  @Inline(InlineMode.ALWAYS) public U16x8 xor(U16x8 other) { return __simd_u16x8_xor(*this, other); }
-  @Inline(InlineMode.ALWAYS) public U16x8 not() { return __simd_u16x8_not(*this); }
+  @Inline(InlineMode.ALWAYS) U16x8 min(U16x8 other) { return __simd_u16x8_min(*this, other); }
+  @Inline(InlineMode.ALWAYS) U16x8 max(U16x8 other) { return __simd_u16x8_max(*this, other); }
+  @Inline(InlineMode.ALWAYS) U16x8 addSat(U16x8 other) { return __simd_u16x8_add_sat(*this, other); }
+  @Inline(InlineMode.ALWAYS) U16x8 subSat(U16x8 other) { return __simd_u16x8_sub_sat(*this, other); }
+  @Inline(InlineMode.ALWAYS) U16x8 and(U16x8 other) { return __simd_u16x8_and(*this, other); }
+  @Inline(InlineMode.ALWAYS) U16x8 or(U16x8 other) { return __simd_u16x8_or(*this, other); }
+  @Inline(InlineMode.ALWAYS) U16x8 xor(U16x8 other) { return __simd_u16x8_xor(*this, other); }
+  @Inline(InlineMode.ALWAYS) U16x8 not() { return __simd_u16x8_not(*this); }
   /**
    * Safe lane-wise shift left using wrap/mask semantics (`shift & 15`).
    *
    * @apiNote Inside `unsafe { ... }`, the `@UnsafeCall` sibling emits an unmasked
    * LLVM `shl` (caller guarantees `shift < 16`).
    */
-  @Inline(InlineMode.ALWAYS) public U16x8 shl(uint shift) { return __simd_u16x8_shl(*this, shift); }
+  @Inline(InlineMode.ALWAYS) U16x8 shl(uint shift) { return __simd_u16x8_shl(*this, shift); }
   /** Unchecked raw LLVM `shl` inside `unsafe { ... }` (UB/poison if `shift >= 16`). */
-  @UnsafeCall @Inline(InlineMode.ALWAYS) public U16x8 shl(uint shift) { return __simd_u16x8_shl_unchecked(*this, shift); }
+  @UnsafeCall @Inline(InlineMode.ALWAYS) U16x8 shl(uint shift) { return __simd_u16x8_shl_unchecked(*this, shift); }
   /** Explicit wrap/mask shift left (`shift & 15`), guaranteed safe even inside `unsafe`. */
-  @Inline(InlineMode.ALWAYS) public U16x8 shlWrap(uint shift) { return __simd_u16x8_shl(*this, shift); }
+  @Inline(InlineMode.ALWAYS) U16x8 shlWrap(uint shift) { return __simd_u16x8_shl(*this, shift); }
   /** Clamping/saturating shift left: returns `zero()` when `shift >= 16`. */
-  @Inline(InlineMode.ALWAYS) public U16x8 shlClamp(uint shift) { return shift >= 16u32 ? zero() : __simd_u16x8_shl(*this, shift); }
+  @Inline(InlineMode.ALWAYS) U16x8 shlClamp(uint shift) { return shift >= 16u32 ? zero() : __simd_u16x8_shl(*this, shift); }
 
   /**
    * Safe lane-wise logical shift right using wrap/mask semantics (`shift & 15`).
@@ -486,33 +486,33 @@ struct U16x8 {
    * @apiNote Inside `unsafe { ... }`, the `@UnsafeCall` sibling emits an unmasked
    * LLVM `lshr` (caller guarantees `shift < 16`).
    */
-  @Inline(InlineMode.ALWAYS) public U16x8 shr(uint shift) { return __simd_u16x8_shr(*this, shift); }
+  @Inline(InlineMode.ALWAYS) U16x8 shr(uint shift) { return __simd_u16x8_shr(*this, shift); }
   /** Unchecked raw LLVM `lshr` inside `unsafe { ... }` (UB/poison if `shift >= 16`). */
-  @UnsafeCall @Inline(InlineMode.ALWAYS) public U16x8 shr(uint shift) { return __simd_u16x8_shr_unchecked(*this, shift); }
+  @UnsafeCall @Inline(InlineMode.ALWAYS) U16x8 shr(uint shift) { return __simd_u16x8_shr_unchecked(*this, shift); }
   /** Explicit wrap/mask shift right (`shift & 15`), guaranteed safe even inside `unsafe`. */
-  @Inline(InlineMode.ALWAYS) public U16x8 shrWrap(uint shift) { return __simd_u16x8_shr(*this, shift); }
+  @Inline(InlineMode.ALWAYS) U16x8 shrWrap(uint shift) { return __simd_u16x8_shr(*this, shift); }
   /** Clamping/saturating shift right: returns `zero()` when `shift >= 16`. */
-  @Inline(InlineMode.ALWAYS) public U16x8 shrClamp(uint shift) { return shift >= 16u32 ? zero() : __simd_u16x8_shr(*this, shift); }
-  @Inline(InlineMode.ALWAYS) public SimdMask eq(U16x8 other) { return SimdMask(__simd_u16x8_cmpeq(*this, other), 8u32); }
-  @Inline(InlineMode.ALWAYS) public SimdMask ne(U16x8 other) { return SimdMask(__simd_u16x8_cmpne(*this, other), 8u32); }
-  @Inline(InlineMode.ALWAYS) public SimdMask lt(U16x8 other) { return SimdMask(__simd_u16x8_cmplt(*this, other), 8u32); }
-  @Inline(InlineMode.ALWAYS) public SimdMask le(U16x8 other) { return SimdMask(__simd_u16x8_cmple(*this, other), 8u32); }
-  @Inline(InlineMode.ALWAYS) public SimdMask gt(U16x8 other) { return SimdMask(__simd_u16x8_cmpgt(*this, other), 8u32); }
-  @Inline(InlineMode.ALWAYS) public SimdMask ge(U16x8 other) { return SimdMask(__simd_u16x8_cmpge(*this, other), 8u32); }
+  @Inline(InlineMode.ALWAYS) U16x8 shrClamp(uint shift) { return shift >= 16u32 ? zero() : __simd_u16x8_shr(*this, shift); }
+  @Inline(InlineMode.ALWAYS) SimdMask eq(U16x8 other) { return SimdMask(__simd_u16x8_cmpeq(*this, other), 8u32); }
+  @Inline(InlineMode.ALWAYS) SimdMask ne(U16x8 other) { return SimdMask(__simd_u16x8_cmpne(*this, other), 8u32); }
+  @Inline(InlineMode.ALWAYS) SimdMask lt(U16x8 other) { return SimdMask(__simd_u16x8_cmplt(*this, other), 8u32); }
+  @Inline(InlineMode.ALWAYS) SimdMask le(U16x8 other) { return SimdMask(__simd_u16x8_cmple(*this, other), 8u32); }
+  @Inline(InlineMode.ALWAYS) SimdMask gt(U16x8 other) { return SimdMask(__simd_u16x8_cmpgt(*this, other), 8u32); }
+  @Inline(InlineMode.ALWAYS) SimdMask ge(U16x8 other) { return SimdMask(__simd_u16x8_cmpge(*this, other), 8u32); }
 
   /** Selects lanes from `this` where `mask` is `1`, or from `whenFalse` where `0`. */
   @Inline(InlineMode.ALWAYS)
-  public U16x8 select(SimdMask mask, U16x8 whenFalse) {
+  U16x8 select(SimdMask mask, U16x8 whenFalse) {
     return __simd_u16x8_select(mask.bits, *this, whenFalse);
   }
 
-  @Inline(InlineMode.ALWAYS) public ushort reduceAdd() { return __simd_u16x8_reduce_add(*this); }
-  @Inline(InlineMode.ALWAYS) public ushort reduceMin() { return __simd_u16x8_reduce_min(*this); }
-  @Inline(InlineMode.ALWAYS) public ushort reduceMax() { return __simd_u16x8_reduce_max(*this); }
-  @Inline(InlineMode.ALWAYS) public ushort reduceAnd() { return __simd_u16x8_reduce_and(*this); }
-  @Inline(InlineMode.ALWAYS) public ushort reduceOr() { return __simd_u16x8_reduce_or(*this); }
-  @Inline(InlineMode.ALWAYS) public ushort reduceXor() { return __simd_u16x8_reduce_xor(*this); }
-  @Inline(InlineMode.ALWAYS) public U16x8 reverse() { return __simd_u16x8_reverse(*this); }
+  @Inline(InlineMode.ALWAYS) ushort reduceAdd() { return __simd_u16x8_reduce_add(*this); }
+  @Inline(InlineMode.ALWAYS) ushort reduceMin() { return __simd_u16x8_reduce_min(*this); }
+  @Inline(InlineMode.ALWAYS) ushort reduceMax() { return __simd_u16x8_reduce_max(*this); }
+  @Inline(InlineMode.ALWAYS) ushort reduceAnd() { return __simd_u16x8_reduce_and(*this); }
+  @Inline(InlineMode.ALWAYS) ushort reduceOr() { return __simd_u16x8_reduce_or(*this); }
+  @Inline(InlineMode.ALWAYS) ushort reduceXor() { return __simd_u16x8_reduce_xor(*this); }
+  @Inline(InlineMode.ALWAYS) U16x8 reverse() { return __simd_u16x8_reverse(*this); }
 }
 
 /**
@@ -522,26 +522,26 @@ struct U16x8 {
  */
 struct I16x8 {
   /** Number of lanes in this vector (`8`). */
-  public static const ulong LANES = 8ul;
+  static const ulong LANES = 8;
 
   /** Underlying contiguous lane storage. */
-  public short[8] lanes;
+  short[8] lanes;
 
   /** Creates a zero-initialized `I16x8` vector. */
   @Inline(InlineMode.ALWAYS)
-  public static I16x8 zero() {
+  static I16x8 zero() {
     return __simd_i16x8_splat(0);
   }
 
   /** Broadcasts scalar `value` into all `8` lanes. */
   @Inline(InlineMode.ALWAYS)
-  public static I16x8 splat(short value) {
+  static I16x8 splat(short value) {
     return __simd_i16x8_splat(value);
   }
 
   /** Performs an unaligned SIMD load of `8` `short` elements from `ptr`. */
   @Inline(InlineMode.ALWAYS)
-  public static I16x8 load(const short* ptr) {
+  static I16x8 load(const short* ptr) {
     return __simd_i16x8_load(ptr);
   }
 
@@ -551,7 +551,7 @@ struct I16x8 {
    * @throws IndexOutOfBoundsException If `src.length < 8`.
    */
   @Inline(InlineMode.ALWAYS)
-  public static I16x8 load(Slice<const short> src) {
+  static I16x8 load(Slice<const short> src) {
     if (src.length < 8ul) {
       throw new IndexOutOfBoundsException("I16x8.load requires at least 8 elements");
     }
@@ -560,7 +560,7 @@ struct I16x8 {
 
   /** Performs an unaligned SIMD store of all `8` lanes to `ptr`. */
   @Inline(InlineMode.ALWAYS)
-  public void store(short* ptr) {
+  void store(short* ptr) {
     __simd_i16x8_store(ptr, *this);
   }
 
@@ -570,7 +570,7 @@ struct I16x8 {
    * @throws IndexOutOfBoundsException If `dst.length < 8`.
    */
   @Inline(InlineMode.ALWAYS)
-  public void store(Slice<short> dst) {
+  void store(Slice<short> dst) {
     if (dst.length < 8ul) {
       throw new IndexOutOfBoundsException("I16x8.store requires at least 8 elements");
     }
@@ -579,16 +579,16 @@ struct I16x8 {
 
   /** Returns lane `index` (`0 <= index < 8`). */
   @Inline(InlineMode.ALWAYS)
-  public short get(ulong index) {
+  short get(ulong index) {
     if (index >= 8ul) {
       throw new IndexOutOfBoundsException("I16x8 lane index out of bounds");
     }
     return lanes[index];
   }
 
-  @Inline(InlineMode.ALWAYS) public I16x8 add(I16x8 other) { return __simd_i16x8_add(*this, other); }
-  @Inline(InlineMode.ALWAYS) public I16x8 sub(I16x8 other) { return __simd_i16x8_sub(*this, other); }
-  @Inline(InlineMode.ALWAYS) public I16x8 mul(I16x8 other) { return __simd_i16x8_mul(*this, other); }
+  @Inline(InlineMode.ALWAYS) I16x8 add(I16x8 other) { return __simd_i16x8_add(*this, other); }
+  @Inline(InlineMode.ALWAYS) I16x8 sub(I16x8 other) { return __simd_i16x8_sub(*this, other); }
+  @Inline(InlineMode.ALWAYS) I16x8 mul(I16x8 other) { return __simd_i16x8_mul(*this, other); }
   /**
    * Safe lane-wise signed integer division (`MIN / -1` wraps to `MIN` in two's complement).
    *
@@ -597,7 +597,7 @@ struct I16x8 {
    * raw LLVM `sdiv` without zero or `MIN / -1` guards (caller assumes valid operands).
    */
   @Inline(InlineMode.ALWAYS)
-  public I16x8 div(I16x8 other) {
+  I16x8 div(I16x8 other) {
     if (other.eq(zero()).any) {
       throw new ArithmeticException("I16x8.div: integer division by zero");
     }
@@ -609,7 +609,7 @@ struct I16x8 {
   /** Unchecked raw LLVM `sdiv` inside `unsafe { ... }` (UB if any divisor lane is `0` or `MIN / -1`). */
   @UnsafeCall
   @Inline(InlineMode.ALWAYS)
-  public I16x8 div(I16x8 other) {
+  I16x8 div(I16x8 other) {
     return __simd_i16x8_div(*this, other);
   }
 
@@ -618,7 +618,7 @@ struct I16x8 {
    * divisor `0` yields `0`, and `MIN / -1` wraps to `MIN`.
    */
   @Inline(InlineMode.ALWAYS)
-  public I16x8 divWrap(I16x8 other) {
+  I16x8 divWrap(I16x8 other) {
     SimdMask isZ = other.eq(zero());
     SimdMask ovf = eq(splat(short.MIN_VALUE)).and(other.eq(splat(-1i16)));
     I16x8 safeDiv = splat(1i16).select(isZ.or(ovf), other);
@@ -630,36 +630,36 @@ struct I16x8 {
    * divisor `0` yields `0`, and `MIN / -1` saturates to `MAX`.
    */
   @Inline(InlineMode.ALWAYS)
-  public I16x8 divSat(I16x8 other) {
+  I16x8 divSat(I16x8 other) {
     SimdMask isZ = other.eq(zero());
     SimdMask ovf = eq(splat(short.MIN_VALUE)).and(other.eq(splat(-1i16)));
     I16x8 safeDiv = splat(1i16).select(isZ.or(ovf), other);
     I16x8 q = __simd_i16x8_div(*this, safeDiv);
     return splat(short.MAX_VALUE).select(ovf, zero().select(isZ, q));
   }
-  @Inline(InlineMode.ALWAYS) public I16x8 min(I16x8 other) { return __simd_i16x8_min(*this, other); }
-  @Inline(InlineMode.ALWAYS) public I16x8 max(I16x8 other) { return __simd_i16x8_max(*this, other); }
-  @Inline(InlineMode.ALWAYS) public I16x8 neg() { return __simd_i16x8_neg(*this); }
-  @Inline(InlineMode.ALWAYS) public I16x8 abs() { return __simd_i16x8_abs(*this); }
-  @Inline(InlineMode.ALWAYS) public I16x8 addSat(I16x8 other) { return __simd_i16x8_add_sat(*this, other); }
-  @Inline(InlineMode.ALWAYS) public I16x8 subSat(I16x8 other) { return __simd_i16x8_sub_sat(*this, other); }
-  @Inline(InlineMode.ALWAYS) public I16x8 and(I16x8 other) { return __simd_i16x8_and(*this, other); }
-  @Inline(InlineMode.ALWAYS) public I16x8 or(I16x8 other) { return __simd_i16x8_or(*this, other); }
-  @Inline(InlineMode.ALWAYS) public I16x8 xor(I16x8 other) { return __simd_i16x8_xor(*this, other); }
-  @Inline(InlineMode.ALWAYS) public I16x8 not() { return __simd_i16x8_not(*this); }
+  @Inline(InlineMode.ALWAYS) I16x8 min(I16x8 other) { return __simd_i16x8_min(*this, other); }
+  @Inline(InlineMode.ALWAYS) I16x8 max(I16x8 other) { return __simd_i16x8_max(*this, other); }
+  @Inline(InlineMode.ALWAYS) I16x8 neg() { return __simd_i16x8_neg(*this); }
+  @Inline(InlineMode.ALWAYS) I16x8 abs() { return __simd_i16x8_abs(*this); }
+  @Inline(InlineMode.ALWAYS) I16x8 addSat(I16x8 other) { return __simd_i16x8_add_sat(*this, other); }
+  @Inline(InlineMode.ALWAYS) I16x8 subSat(I16x8 other) { return __simd_i16x8_sub_sat(*this, other); }
+  @Inline(InlineMode.ALWAYS) I16x8 and(I16x8 other) { return __simd_i16x8_and(*this, other); }
+  @Inline(InlineMode.ALWAYS) I16x8 or(I16x8 other) { return __simd_i16x8_or(*this, other); }
+  @Inline(InlineMode.ALWAYS) I16x8 xor(I16x8 other) { return __simd_i16x8_xor(*this, other); }
+  @Inline(InlineMode.ALWAYS) I16x8 not() { return __simd_i16x8_not(*this); }
   /**
    * Safe lane-wise shift left using wrap/mask semantics (`shift & 15`).
    *
    * @apiNote Inside `unsafe { ... }`, the `@UnsafeCall` sibling emits an unmasked
    * LLVM `shl` (caller guarantees `shift < 16`).
    */
-  @Inline(InlineMode.ALWAYS) public I16x8 shl(uint shift) { return __simd_i16x8_shl(*this, shift); }
+  @Inline(InlineMode.ALWAYS) I16x8 shl(uint shift) { return __simd_i16x8_shl(*this, shift); }
   /** Unchecked raw LLVM `shl` inside `unsafe { ... }` (UB/poison if `shift >= 16`). */
-  @UnsafeCall @Inline(InlineMode.ALWAYS) public I16x8 shl(uint shift) { return __simd_i16x8_shl_unchecked(*this, shift); }
+  @UnsafeCall @Inline(InlineMode.ALWAYS) I16x8 shl(uint shift) { return __simd_i16x8_shl_unchecked(*this, shift); }
   /** Explicit wrap/mask shift left (`shift & 15`), guaranteed safe even inside `unsafe`. */
-  @Inline(InlineMode.ALWAYS) public I16x8 shlWrap(uint shift) { return __simd_i16x8_shl(*this, shift); }
+  @Inline(InlineMode.ALWAYS) I16x8 shlWrap(uint shift) { return __simd_i16x8_shl(*this, shift); }
   /** Clamping/saturating shift left: returns `zero()` when `shift >= 16`. */
-  @Inline(InlineMode.ALWAYS) public I16x8 shlClamp(uint shift) { return shift >= 16u32 ? zero() : __simd_i16x8_shl(*this, shift); }
+  @Inline(InlineMode.ALWAYS) I16x8 shlClamp(uint shift) { return shift >= 16u32 ? zero() : __simd_i16x8_shl(*this, shift); }
 
   /**
    * Safe lane-wise arithmetic shift right using wrap/mask semantics (`shift & 15`).
@@ -667,33 +667,33 @@ struct I16x8 {
    * @apiNote Inside `unsafe { ... }`, the `@UnsafeCall` sibling emits an unmasked
    * LLVM `ashr` (caller guarantees `shift < 16`).
    */
-  @Inline(InlineMode.ALWAYS) public I16x8 shr(uint shift) { return __simd_i16x8_shr(*this, shift); }
+  @Inline(InlineMode.ALWAYS) I16x8 shr(uint shift) { return __simd_i16x8_shr(*this, shift); }
   /** Unchecked raw LLVM `ashr` inside `unsafe { ... }` (UB/poison if `shift >= 16`). */
-  @UnsafeCall @Inline(InlineMode.ALWAYS) public I16x8 shr(uint shift) { return __simd_i16x8_shr_unchecked(*this, shift); }
+  @UnsafeCall @Inline(InlineMode.ALWAYS) I16x8 shr(uint shift) { return __simd_i16x8_shr_unchecked(*this, shift); }
   /** Explicit wrap/mask shift right (`shift & 15`), guaranteed safe even inside `unsafe`. */
-  @Inline(InlineMode.ALWAYS) public I16x8 shrWrap(uint shift) { return __simd_i16x8_shr(*this, shift); }
+  @Inline(InlineMode.ALWAYS) I16x8 shrWrap(uint shift) { return __simd_i16x8_shr(*this, shift); }
   /** Clamping/saturating shift right: propagates the sign bit (`-1` or `0`) when `shift >= 16`. */
-  @Inline(InlineMode.ALWAYS) public I16x8 shrClamp(uint shift) { return shift >= 16u32 ? __simd_i16x8_shr(*this, 15u32) : __simd_i16x8_shr(*this, shift); }
-  @Inline(InlineMode.ALWAYS) public SimdMask eq(I16x8 other) { return SimdMask(__simd_i16x8_cmpeq(*this, other), 8u32); }
-  @Inline(InlineMode.ALWAYS) public SimdMask ne(I16x8 other) { return SimdMask(__simd_i16x8_cmpne(*this, other), 8u32); }
-  @Inline(InlineMode.ALWAYS) public SimdMask lt(I16x8 other) { return SimdMask(__simd_i16x8_cmplt(*this, other), 8u32); }
-  @Inline(InlineMode.ALWAYS) public SimdMask le(I16x8 other) { return SimdMask(__simd_i16x8_cmple(*this, other), 8u32); }
-  @Inline(InlineMode.ALWAYS) public SimdMask gt(I16x8 other) { return SimdMask(__simd_i16x8_cmpgt(*this, other), 8u32); }
-  @Inline(InlineMode.ALWAYS) public SimdMask ge(I16x8 other) { return SimdMask(__simd_i16x8_cmpge(*this, other), 8u32); }
+  @Inline(InlineMode.ALWAYS) I16x8 shrClamp(uint shift) { return shift >= 16u32 ? __simd_i16x8_shr(*this, 15u32) : __simd_i16x8_shr(*this, shift); }
+  @Inline(InlineMode.ALWAYS) SimdMask eq(I16x8 other) { return SimdMask(__simd_i16x8_cmpeq(*this, other), 8u32); }
+  @Inline(InlineMode.ALWAYS) SimdMask ne(I16x8 other) { return SimdMask(__simd_i16x8_cmpne(*this, other), 8u32); }
+  @Inline(InlineMode.ALWAYS) SimdMask lt(I16x8 other) { return SimdMask(__simd_i16x8_cmplt(*this, other), 8u32); }
+  @Inline(InlineMode.ALWAYS) SimdMask le(I16x8 other) { return SimdMask(__simd_i16x8_cmple(*this, other), 8u32); }
+  @Inline(InlineMode.ALWAYS) SimdMask gt(I16x8 other) { return SimdMask(__simd_i16x8_cmpgt(*this, other), 8u32); }
+  @Inline(InlineMode.ALWAYS) SimdMask ge(I16x8 other) { return SimdMask(__simd_i16x8_cmpge(*this, other), 8u32); }
 
   /** Selects lanes from `this` where `mask` is `1`, or from `whenFalse` where `0`. */
   @Inline(InlineMode.ALWAYS)
-  public I16x8 select(SimdMask mask, I16x8 whenFalse) {
+  I16x8 select(SimdMask mask, I16x8 whenFalse) {
     return __simd_i16x8_select(mask.bits, *this, whenFalse);
   }
 
-  @Inline(InlineMode.ALWAYS) public short reduceAdd() { return __simd_i16x8_reduce_add(*this); }
-  @Inline(InlineMode.ALWAYS) public short reduceMin() { return __simd_i16x8_reduce_min(*this); }
-  @Inline(InlineMode.ALWAYS) public short reduceMax() { return __simd_i16x8_reduce_max(*this); }
-  @Inline(InlineMode.ALWAYS) public short reduceAnd() { return __simd_i16x8_reduce_and(*this); }
-  @Inline(InlineMode.ALWAYS) public short reduceOr() { return __simd_i16x8_reduce_or(*this); }
-  @Inline(InlineMode.ALWAYS) public short reduceXor() { return __simd_i16x8_reduce_xor(*this); }
-  @Inline(InlineMode.ALWAYS) public I16x8 reverse() { return __simd_i16x8_reverse(*this); }
+  @Inline(InlineMode.ALWAYS) short reduceAdd() { return __simd_i16x8_reduce_add(*this); }
+  @Inline(InlineMode.ALWAYS) short reduceMin() { return __simd_i16x8_reduce_min(*this); }
+  @Inline(InlineMode.ALWAYS) short reduceMax() { return __simd_i16x8_reduce_max(*this); }
+  @Inline(InlineMode.ALWAYS) short reduceAnd() { return __simd_i16x8_reduce_and(*this); }
+  @Inline(InlineMode.ALWAYS) short reduceOr() { return __simd_i16x8_reduce_or(*this); }
+  @Inline(InlineMode.ALWAYS) short reduceXor() { return __simd_i16x8_reduce_xor(*this); }
+  @Inline(InlineMode.ALWAYS) I16x8 reverse() { return __simd_i16x8_reverse(*this); }
 }
 
 /**
@@ -703,26 +703,26 @@ struct I16x8 {
  */
 struct U32x4 {
   /** Number of lanes in this vector (`4`). */
-  public static const ulong LANES = 4ul;
+  static const ulong LANES = 4;
 
   /** Underlying contiguous lane storage. */
-  public uint[4] lanes;
+  uint[4] lanes;
 
   /** Creates a zero-initialized `U32x4` vector. */
   @Inline(InlineMode.ALWAYS)
-  public static U32x4 zero() {
+  static U32x4 zero() {
     return __simd_u32x4_splat(0u32);
   }
 
   /** Broadcasts scalar `value` into all `4` lanes. */
   @Inline(InlineMode.ALWAYS)
-  public static U32x4 splat(uint value) {
+  static U32x4 splat(uint value) {
     return __simd_u32x4_splat(value);
   }
 
   /** Performs an unaligned SIMD load of `4` `uint` elements from `ptr`. */
   @Inline(InlineMode.ALWAYS)
-  public static U32x4 load(const uint* ptr) {
+  static U32x4 load(const uint* ptr) {
     return __simd_u32x4_load(ptr);
   }
 
@@ -732,7 +732,7 @@ struct U32x4 {
    * @throws IndexOutOfBoundsException If `src.length < 4`.
    */
   @Inline(InlineMode.ALWAYS)
-  public static U32x4 load(Slice<const uint> src) {
+  static U32x4 load(Slice<const uint> src) {
     if (src.length < 4ul) {
       throw new IndexOutOfBoundsException("U32x4.load requires at least 4 elements");
     }
@@ -741,7 +741,7 @@ struct U32x4 {
 
   /** Performs an unaligned SIMD store of all `4` lanes to `ptr`. */
   @Inline(InlineMode.ALWAYS)
-  public void store(uint* ptr) {
+  void store(uint* ptr) {
     __simd_u32x4_store(ptr, *this);
   }
 
@@ -751,7 +751,7 @@ struct U32x4 {
    * @throws IndexOutOfBoundsException If `dst.length < 4`.
    */
   @Inline(InlineMode.ALWAYS)
-  public void store(Slice<uint> dst) {
+  void store(Slice<uint> dst) {
     if (dst.length < 4ul) {
       throw new IndexOutOfBoundsException("U32x4.store requires at least 4 elements");
     }
@@ -760,16 +760,16 @@ struct U32x4 {
 
   /** Returns lane `index` (`0 <= index < 4`). */
   @Inline(InlineMode.ALWAYS)
-  public uint get(ulong index) {
+  uint get(ulong index) {
     if (index >= 4ul) {
       throw new IndexOutOfBoundsException("U32x4 lane index out of bounds");
     }
     return lanes[index];
   }
 
-  @Inline(InlineMode.ALWAYS) public U32x4 add(U32x4 other) { return __simd_u32x4_add(*this, other); }
-  @Inline(InlineMode.ALWAYS) public U32x4 sub(U32x4 other) { return __simd_u32x4_sub(*this, other); }
-  @Inline(InlineMode.ALWAYS) public U32x4 mul(U32x4 other) { return __simd_u32x4_mul(*this, other); }
+  @Inline(InlineMode.ALWAYS) U32x4 add(U32x4 other) { return __simd_u32x4_add(*this, other); }
+  @Inline(InlineMode.ALWAYS) U32x4 sub(U32x4 other) { return __simd_u32x4_sub(*this, other); }
+  @Inline(InlineMode.ALWAYS) U32x4 mul(U32x4 other) { return __simd_u32x4_mul(*this, other); }
   /**
    * Safe lane-wise integer division.
    *
@@ -778,7 +778,7 @@ struct U32x4 {
    * raw LLVM `udiv` without zero checks (caller guarantees all divisor lanes are non-zero).
    */
   @Inline(InlineMode.ALWAYS)
-  public U32x4 div(U32x4 other) {
+  U32x4 div(U32x4 other) {
     if (other.eq(zero()).any) {
       throw new ArithmeticException("U32x4.div: integer division by zero");
     }
@@ -788,13 +788,13 @@ struct U32x4 {
   /** Unchecked raw LLVM `udiv` inside `unsafe { ... }` (UB if any divisor lane is `0`). */
   @UnsafeCall
   @Inline(InlineMode.ALWAYS)
-  public U32x4 div(U32x4 other) {
+  U32x4 div(U32x4 other) {
     return __simd_u32x4_div(*this, other);
   }
 
   /** Total branchless wrapping division: lanes with divisor `0` yield `0` (never throws, never UB). */
   @Inline(InlineMode.ALWAYS)
-  public U32x4 divWrap(U32x4 other) {
+  U32x4 divWrap(U32x4 other) {
     SimdMask isZ = other.eq(zero());
     U32x4 safeDiv = splat(1u32).select(isZ, other);
     return zero().select(isZ, __simd_u32x4_div(*this, safeDiv));
@@ -802,30 +802,30 @@ struct U32x4 {
 
   /** Total branchless saturating/clamping division: lanes with divisor `0` yield `0` (never throws, never UB). */
   @Inline(InlineMode.ALWAYS)
-  public U32x4 divSat(U32x4 other) {
+  U32x4 divSat(U32x4 other) {
     return divWrap(other);
   }
-  @Inline(InlineMode.ALWAYS) public U32x4 min(U32x4 other) { return __simd_u32x4_min(*this, other); }
-  @Inline(InlineMode.ALWAYS) public U32x4 max(U32x4 other) { return __simd_u32x4_max(*this, other); }
-  @Inline(InlineMode.ALWAYS) public U32x4 addSat(U32x4 other) { return __simd_u32x4_add_sat(*this, other); }
-  @Inline(InlineMode.ALWAYS) public U32x4 subSat(U32x4 other) { return __simd_u32x4_sub_sat(*this, other); }
-  @Inline(InlineMode.ALWAYS) public U32x4 and(U32x4 other) { return __simd_u32x4_and(*this, other); }
-  @Inline(InlineMode.ALWAYS) public U32x4 or(U32x4 other) { return __simd_u32x4_or(*this, other); }
-  @Inline(InlineMode.ALWAYS) public U32x4 xor(U32x4 other) { return __simd_u32x4_xor(*this, other); }
-  @Inline(InlineMode.ALWAYS) public U32x4 not() { return __simd_u32x4_not(*this); }
+  @Inline(InlineMode.ALWAYS) U32x4 min(U32x4 other) { return __simd_u32x4_min(*this, other); }
+  @Inline(InlineMode.ALWAYS) U32x4 max(U32x4 other) { return __simd_u32x4_max(*this, other); }
+  @Inline(InlineMode.ALWAYS) U32x4 addSat(U32x4 other) { return __simd_u32x4_add_sat(*this, other); }
+  @Inline(InlineMode.ALWAYS) U32x4 subSat(U32x4 other) { return __simd_u32x4_sub_sat(*this, other); }
+  @Inline(InlineMode.ALWAYS) U32x4 and(U32x4 other) { return __simd_u32x4_and(*this, other); }
+  @Inline(InlineMode.ALWAYS) U32x4 or(U32x4 other) { return __simd_u32x4_or(*this, other); }
+  @Inline(InlineMode.ALWAYS) U32x4 xor(U32x4 other) { return __simd_u32x4_xor(*this, other); }
+  @Inline(InlineMode.ALWAYS) U32x4 not() { return __simd_u32x4_not(*this); }
   /**
    * Safe lane-wise shift left using wrap/mask semantics (`shift & 31`).
    *
    * @apiNote Inside `unsafe { ... }`, the `@UnsafeCall` sibling emits an unmasked
    * LLVM `shl` (caller guarantees `shift < 32`).
    */
-  @Inline(InlineMode.ALWAYS) public U32x4 shl(uint shift) { return __simd_u32x4_shl(*this, shift); }
+  @Inline(InlineMode.ALWAYS) U32x4 shl(uint shift) { return __simd_u32x4_shl(*this, shift); }
   /** Unchecked raw LLVM `shl` inside `unsafe { ... }` (UB/poison if `shift >= 32`). */
-  @UnsafeCall @Inline(InlineMode.ALWAYS) public U32x4 shl(uint shift) { return __simd_u32x4_shl_unchecked(*this, shift); }
+  @UnsafeCall @Inline(InlineMode.ALWAYS) U32x4 shl(uint shift) { return __simd_u32x4_shl_unchecked(*this, shift); }
   /** Explicit wrap/mask shift left (`shift & 31`), guaranteed safe even inside `unsafe`. */
-  @Inline(InlineMode.ALWAYS) public U32x4 shlWrap(uint shift) { return __simd_u32x4_shl(*this, shift); }
+  @Inline(InlineMode.ALWAYS) U32x4 shlWrap(uint shift) { return __simd_u32x4_shl(*this, shift); }
   /** Clamping/saturating shift left: returns `zero()` when `shift >= 32`. */
-  @Inline(InlineMode.ALWAYS) public U32x4 shlClamp(uint shift) { return shift >= 32u32 ? zero() : __simd_u32x4_shl(*this, shift); }
+  @Inline(InlineMode.ALWAYS) U32x4 shlClamp(uint shift) { return shift >= 32u32 ? zero() : __simd_u32x4_shl(*this, shift); }
 
   /**
    * Safe lane-wise logical shift right using wrap/mask semantics (`shift & 31`).
@@ -833,33 +833,33 @@ struct U32x4 {
    * @apiNote Inside `unsafe { ... }`, the `@UnsafeCall` sibling emits an unmasked
    * LLVM `lshr` (caller guarantees `shift < 32`).
    */
-  @Inline(InlineMode.ALWAYS) public U32x4 shr(uint shift) { return __simd_u32x4_shr(*this, shift); }
+  @Inline(InlineMode.ALWAYS) U32x4 shr(uint shift) { return __simd_u32x4_shr(*this, shift); }
   /** Unchecked raw LLVM `lshr` inside `unsafe { ... }` (UB/poison if `shift >= 32`). */
-  @UnsafeCall @Inline(InlineMode.ALWAYS) public U32x4 shr(uint shift) { return __simd_u32x4_shr_unchecked(*this, shift); }
+  @UnsafeCall @Inline(InlineMode.ALWAYS) U32x4 shr(uint shift) { return __simd_u32x4_shr_unchecked(*this, shift); }
   /** Explicit wrap/mask shift right (`shift & 31`), guaranteed safe even inside `unsafe`. */
-  @Inline(InlineMode.ALWAYS) public U32x4 shrWrap(uint shift) { return __simd_u32x4_shr(*this, shift); }
+  @Inline(InlineMode.ALWAYS) U32x4 shrWrap(uint shift) { return __simd_u32x4_shr(*this, shift); }
   /** Clamping/saturating shift right: returns `zero()` when `shift >= 32`. */
-  @Inline(InlineMode.ALWAYS) public U32x4 shrClamp(uint shift) { return shift >= 32u32 ? zero() : __simd_u32x4_shr(*this, shift); }
-  @Inline(InlineMode.ALWAYS) public SimdMask eq(U32x4 other) { return SimdMask(__simd_u32x4_cmpeq(*this, other), 4u32); }
-  @Inline(InlineMode.ALWAYS) public SimdMask ne(U32x4 other) { return SimdMask(__simd_u32x4_cmpne(*this, other), 4u32); }
-  @Inline(InlineMode.ALWAYS) public SimdMask lt(U32x4 other) { return SimdMask(__simd_u32x4_cmplt(*this, other), 4u32); }
-  @Inline(InlineMode.ALWAYS) public SimdMask le(U32x4 other) { return SimdMask(__simd_u32x4_cmple(*this, other), 4u32); }
-  @Inline(InlineMode.ALWAYS) public SimdMask gt(U32x4 other) { return SimdMask(__simd_u32x4_cmpgt(*this, other), 4u32); }
-  @Inline(InlineMode.ALWAYS) public SimdMask ge(U32x4 other) { return SimdMask(__simd_u32x4_cmpge(*this, other), 4u32); }
+  @Inline(InlineMode.ALWAYS) U32x4 shrClamp(uint shift) { return shift >= 32u32 ? zero() : __simd_u32x4_shr(*this, shift); }
+  @Inline(InlineMode.ALWAYS) SimdMask eq(U32x4 other) { return SimdMask(__simd_u32x4_cmpeq(*this, other), 4u32); }
+  @Inline(InlineMode.ALWAYS) SimdMask ne(U32x4 other) { return SimdMask(__simd_u32x4_cmpne(*this, other), 4u32); }
+  @Inline(InlineMode.ALWAYS) SimdMask lt(U32x4 other) { return SimdMask(__simd_u32x4_cmplt(*this, other), 4u32); }
+  @Inline(InlineMode.ALWAYS) SimdMask le(U32x4 other) { return SimdMask(__simd_u32x4_cmple(*this, other), 4u32); }
+  @Inline(InlineMode.ALWAYS) SimdMask gt(U32x4 other) { return SimdMask(__simd_u32x4_cmpgt(*this, other), 4u32); }
+  @Inline(InlineMode.ALWAYS) SimdMask ge(U32x4 other) { return SimdMask(__simd_u32x4_cmpge(*this, other), 4u32); }
 
   /** Selects lanes from `this` where `mask` is `1`, or from `whenFalse` where `0`. */
   @Inline(InlineMode.ALWAYS)
-  public U32x4 select(SimdMask mask, U32x4 whenFalse) {
+  U32x4 select(SimdMask mask, U32x4 whenFalse) {
     return __simd_u32x4_select(mask.bits, *this, whenFalse);
   }
 
-  @Inline(InlineMode.ALWAYS) public uint reduceAdd() { return __simd_u32x4_reduce_add(*this); }
-  @Inline(InlineMode.ALWAYS) public uint reduceMin() { return __simd_u32x4_reduce_min(*this); }
-  @Inline(InlineMode.ALWAYS) public uint reduceMax() { return __simd_u32x4_reduce_max(*this); }
-  @Inline(InlineMode.ALWAYS) public uint reduceAnd() { return __simd_u32x4_reduce_and(*this); }
-  @Inline(InlineMode.ALWAYS) public uint reduceOr() { return __simd_u32x4_reduce_or(*this); }
-  @Inline(InlineMode.ALWAYS) public uint reduceXor() { return __simd_u32x4_reduce_xor(*this); }
-  @Inline(InlineMode.ALWAYS) public U32x4 reverse() { return __simd_u32x4_reverse(*this); }
+  @Inline(InlineMode.ALWAYS) uint reduceAdd() { return __simd_u32x4_reduce_add(*this); }
+  @Inline(InlineMode.ALWAYS) uint reduceMin() { return __simd_u32x4_reduce_min(*this); }
+  @Inline(InlineMode.ALWAYS) uint reduceMax() { return __simd_u32x4_reduce_max(*this); }
+  @Inline(InlineMode.ALWAYS) uint reduceAnd() { return __simd_u32x4_reduce_and(*this); }
+  @Inline(InlineMode.ALWAYS) uint reduceOr() { return __simd_u32x4_reduce_or(*this); }
+  @Inline(InlineMode.ALWAYS) uint reduceXor() { return __simd_u32x4_reduce_xor(*this); }
+  @Inline(InlineMode.ALWAYS) U32x4 reverse() { return __simd_u32x4_reverse(*this); }
 }
 
 /**
@@ -869,26 +869,26 @@ struct U32x4 {
  */
 struct I32x4 {
   /** Number of lanes in this vector (`4`). */
-  public static const ulong LANES = 4ul;
+  static const ulong LANES = 4;
 
   /** Underlying contiguous lane storage. */
-  public int[4] lanes;
+  int[4] lanes;
 
   /** Creates a zero-initialized `I32x4` vector. */
   @Inline(InlineMode.ALWAYS)
-  public static I32x4 zero() {
+  static I32x4 zero() {
     return __simd_i32x4_splat(0);
   }
 
   /** Broadcasts scalar `value` into all `4` lanes. */
   @Inline(InlineMode.ALWAYS)
-  public static I32x4 splat(int value) {
+  static I32x4 splat(int value) {
     return __simd_i32x4_splat(value);
   }
 
   /** Performs an unaligned SIMD load of `4` `int` elements from `ptr`. */
   @Inline(InlineMode.ALWAYS)
-  public static I32x4 load(const int* ptr) {
+  static I32x4 load(const int* ptr) {
     return __simd_i32x4_load(ptr);
   }
 
@@ -898,7 +898,7 @@ struct I32x4 {
    * @throws IndexOutOfBoundsException If `src.length < 4`.
    */
   @Inline(InlineMode.ALWAYS)
-  public static I32x4 load(Slice<const int> src) {
+  static I32x4 load(Slice<const int> src) {
     if (src.length < 4ul) {
       throw new IndexOutOfBoundsException("I32x4.load requires at least 4 elements");
     }
@@ -907,7 +907,7 @@ struct I32x4 {
 
   /** Performs an unaligned SIMD store of all `4` lanes to `ptr`. */
   @Inline(InlineMode.ALWAYS)
-  public void store(int* ptr) {
+  void store(int* ptr) {
     __simd_i32x4_store(ptr, *this);
   }
 
@@ -917,7 +917,7 @@ struct I32x4 {
    * @throws IndexOutOfBoundsException If `dst.length < 4`.
    */
   @Inline(InlineMode.ALWAYS)
-  public void store(Slice<int> dst) {
+  void store(Slice<int> dst) {
     if (dst.length < 4ul) {
       throw new IndexOutOfBoundsException("I32x4.store requires at least 4 elements");
     }
@@ -926,16 +926,16 @@ struct I32x4 {
 
   /** Returns lane `index` (`0 <= index < 4`). */
   @Inline(InlineMode.ALWAYS)
-  public int get(ulong index) {
+  int get(ulong index) {
     if (index >= 4ul) {
       throw new IndexOutOfBoundsException("I32x4 lane index out of bounds");
     }
     return lanes[index];
   }
 
-  @Inline(InlineMode.ALWAYS) public I32x4 add(I32x4 other) { return __simd_i32x4_add(*this, other); }
-  @Inline(InlineMode.ALWAYS) public I32x4 sub(I32x4 other) { return __simd_i32x4_sub(*this, other); }
-  @Inline(InlineMode.ALWAYS) public I32x4 mul(I32x4 other) { return __simd_i32x4_mul(*this, other); }
+  @Inline(InlineMode.ALWAYS) I32x4 add(I32x4 other) { return __simd_i32x4_add(*this, other); }
+  @Inline(InlineMode.ALWAYS) I32x4 sub(I32x4 other) { return __simd_i32x4_sub(*this, other); }
+  @Inline(InlineMode.ALWAYS) I32x4 mul(I32x4 other) { return __simd_i32x4_mul(*this, other); }
   /**
    * Safe lane-wise signed integer division (`MIN / -1` wraps to `MIN` in two's complement).
    *
@@ -944,7 +944,7 @@ struct I32x4 {
    * raw LLVM `sdiv` without zero or `MIN / -1` guards (caller assumes valid operands).
    */
   @Inline(InlineMode.ALWAYS)
-  public I32x4 div(I32x4 other) {
+  I32x4 div(I32x4 other) {
     if (other.eq(zero()).any) {
       throw new ArithmeticException("I32x4.div: integer division by zero");
     }
@@ -956,7 +956,7 @@ struct I32x4 {
   /** Unchecked raw LLVM `sdiv` inside `unsafe { ... }` (UB if any divisor lane is `0` or `MIN / -1`). */
   @UnsafeCall
   @Inline(InlineMode.ALWAYS)
-  public I32x4 div(I32x4 other) {
+  I32x4 div(I32x4 other) {
     return __simd_i32x4_div(*this, other);
   }
 
@@ -965,7 +965,7 @@ struct I32x4 {
    * divisor `0` yields `0`, and `MIN / -1` wraps to `MIN`.
    */
   @Inline(InlineMode.ALWAYS)
-  public I32x4 divWrap(I32x4 other) {
+  I32x4 divWrap(I32x4 other) {
     SimdMask isZ = other.eq(zero());
     SimdMask ovf = eq(splat(int.MIN_VALUE)).and(other.eq(splat(-1)));
     I32x4 safeDiv = splat(1).select(isZ.or(ovf), other);
@@ -977,36 +977,36 @@ struct I32x4 {
    * divisor `0` yields `0`, and `MIN / -1` saturates to `MAX`.
    */
   @Inline(InlineMode.ALWAYS)
-  public I32x4 divSat(I32x4 other) {
+  I32x4 divSat(I32x4 other) {
     SimdMask isZ = other.eq(zero());
     SimdMask ovf = eq(splat(int.MIN_VALUE)).and(other.eq(splat(-1)));
     I32x4 safeDiv = splat(1).select(isZ.or(ovf), other);
     I32x4 q = __simd_i32x4_div(*this, safeDiv);
     return splat(int.MAX_VALUE).select(ovf, zero().select(isZ, q));
   }
-  @Inline(InlineMode.ALWAYS) public I32x4 min(I32x4 other) { return __simd_i32x4_min(*this, other); }
-  @Inline(InlineMode.ALWAYS) public I32x4 max(I32x4 other) { return __simd_i32x4_max(*this, other); }
-  @Inline(InlineMode.ALWAYS) public I32x4 neg() { return __simd_i32x4_neg(*this); }
-  @Inline(InlineMode.ALWAYS) public I32x4 abs() { return __simd_i32x4_abs(*this); }
-  @Inline(InlineMode.ALWAYS) public I32x4 addSat(I32x4 other) { return __simd_i32x4_add_sat(*this, other); }
-  @Inline(InlineMode.ALWAYS) public I32x4 subSat(I32x4 other) { return __simd_i32x4_sub_sat(*this, other); }
-  @Inline(InlineMode.ALWAYS) public I32x4 and(I32x4 other) { return __simd_i32x4_and(*this, other); }
-  @Inline(InlineMode.ALWAYS) public I32x4 or(I32x4 other) { return __simd_i32x4_or(*this, other); }
-  @Inline(InlineMode.ALWAYS) public I32x4 xor(I32x4 other) { return __simd_i32x4_xor(*this, other); }
-  @Inline(InlineMode.ALWAYS) public I32x4 not() { return __simd_i32x4_not(*this); }
+  @Inline(InlineMode.ALWAYS) I32x4 min(I32x4 other) { return __simd_i32x4_min(*this, other); }
+  @Inline(InlineMode.ALWAYS) I32x4 max(I32x4 other) { return __simd_i32x4_max(*this, other); }
+  @Inline(InlineMode.ALWAYS) I32x4 neg() { return __simd_i32x4_neg(*this); }
+  @Inline(InlineMode.ALWAYS) I32x4 abs() { return __simd_i32x4_abs(*this); }
+  @Inline(InlineMode.ALWAYS) I32x4 addSat(I32x4 other) { return __simd_i32x4_add_sat(*this, other); }
+  @Inline(InlineMode.ALWAYS) I32x4 subSat(I32x4 other) { return __simd_i32x4_sub_sat(*this, other); }
+  @Inline(InlineMode.ALWAYS) I32x4 and(I32x4 other) { return __simd_i32x4_and(*this, other); }
+  @Inline(InlineMode.ALWAYS) I32x4 or(I32x4 other) { return __simd_i32x4_or(*this, other); }
+  @Inline(InlineMode.ALWAYS) I32x4 xor(I32x4 other) { return __simd_i32x4_xor(*this, other); }
+  @Inline(InlineMode.ALWAYS) I32x4 not() { return __simd_i32x4_not(*this); }
   /**
    * Safe lane-wise shift left using wrap/mask semantics (`shift & 31`).
    *
    * @apiNote Inside `unsafe { ... }`, the `@UnsafeCall` sibling emits an unmasked
    * LLVM `shl` (caller guarantees `shift < 32`).
    */
-  @Inline(InlineMode.ALWAYS) public I32x4 shl(uint shift) { return __simd_i32x4_shl(*this, shift); }
+  @Inline(InlineMode.ALWAYS) I32x4 shl(uint shift) { return __simd_i32x4_shl(*this, shift); }
   /** Unchecked raw LLVM `shl` inside `unsafe { ... }` (UB/poison if `shift >= 32`). */
-  @UnsafeCall @Inline(InlineMode.ALWAYS) public I32x4 shl(uint shift) { return __simd_i32x4_shl_unchecked(*this, shift); }
+  @UnsafeCall @Inline(InlineMode.ALWAYS) I32x4 shl(uint shift) { return __simd_i32x4_shl_unchecked(*this, shift); }
   /** Explicit wrap/mask shift left (`shift & 31`), guaranteed safe even inside `unsafe`. */
-  @Inline(InlineMode.ALWAYS) public I32x4 shlWrap(uint shift) { return __simd_i32x4_shl(*this, shift); }
+  @Inline(InlineMode.ALWAYS) I32x4 shlWrap(uint shift) { return __simd_i32x4_shl(*this, shift); }
   /** Clamping/saturating shift left: returns `zero()` when `shift >= 32`. */
-  @Inline(InlineMode.ALWAYS) public I32x4 shlClamp(uint shift) { return shift >= 32u32 ? zero() : __simd_i32x4_shl(*this, shift); }
+  @Inline(InlineMode.ALWAYS) I32x4 shlClamp(uint shift) { return shift >= 32u32 ? zero() : __simd_i32x4_shl(*this, shift); }
 
   /**
    * Safe lane-wise arithmetic shift right using wrap/mask semantics (`shift & 31`).
@@ -1014,33 +1014,33 @@ struct I32x4 {
    * @apiNote Inside `unsafe { ... }`, the `@UnsafeCall` sibling emits an unmasked
    * LLVM `ashr` (caller guarantees `shift < 32`).
    */
-  @Inline(InlineMode.ALWAYS) public I32x4 shr(uint shift) { return __simd_i32x4_shr(*this, shift); }
+  @Inline(InlineMode.ALWAYS) I32x4 shr(uint shift) { return __simd_i32x4_shr(*this, shift); }
   /** Unchecked raw LLVM `ashr` inside `unsafe { ... }` (UB/poison if `shift >= 32`). */
-  @UnsafeCall @Inline(InlineMode.ALWAYS) public I32x4 shr(uint shift) { return __simd_i32x4_shr_unchecked(*this, shift); }
+  @UnsafeCall @Inline(InlineMode.ALWAYS) I32x4 shr(uint shift) { return __simd_i32x4_shr_unchecked(*this, shift); }
   /** Explicit wrap/mask shift right (`shift & 31`), guaranteed safe even inside `unsafe`. */
-  @Inline(InlineMode.ALWAYS) public I32x4 shrWrap(uint shift) { return __simd_i32x4_shr(*this, shift); }
+  @Inline(InlineMode.ALWAYS) I32x4 shrWrap(uint shift) { return __simd_i32x4_shr(*this, shift); }
   /** Clamping/saturating shift right: propagates the sign bit (`-1` or `0`) when `shift >= 32`. */
-  @Inline(InlineMode.ALWAYS) public I32x4 shrClamp(uint shift) { return shift >= 32u32 ? __simd_i32x4_shr(*this, 31u32) : __simd_i32x4_shr(*this, shift); }
-  @Inline(InlineMode.ALWAYS) public SimdMask eq(I32x4 other) { return SimdMask(__simd_i32x4_cmpeq(*this, other), 4u32); }
-  @Inline(InlineMode.ALWAYS) public SimdMask ne(I32x4 other) { return SimdMask(__simd_i32x4_cmpne(*this, other), 4u32); }
-  @Inline(InlineMode.ALWAYS) public SimdMask lt(I32x4 other) { return SimdMask(__simd_i32x4_cmplt(*this, other), 4u32); }
-  @Inline(InlineMode.ALWAYS) public SimdMask le(I32x4 other) { return SimdMask(__simd_i32x4_cmple(*this, other), 4u32); }
-  @Inline(InlineMode.ALWAYS) public SimdMask gt(I32x4 other) { return SimdMask(__simd_i32x4_cmpgt(*this, other), 4u32); }
-  @Inline(InlineMode.ALWAYS) public SimdMask ge(I32x4 other) { return SimdMask(__simd_i32x4_cmpge(*this, other), 4u32); }
+  @Inline(InlineMode.ALWAYS) I32x4 shrClamp(uint shift) { return shift >= 32u32 ? __simd_i32x4_shr(*this, 31u32) : __simd_i32x4_shr(*this, shift); }
+  @Inline(InlineMode.ALWAYS) SimdMask eq(I32x4 other) { return SimdMask(__simd_i32x4_cmpeq(*this, other), 4u32); }
+  @Inline(InlineMode.ALWAYS) SimdMask ne(I32x4 other) { return SimdMask(__simd_i32x4_cmpne(*this, other), 4u32); }
+  @Inline(InlineMode.ALWAYS) SimdMask lt(I32x4 other) { return SimdMask(__simd_i32x4_cmplt(*this, other), 4u32); }
+  @Inline(InlineMode.ALWAYS) SimdMask le(I32x4 other) { return SimdMask(__simd_i32x4_cmple(*this, other), 4u32); }
+  @Inline(InlineMode.ALWAYS) SimdMask gt(I32x4 other) { return SimdMask(__simd_i32x4_cmpgt(*this, other), 4u32); }
+  @Inline(InlineMode.ALWAYS) SimdMask ge(I32x4 other) { return SimdMask(__simd_i32x4_cmpge(*this, other), 4u32); }
 
   /** Selects lanes from `this` where `mask` is `1`, or from `whenFalse` where `0`. */
   @Inline(InlineMode.ALWAYS)
-  public I32x4 select(SimdMask mask, I32x4 whenFalse) {
+  I32x4 select(SimdMask mask, I32x4 whenFalse) {
     return __simd_i32x4_select(mask.bits, *this, whenFalse);
   }
 
-  @Inline(InlineMode.ALWAYS) public int reduceAdd() { return __simd_i32x4_reduce_add(*this); }
-  @Inline(InlineMode.ALWAYS) public int reduceMin() { return __simd_i32x4_reduce_min(*this); }
-  @Inline(InlineMode.ALWAYS) public int reduceMax() { return __simd_i32x4_reduce_max(*this); }
-  @Inline(InlineMode.ALWAYS) public int reduceAnd() { return __simd_i32x4_reduce_and(*this); }
-  @Inline(InlineMode.ALWAYS) public int reduceOr() { return __simd_i32x4_reduce_or(*this); }
-  @Inline(InlineMode.ALWAYS) public int reduceXor() { return __simd_i32x4_reduce_xor(*this); }
-  @Inline(InlineMode.ALWAYS) public I32x4 reverse() { return __simd_i32x4_reverse(*this); }
+  @Inline(InlineMode.ALWAYS) int reduceAdd() { return __simd_i32x4_reduce_add(*this); }
+  @Inline(InlineMode.ALWAYS) int reduceMin() { return __simd_i32x4_reduce_min(*this); }
+  @Inline(InlineMode.ALWAYS) int reduceMax() { return __simd_i32x4_reduce_max(*this); }
+  @Inline(InlineMode.ALWAYS) int reduceAnd() { return __simd_i32x4_reduce_and(*this); }
+  @Inline(InlineMode.ALWAYS) int reduceOr() { return __simd_i32x4_reduce_or(*this); }
+  @Inline(InlineMode.ALWAYS) int reduceXor() { return __simd_i32x4_reduce_xor(*this); }
+  @Inline(InlineMode.ALWAYS) I32x4 reverse() { return __simd_i32x4_reverse(*this); }
 }
 
 /**
@@ -1050,26 +1050,26 @@ struct I32x4 {
  */
 struct U64x2 {
   /** Number of lanes in this vector (`2`). */
-  public static const ulong LANES = 2ul;
+  static const ulong LANES = 2;
 
   /** Underlying contiguous lane storage. */
-  public ulong[2] lanes;
+  ulong[2] lanes;
 
   /** Creates a zero-initialized `U64x2` vector. */
   @Inline(InlineMode.ALWAYS)
-  public static U64x2 zero() {
+  static U64x2 zero() {
     return __simd_u64x2_splat(0ul);
   }
 
   /** Broadcasts scalar `value` into all `2` lanes. */
   @Inline(InlineMode.ALWAYS)
-  public static U64x2 splat(ulong value) {
+  static U64x2 splat(ulong value) {
     return __simd_u64x2_splat(value);
   }
 
   /** Performs an unaligned SIMD load of `2` `ulong` elements from `ptr`. */
   @Inline(InlineMode.ALWAYS)
-  public static U64x2 load(const ulong* ptr) {
+  static U64x2 load(const ulong* ptr) {
     return __simd_u64x2_load(ptr);
   }
 
@@ -1079,7 +1079,7 @@ struct U64x2 {
    * @throws IndexOutOfBoundsException If `src.length < 2`.
    */
   @Inline(InlineMode.ALWAYS)
-  public static U64x2 load(Slice<const ulong> src) {
+  static U64x2 load(Slice<const ulong> src) {
     if (src.length < 2ul) {
       throw new IndexOutOfBoundsException("U64x2.load requires at least 2 elements");
     }
@@ -1088,7 +1088,7 @@ struct U64x2 {
 
   /** Performs an unaligned SIMD store of all `2` lanes to `ptr`. */
   @Inline(InlineMode.ALWAYS)
-  public void store(ulong* ptr) {
+  void store(ulong* ptr) {
     __simd_u64x2_store(ptr, *this);
   }
 
@@ -1098,7 +1098,7 @@ struct U64x2 {
    * @throws IndexOutOfBoundsException If `dst.length < 2`.
    */
   @Inline(InlineMode.ALWAYS)
-  public void store(Slice<ulong> dst) {
+  void store(Slice<ulong> dst) {
     if (dst.length < 2ul) {
       throw new IndexOutOfBoundsException("U64x2.store requires at least 2 elements");
     }
@@ -1107,16 +1107,16 @@ struct U64x2 {
 
   /** Returns lane `index` (`0 <= index < 2`). */
   @Inline(InlineMode.ALWAYS)
-  public ulong get(ulong index) {
+  ulong get(ulong index) {
     if (index >= 2ul) {
       throw new IndexOutOfBoundsException("U64x2 lane index out of bounds");
     }
     return lanes[index];
   }
 
-  @Inline(InlineMode.ALWAYS) public U64x2 add(U64x2 other) { return __simd_u64x2_add(*this, other); }
-  @Inline(InlineMode.ALWAYS) public U64x2 sub(U64x2 other) { return __simd_u64x2_sub(*this, other); }
-  @Inline(InlineMode.ALWAYS) public U64x2 mul(U64x2 other) { return __simd_u64x2_mul(*this, other); }
+  @Inline(InlineMode.ALWAYS) U64x2 add(U64x2 other) { return __simd_u64x2_add(*this, other); }
+  @Inline(InlineMode.ALWAYS) U64x2 sub(U64x2 other) { return __simd_u64x2_sub(*this, other); }
+  @Inline(InlineMode.ALWAYS) U64x2 mul(U64x2 other) { return __simd_u64x2_mul(*this, other); }
   /**
    * Safe lane-wise integer division.
    *
@@ -1125,7 +1125,7 @@ struct U64x2 {
    * raw LLVM `udiv` without zero checks (caller guarantees all divisor lanes are non-zero).
    */
   @Inline(InlineMode.ALWAYS)
-  public U64x2 div(U64x2 other) {
+  U64x2 div(U64x2 other) {
     if (other.eq(zero()).any) {
       throw new ArithmeticException("U64x2.div: integer division by zero");
     }
@@ -1135,13 +1135,13 @@ struct U64x2 {
   /** Unchecked raw LLVM `udiv` inside `unsafe { ... }` (UB if any divisor lane is `0`). */
   @UnsafeCall
   @Inline(InlineMode.ALWAYS)
-  public U64x2 div(U64x2 other) {
+  U64x2 div(U64x2 other) {
     return __simd_u64x2_div(*this, other);
   }
 
   /** Total branchless wrapping division: lanes with divisor `0` yield `0` (never throws, never UB). */
   @Inline(InlineMode.ALWAYS)
-  public U64x2 divWrap(U64x2 other) {
+  U64x2 divWrap(U64x2 other) {
     SimdMask isZ = other.eq(zero());
     U64x2 safeDiv = splat(1ul).select(isZ, other);
     return zero().select(isZ, __simd_u64x2_div(*this, safeDiv));
@@ -1149,30 +1149,30 @@ struct U64x2 {
 
   /** Total branchless saturating/clamping division: lanes with divisor `0` yield `0` (never throws, never UB). */
   @Inline(InlineMode.ALWAYS)
-  public U64x2 divSat(U64x2 other) {
+  U64x2 divSat(U64x2 other) {
     return divWrap(other);
   }
-  @Inline(InlineMode.ALWAYS) public U64x2 min(U64x2 other) { return __simd_u64x2_min(*this, other); }
-  @Inline(InlineMode.ALWAYS) public U64x2 max(U64x2 other) { return __simd_u64x2_max(*this, other); }
-  @Inline(InlineMode.ALWAYS) public U64x2 addSat(U64x2 other) { return __simd_u64x2_add_sat(*this, other); }
-  @Inline(InlineMode.ALWAYS) public U64x2 subSat(U64x2 other) { return __simd_u64x2_sub_sat(*this, other); }
-  @Inline(InlineMode.ALWAYS) public U64x2 and(U64x2 other) { return __simd_u64x2_and(*this, other); }
-  @Inline(InlineMode.ALWAYS) public U64x2 or(U64x2 other) { return __simd_u64x2_or(*this, other); }
-  @Inline(InlineMode.ALWAYS) public U64x2 xor(U64x2 other) { return __simd_u64x2_xor(*this, other); }
-  @Inline(InlineMode.ALWAYS) public U64x2 not() { return __simd_u64x2_not(*this); }
+  @Inline(InlineMode.ALWAYS) U64x2 min(U64x2 other) { return __simd_u64x2_min(*this, other); }
+  @Inline(InlineMode.ALWAYS) U64x2 max(U64x2 other) { return __simd_u64x2_max(*this, other); }
+  @Inline(InlineMode.ALWAYS) U64x2 addSat(U64x2 other) { return __simd_u64x2_add_sat(*this, other); }
+  @Inline(InlineMode.ALWAYS) U64x2 subSat(U64x2 other) { return __simd_u64x2_sub_sat(*this, other); }
+  @Inline(InlineMode.ALWAYS) U64x2 and(U64x2 other) { return __simd_u64x2_and(*this, other); }
+  @Inline(InlineMode.ALWAYS) U64x2 or(U64x2 other) { return __simd_u64x2_or(*this, other); }
+  @Inline(InlineMode.ALWAYS) U64x2 xor(U64x2 other) { return __simd_u64x2_xor(*this, other); }
+  @Inline(InlineMode.ALWAYS) U64x2 not() { return __simd_u64x2_not(*this); }
   /**
    * Safe lane-wise shift left using wrap/mask semantics (`shift & 63`).
    *
    * @apiNote Inside `unsafe { ... }`, the `@UnsafeCall` sibling emits an unmasked
    * LLVM `shl` (caller guarantees `shift < 64`).
    */
-  @Inline(InlineMode.ALWAYS) public U64x2 shl(uint shift) { return __simd_u64x2_shl(*this, shift); }
+  @Inline(InlineMode.ALWAYS) U64x2 shl(uint shift) { return __simd_u64x2_shl(*this, shift); }
   /** Unchecked raw LLVM `shl` inside `unsafe { ... }` (UB/poison if `shift >= 64`). */
-  @UnsafeCall @Inline(InlineMode.ALWAYS) public U64x2 shl(uint shift) { return __simd_u64x2_shl_unchecked(*this, shift); }
+  @UnsafeCall @Inline(InlineMode.ALWAYS) U64x2 shl(uint shift) { return __simd_u64x2_shl_unchecked(*this, shift); }
   /** Explicit wrap/mask shift left (`shift & 63`), guaranteed safe even inside `unsafe`. */
-  @Inline(InlineMode.ALWAYS) public U64x2 shlWrap(uint shift) { return __simd_u64x2_shl(*this, shift); }
+  @Inline(InlineMode.ALWAYS) U64x2 shlWrap(uint shift) { return __simd_u64x2_shl(*this, shift); }
   /** Clamping/saturating shift left: returns `zero()` when `shift >= 64`. */
-  @Inline(InlineMode.ALWAYS) public U64x2 shlClamp(uint shift) { return shift >= 64u32 ? zero() : __simd_u64x2_shl(*this, shift); }
+  @Inline(InlineMode.ALWAYS) U64x2 shlClamp(uint shift) { return shift >= 64u32 ? zero() : __simd_u64x2_shl(*this, shift); }
 
   /**
    * Safe lane-wise logical shift right using wrap/mask semantics (`shift & 63`).
@@ -1180,33 +1180,33 @@ struct U64x2 {
    * @apiNote Inside `unsafe { ... }`, the `@UnsafeCall` sibling emits an unmasked
    * LLVM `lshr` (caller guarantees `shift < 64`).
    */
-  @Inline(InlineMode.ALWAYS) public U64x2 shr(uint shift) { return __simd_u64x2_shr(*this, shift); }
+  @Inline(InlineMode.ALWAYS) U64x2 shr(uint shift) { return __simd_u64x2_shr(*this, shift); }
   /** Unchecked raw LLVM `lshr` inside `unsafe { ... }` (UB/poison if `shift >= 64`). */
-  @UnsafeCall @Inline(InlineMode.ALWAYS) public U64x2 shr(uint shift) { return __simd_u64x2_shr_unchecked(*this, shift); }
+  @UnsafeCall @Inline(InlineMode.ALWAYS) U64x2 shr(uint shift) { return __simd_u64x2_shr_unchecked(*this, shift); }
   /** Explicit wrap/mask shift right (`shift & 63`), guaranteed safe even inside `unsafe`. */
-  @Inline(InlineMode.ALWAYS) public U64x2 shrWrap(uint shift) { return __simd_u64x2_shr(*this, shift); }
+  @Inline(InlineMode.ALWAYS) U64x2 shrWrap(uint shift) { return __simd_u64x2_shr(*this, shift); }
   /** Clamping/saturating shift right: returns `zero()` when `shift >= 64`. */
-  @Inline(InlineMode.ALWAYS) public U64x2 shrClamp(uint shift) { return shift >= 64u32 ? zero() : __simd_u64x2_shr(*this, shift); }
-  @Inline(InlineMode.ALWAYS) public SimdMask eq(U64x2 other) { return SimdMask(__simd_u64x2_cmpeq(*this, other), 2u32); }
-  @Inline(InlineMode.ALWAYS) public SimdMask ne(U64x2 other) { return SimdMask(__simd_u64x2_cmpne(*this, other), 2u32); }
-  @Inline(InlineMode.ALWAYS) public SimdMask lt(U64x2 other) { return SimdMask(__simd_u64x2_cmplt(*this, other), 2u32); }
-  @Inline(InlineMode.ALWAYS) public SimdMask le(U64x2 other) { return SimdMask(__simd_u64x2_cmple(*this, other), 2u32); }
-  @Inline(InlineMode.ALWAYS) public SimdMask gt(U64x2 other) { return SimdMask(__simd_u64x2_cmpgt(*this, other), 2u32); }
-  @Inline(InlineMode.ALWAYS) public SimdMask ge(U64x2 other) { return SimdMask(__simd_u64x2_cmpge(*this, other), 2u32); }
+  @Inline(InlineMode.ALWAYS) U64x2 shrClamp(uint shift) { return shift >= 64u32 ? zero() : __simd_u64x2_shr(*this, shift); }
+  @Inline(InlineMode.ALWAYS) SimdMask eq(U64x2 other) { return SimdMask(__simd_u64x2_cmpeq(*this, other), 2u32); }
+  @Inline(InlineMode.ALWAYS) SimdMask ne(U64x2 other) { return SimdMask(__simd_u64x2_cmpne(*this, other), 2u32); }
+  @Inline(InlineMode.ALWAYS) SimdMask lt(U64x2 other) { return SimdMask(__simd_u64x2_cmplt(*this, other), 2u32); }
+  @Inline(InlineMode.ALWAYS) SimdMask le(U64x2 other) { return SimdMask(__simd_u64x2_cmple(*this, other), 2u32); }
+  @Inline(InlineMode.ALWAYS) SimdMask gt(U64x2 other) { return SimdMask(__simd_u64x2_cmpgt(*this, other), 2u32); }
+  @Inline(InlineMode.ALWAYS) SimdMask ge(U64x2 other) { return SimdMask(__simd_u64x2_cmpge(*this, other), 2u32); }
 
   /** Selects lanes from `this` where `mask` is `1`, or from `whenFalse` where `0`. */
   @Inline(InlineMode.ALWAYS)
-  public U64x2 select(SimdMask mask, U64x2 whenFalse) {
+  U64x2 select(SimdMask mask, U64x2 whenFalse) {
     return __simd_u64x2_select(mask.bits, *this, whenFalse);
   }
 
-  @Inline(InlineMode.ALWAYS) public ulong reduceAdd() { return __simd_u64x2_reduce_add(*this); }
-  @Inline(InlineMode.ALWAYS) public ulong reduceMin() { return __simd_u64x2_reduce_min(*this); }
-  @Inline(InlineMode.ALWAYS) public ulong reduceMax() { return __simd_u64x2_reduce_max(*this); }
-  @Inline(InlineMode.ALWAYS) public ulong reduceAnd() { return __simd_u64x2_reduce_and(*this); }
-  @Inline(InlineMode.ALWAYS) public ulong reduceOr() { return __simd_u64x2_reduce_or(*this); }
-  @Inline(InlineMode.ALWAYS) public ulong reduceXor() { return __simd_u64x2_reduce_xor(*this); }
-  @Inline(InlineMode.ALWAYS) public U64x2 reverse() { return __simd_u64x2_reverse(*this); }
+  @Inline(InlineMode.ALWAYS) ulong reduceAdd() { return __simd_u64x2_reduce_add(*this); }
+  @Inline(InlineMode.ALWAYS) ulong reduceMin() { return __simd_u64x2_reduce_min(*this); }
+  @Inline(InlineMode.ALWAYS) ulong reduceMax() { return __simd_u64x2_reduce_max(*this); }
+  @Inline(InlineMode.ALWAYS) ulong reduceAnd() { return __simd_u64x2_reduce_and(*this); }
+  @Inline(InlineMode.ALWAYS) ulong reduceOr() { return __simd_u64x2_reduce_or(*this); }
+  @Inline(InlineMode.ALWAYS) ulong reduceXor() { return __simd_u64x2_reduce_xor(*this); }
+  @Inline(InlineMode.ALWAYS) U64x2 reverse() { return __simd_u64x2_reverse(*this); }
 }
 
 /**
@@ -1216,26 +1216,26 @@ struct U64x2 {
  */
 struct I64x2 {
   /** Number of lanes in this vector (`2`). */
-  public static const ulong LANES = 2ul;
+  static const ulong LANES = 2;
 
   /** Underlying contiguous lane storage. */
-  public long[2] lanes;
+  long[2] lanes;
 
   /** Creates a zero-initialized `I64x2` vector. */
   @Inline(InlineMode.ALWAYS)
-  public static I64x2 zero() {
+  static I64x2 zero() {
     return __simd_i64x2_splat(0l);
   }
 
   /** Broadcasts scalar `value` into all `2` lanes. */
   @Inline(InlineMode.ALWAYS)
-  public static I64x2 splat(long value) {
+  static I64x2 splat(long value) {
     return __simd_i64x2_splat(value);
   }
 
   /** Performs an unaligned SIMD load of `2` `long` elements from `ptr`. */
   @Inline(InlineMode.ALWAYS)
-  public static I64x2 load(const long* ptr) {
+  static I64x2 load(const long* ptr) {
     return __simd_i64x2_load(ptr);
   }
 
@@ -1245,7 +1245,7 @@ struct I64x2 {
    * @throws IndexOutOfBoundsException If `src.length < 2`.
    */
   @Inline(InlineMode.ALWAYS)
-  public static I64x2 load(Slice<const long> src) {
+  static I64x2 load(Slice<const long> src) {
     if (src.length < 2ul) {
       throw new IndexOutOfBoundsException("I64x2.load requires at least 2 elements");
     }
@@ -1254,7 +1254,7 @@ struct I64x2 {
 
   /** Performs an unaligned SIMD store of all `2` lanes to `ptr`. */
   @Inline(InlineMode.ALWAYS)
-  public void store(long* ptr) {
+  void store(long* ptr) {
     __simd_i64x2_store(ptr, *this);
   }
 
@@ -1264,7 +1264,7 @@ struct I64x2 {
    * @throws IndexOutOfBoundsException If `dst.length < 2`.
    */
   @Inline(InlineMode.ALWAYS)
-  public void store(Slice<long> dst) {
+  void store(Slice<long> dst) {
     if (dst.length < 2ul) {
       throw new IndexOutOfBoundsException("I64x2.store requires at least 2 elements");
     }
@@ -1273,16 +1273,16 @@ struct I64x2 {
 
   /** Returns lane `index` (`0 <= index < 2`). */
   @Inline(InlineMode.ALWAYS)
-  public long get(ulong index) {
+  long get(ulong index) {
     if (index >= 2ul) {
       throw new IndexOutOfBoundsException("I64x2 lane index out of bounds");
     }
     return lanes[index];
   }
 
-  @Inline(InlineMode.ALWAYS) public I64x2 add(I64x2 other) { return __simd_i64x2_add(*this, other); }
-  @Inline(InlineMode.ALWAYS) public I64x2 sub(I64x2 other) { return __simd_i64x2_sub(*this, other); }
-  @Inline(InlineMode.ALWAYS) public I64x2 mul(I64x2 other) { return __simd_i64x2_mul(*this, other); }
+  @Inline(InlineMode.ALWAYS) I64x2 add(I64x2 other) { return __simd_i64x2_add(*this, other); }
+  @Inline(InlineMode.ALWAYS) I64x2 sub(I64x2 other) { return __simd_i64x2_sub(*this, other); }
+  @Inline(InlineMode.ALWAYS) I64x2 mul(I64x2 other) { return __simd_i64x2_mul(*this, other); }
   /**
    * Safe lane-wise signed integer division (`MIN / -1` wraps to `MIN` in two's complement).
    *
@@ -1291,7 +1291,7 @@ struct I64x2 {
    * raw LLVM `sdiv` without zero or `MIN / -1` guards (caller assumes valid operands).
    */
   @Inline(InlineMode.ALWAYS)
-  public I64x2 div(I64x2 other) {
+  I64x2 div(I64x2 other) {
     if (other.eq(zero()).any) {
       throw new ArithmeticException("I64x2.div: integer division by zero");
     }
@@ -1303,7 +1303,7 @@ struct I64x2 {
   /** Unchecked raw LLVM `sdiv` inside `unsafe { ... }` (UB if any divisor lane is `0` or `MIN / -1`). */
   @UnsafeCall
   @Inline(InlineMode.ALWAYS)
-  public I64x2 div(I64x2 other) {
+  I64x2 div(I64x2 other) {
     return __simd_i64x2_div(*this, other);
   }
 
@@ -1312,7 +1312,7 @@ struct I64x2 {
    * divisor `0` yields `0`, and `MIN / -1` wraps to `MIN`.
    */
   @Inline(InlineMode.ALWAYS)
-  public I64x2 divWrap(I64x2 other) {
+  I64x2 divWrap(I64x2 other) {
     SimdMask isZ = other.eq(zero());
     SimdMask ovf = eq(splat(long.MIN_VALUE)).and(other.eq(splat(-1l)));
     I64x2 safeDiv = splat(1l).select(isZ.or(ovf), other);
@@ -1324,36 +1324,36 @@ struct I64x2 {
    * divisor `0` yields `0`, and `MIN / -1` saturates to `MAX`.
    */
   @Inline(InlineMode.ALWAYS)
-  public I64x2 divSat(I64x2 other) {
+  I64x2 divSat(I64x2 other) {
     SimdMask isZ = other.eq(zero());
     SimdMask ovf = eq(splat(long.MIN_VALUE)).and(other.eq(splat(-1l)));
     I64x2 safeDiv = splat(1l).select(isZ.or(ovf), other);
     I64x2 q = __simd_i64x2_div(*this, safeDiv);
     return splat(long.MAX_VALUE).select(ovf, zero().select(isZ, q));
   }
-  @Inline(InlineMode.ALWAYS) public I64x2 min(I64x2 other) { return __simd_i64x2_min(*this, other); }
-  @Inline(InlineMode.ALWAYS) public I64x2 max(I64x2 other) { return __simd_i64x2_max(*this, other); }
-  @Inline(InlineMode.ALWAYS) public I64x2 neg() { return __simd_i64x2_neg(*this); }
-  @Inline(InlineMode.ALWAYS) public I64x2 abs() { return __simd_i64x2_abs(*this); }
-  @Inline(InlineMode.ALWAYS) public I64x2 addSat(I64x2 other) { return __simd_i64x2_add_sat(*this, other); }
-  @Inline(InlineMode.ALWAYS) public I64x2 subSat(I64x2 other) { return __simd_i64x2_sub_sat(*this, other); }
-  @Inline(InlineMode.ALWAYS) public I64x2 and(I64x2 other) { return __simd_i64x2_and(*this, other); }
-  @Inline(InlineMode.ALWAYS) public I64x2 or(I64x2 other) { return __simd_i64x2_or(*this, other); }
-  @Inline(InlineMode.ALWAYS) public I64x2 xor(I64x2 other) { return __simd_i64x2_xor(*this, other); }
-  @Inline(InlineMode.ALWAYS) public I64x2 not() { return __simd_i64x2_not(*this); }
+  @Inline(InlineMode.ALWAYS) I64x2 min(I64x2 other) { return __simd_i64x2_min(*this, other); }
+  @Inline(InlineMode.ALWAYS) I64x2 max(I64x2 other) { return __simd_i64x2_max(*this, other); }
+  @Inline(InlineMode.ALWAYS) I64x2 neg() { return __simd_i64x2_neg(*this); }
+  @Inline(InlineMode.ALWAYS) I64x2 abs() { return __simd_i64x2_abs(*this); }
+  @Inline(InlineMode.ALWAYS) I64x2 addSat(I64x2 other) { return __simd_i64x2_add_sat(*this, other); }
+  @Inline(InlineMode.ALWAYS) I64x2 subSat(I64x2 other) { return __simd_i64x2_sub_sat(*this, other); }
+  @Inline(InlineMode.ALWAYS) I64x2 and(I64x2 other) { return __simd_i64x2_and(*this, other); }
+  @Inline(InlineMode.ALWAYS) I64x2 or(I64x2 other) { return __simd_i64x2_or(*this, other); }
+  @Inline(InlineMode.ALWAYS) I64x2 xor(I64x2 other) { return __simd_i64x2_xor(*this, other); }
+  @Inline(InlineMode.ALWAYS) I64x2 not() { return __simd_i64x2_not(*this); }
   /**
    * Safe lane-wise shift left using wrap/mask semantics (`shift & 63`).
    *
    * @apiNote Inside `unsafe { ... }`, the `@UnsafeCall` sibling emits an unmasked
    * LLVM `shl` (caller guarantees `shift < 64`).
    */
-  @Inline(InlineMode.ALWAYS) public I64x2 shl(uint shift) { return __simd_i64x2_shl(*this, shift); }
+  @Inline(InlineMode.ALWAYS) I64x2 shl(uint shift) { return __simd_i64x2_shl(*this, shift); }
   /** Unchecked raw LLVM `shl` inside `unsafe { ... }` (UB/poison if `shift >= 64`). */
-  @UnsafeCall @Inline(InlineMode.ALWAYS) public I64x2 shl(uint shift) { return __simd_i64x2_shl_unchecked(*this, shift); }
+  @UnsafeCall @Inline(InlineMode.ALWAYS) I64x2 shl(uint shift) { return __simd_i64x2_shl_unchecked(*this, shift); }
   /** Explicit wrap/mask shift left (`shift & 63`), guaranteed safe even inside `unsafe`. */
-  @Inline(InlineMode.ALWAYS) public I64x2 shlWrap(uint shift) { return __simd_i64x2_shl(*this, shift); }
+  @Inline(InlineMode.ALWAYS) I64x2 shlWrap(uint shift) { return __simd_i64x2_shl(*this, shift); }
   /** Clamping/saturating shift left: returns `zero()` when `shift >= 64`. */
-  @Inline(InlineMode.ALWAYS) public I64x2 shlClamp(uint shift) { return shift >= 64u32 ? zero() : __simd_i64x2_shl(*this, shift); }
+  @Inline(InlineMode.ALWAYS) I64x2 shlClamp(uint shift) { return shift >= 64u32 ? zero() : __simd_i64x2_shl(*this, shift); }
 
   /**
    * Safe lane-wise arithmetic shift right using wrap/mask semantics (`shift & 63`).
@@ -1361,33 +1361,33 @@ struct I64x2 {
    * @apiNote Inside `unsafe { ... }`, the `@UnsafeCall` sibling emits an unmasked
    * LLVM `ashr` (caller guarantees `shift < 64`).
    */
-  @Inline(InlineMode.ALWAYS) public I64x2 shr(uint shift) { return __simd_i64x2_shr(*this, shift); }
+  @Inline(InlineMode.ALWAYS) I64x2 shr(uint shift) { return __simd_i64x2_shr(*this, shift); }
   /** Unchecked raw LLVM `ashr` inside `unsafe { ... }` (UB/poison if `shift >= 64`). */
-  @UnsafeCall @Inline(InlineMode.ALWAYS) public I64x2 shr(uint shift) { return __simd_i64x2_shr_unchecked(*this, shift); }
+  @UnsafeCall @Inline(InlineMode.ALWAYS) I64x2 shr(uint shift) { return __simd_i64x2_shr_unchecked(*this, shift); }
   /** Explicit wrap/mask shift right (`shift & 63`), guaranteed safe even inside `unsafe`. */
-  @Inline(InlineMode.ALWAYS) public I64x2 shrWrap(uint shift) { return __simd_i64x2_shr(*this, shift); }
+  @Inline(InlineMode.ALWAYS) I64x2 shrWrap(uint shift) { return __simd_i64x2_shr(*this, shift); }
   /** Clamping/saturating shift right: propagates the sign bit (`-1` or `0`) when `shift >= 64`. */
-  @Inline(InlineMode.ALWAYS) public I64x2 shrClamp(uint shift) { return shift >= 64u32 ? __simd_i64x2_shr(*this, 63u32) : __simd_i64x2_shr(*this, shift); }
-  @Inline(InlineMode.ALWAYS) public SimdMask eq(I64x2 other) { return SimdMask(__simd_i64x2_cmpeq(*this, other), 2u32); }
-  @Inline(InlineMode.ALWAYS) public SimdMask ne(I64x2 other) { return SimdMask(__simd_i64x2_cmpne(*this, other), 2u32); }
-  @Inline(InlineMode.ALWAYS) public SimdMask lt(I64x2 other) { return SimdMask(__simd_i64x2_cmplt(*this, other), 2u32); }
-  @Inline(InlineMode.ALWAYS) public SimdMask le(I64x2 other) { return SimdMask(__simd_i64x2_cmple(*this, other), 2u32); }
-  @Inline(InlineMode.ALWAYS) public SimdMask gt(I64x2 other) { return SimdMask(__simd_i64x2_cmpgt(*this, other), 2u32); }
-  @Inline(InlineMode.ALWAYS) public SimdMask ge(I64x2 other) { return SimdMask(__simd_i64x2_cmpge(*this, other), 2u32); }
+  @Inline(InlineMode.ALWAYS) I64x2 shrClamp(uint shift) { return shift >= 64u32 ? __simd_i64x2_shr(*this, 63u32) : __simd_i64x2_shr(*this, shift); }
+  @Inline(InlineMode.ALWAYS) SimdMask eq(I64x2 other) { return SimdMask(__simd_i64x2_cmpeq(*this, other), 2u32); }
+  @Inline(InlineMode.ALWAYS) SimdMask ne(I64x2 other) { return SimdMask(__simd_i64x2_cmpne(*this, other), 2u32); }
+  @Inline(InlineMode.ALWAYS) SimdMask lt(I64x2 other) { return SimdMask(__simd_i64x2_cmplt(*this, other), 2u32); }
+  @Inline(InlineMode.ALWAYS) SimdMask le(I64x2 other) { return SimdMask(__simd_i64x2_cmple(*this, other), 2u32); }
+  @Inline(InlineMode.ALWAYS) SimdMask gt(I64x2 other) { return SimdMask(__simd_i64x2_cmpgt(*this, other), 2u32); }
+  @Inline(InlineMode.ALWAYS) SimdMask ge(I64x2 other) { return SimdMask(__simd_i64x2_cmpge(*this, other), 2u32); }
 
   /** Selects lanes from `this` where `mask` is `1`, or from `whenFalse` where `0`. */
   @Inline(InlineMode.ALWAYS)
-  public I64x2 select(SimdMask mask, I64x2 whenFalse) {
+  I64x2 select(SimdMask mask, I64x2 whenFalse) {
     return __simd_i64x2_select(mask.bits, *this, whenFalse);
   }
 
-  @Inline(InlineMode.ALWAYS) public long reduceAdd() { return __simd_i64x2_reduce_add(*this); }
-  @Inline(InlineMode.ALWAYS) public long reduceMin() { return __simd_i64x2_reduce_min(*this); }
-  @Inline(InlineMode.ALWAYS) public long reduceMax() { return __simd_i64x2_reduce_max(*this); }
-  @Inline(InlineMode.ALWAYS) public long reduceAnd() { return __simd_i64x2_reduce_and(*this); }
-  @Inline(InlineMode.ALWAYS) public long reduceOr() { return __simd_i64x2_reduce_or(*this); }
-  @Inline(InlineMode.ALWAYS) public long reduceXor() { return __simd_i64x2_reduce_xor(*this); }
-  @Inline(InlineMode.ALWAYS) public I64x2 reverse() { return __simd_i64x2_reverse(*this); }
+  @Inline(InlineMode.ALWAYS) long reduceAdd() { return __simd_i64x2_reduce_add(*this); }
+  @Inline(InlineMode.ALWAYS) long reduceMin() { return __simd_i64x2_reduce_min(*this); }
+  @Inline(InlineMode.ALWAYS) long reduceMax() { return __simd_i64x2_reduce_max(*this); }
+  @Inline(InlineMode.ALWAYS) long reduceAnd() { return __simd_i64x2_reduce_and(*this); }
+  @Inline(InlineMode.ALWAYS) long reduceOr() { return __simd_i64x2_reduce_or(*this); }
+  @Inline(InlineMode.ALWAYS) long reduceXor() { return __simd_i64x2_reduce_xor(*this); }
+  @Inline(InlineMode.ALWAYS) I64x2 reverse() { return __simd_i64x2_reverse(*this); }
 }
 
 /**
@@ -1397,26 +1397,26 @@ struct I64x2 {
  */
 struct F32x4 {
   /** Number of lanes in this vector (`4`). */
-  public static const ulong LANES = 4ul;
+  static const ulong LANES = 4;
 
   /** Underlying contiguous lane storage. */
-  public float[4] lanes;
+  float[4] lanes;
 
   /** Creates a zero-initialized `F32x4` vector. */
   @Inline(InlineMode.ALWAYS)
-  public static F32x4 zero() {
+  static F32x4 zero() {
     return __simd_f32x4_splat(0.0f);
   }
 
   /** Broadcasts scalar `value` into all `4` lanes. */
   @Inline(InlineMode.ALWAYS)
-  public static F32x4 splat(float value) {
+  static F32x4 splat(float value) {
     return __simd_f32x4_splat(value);
   }
 
   /** Performs an unaligned SIMD load of `4` `float` elements from `ptr`. */
   @Inline(InlineMode.ALWAYS)
-  public static F32x4 load(const float* ptr) {
+  static F32x4 load(const float* ptr) {
     return __simd_f32x4_load(ptr);
   }
 
@@ -1426,7 +1426,7 @@ struct F32x4 {
    * @throws IndexOutOfBoundsException If `src.length < 4`.
    */
   @Inline(InlineMode.ALWAYS)
-  public static F32x4 load(Slice<const float> src) {
+  static F32x4 load(Slice<const float> src) {
     if (src.length < 4ul) {
       throw new IndexOutOfBoundsException("F32x4.load requires at least 4 elements");
     }
@@ -1435,7 +1435,7 @@ struct F32x4 {
 
   /** Performs an unaligned SIMD store of all `4` lanes to `ptr`. */
   @Inline(InlineMode.ALWAYS)
-  public void store(float* ptr) {
+  void store(float* ptr) {
     __simd_f32x4_store(ptr, *this);
   }
 
@@ -1445,7 +1445,7 @@ struct F32x4 {
    * @throws IndexOutOfBoundsException If `dst.length < 4`.
    */
   @Inline(InlineMode.ALWAYS)
-  public void store(Slice<float> dst) {
+  void store(Slice<float> dst) {
     if (dst.length < 4ul) {
       throw new IndexOutOfBoundsException("F32x4.store requires at least 4 elements");
     }
@@ -1454,40 +1454,40 @@ struct F32x4 {
 
   /** Returns lane `index` (`0 <= index < 4`). */
   @Inline(InlineMode.ALWAYS)
-  public float get(ulong index) {
+  float get(ulong index) {
     if (index >= 4ul) {
       throw new IndexOutOfBoundsException("F32x4 lane index out of bounds");
     }
     return lanes[index];
   }
 
-  @Inline(InlineMode.ALWAYS) public F32x4 add(F32x4 other) { return __simd_f32x4_add(*this, other); }
-  @Inline(InlineMode.ALWAYS) public F32x4 sub(F32x4 other) { return __simd_f32x4_sub(*this, other); }
-  @Inline(InlineMode.ALWAYS) public F32x4 mul(F32x4 other) { return __simd_f32x4_mul(*this, other); }
-  @Inline(InlineMode.ALWAYS) public F32x4 div(F32x4 other) { return __simd_f32x4_div(*this, other); }
-  @Inline(InlineMode.ALWAYS) public F32x4 min(F32x4 other) { return __simd_f32x4_min(*this, other); }
-  @Inline(InlineMode.ALWAYS) public F32x4 max(F32x4 other) { return __simd_f32x4_max(*this, other); }
-  @Inline(InlineMode.ALWAYS) public F32x4 neg() { return __simd_f32x4_neg(*this); }
-  @Inline(InlineMode.ALWAYS) public F32x4 abs() { return __simd_f32x4_abs(*this); }
-  @Inline(InlineMode.ALWAYS) public F32x4 fma(F32x4 mulBy, F32x4 addTo) { return __simd_f32x4_fma(*this, mulBy, addTo); }
-  @Inline(InlineMode.ALWAYS) public F32x4 sqrt() { return __simd_f32x4_sqrt(*this); }
-  @Inline(InlineMode.ALWAYS) public SimdMask eq(F32x4 other) { return SimdMask(__simd_f32x4_cmpeq(*this, other), 4u32); }
-  @Inline(InlineMode.ALWAYS) public SimdMask ne(F32x4 other) { return SimdMask(__simd_f32x4_cmpne(*this, other), 4u32); }
-  @Inline(InlineMode.ALWAYS) public SimdMask lt(F32x4 other) { return SimdMask(__simd_f32x4_cmplt(*this, other), 4u32); }
-  @Inline(InlineMode.ALWAYS) public SimdMask le(F32x4 other) { return SimdMask(__simd_f32x4_cmple(*this, other), 4u32); }
-  @Inline(InlineMode.ALWAYS) public SimdMask gt(F32x4 other) { return SimdMask(__simd_f32x4_cmpgt(*this, other), 4u32); }
-  @Inline(InlineMode.ALWAYS) public SimdMask ge(F32x4 other) { return SimdMask(__simd_f32x4_cmpge(*this, other), 4u32); }
+  @Inline(InlineMode.ALWAYS) F32x4 add(F32x4 other) { return __simd_f32x4_add(*this, other); }
+  @Inline(InlineMode.ALWAYS) F32x4 sub(F32x4 other) { return __simd_f32x4_sub(*this, other); }
+  @Inline(InlineMode.ALWAYS) F32x4 mul(F32x4 other) { return __simd_f32x4_mul(*this, other); }
+  @Inline(InlineMode.ALWAYS) F32x4 div(F32x4 other) { return __simd_f32x4_div(*this, other); }
+  @Inline(InlineMode.ALWAYS) F32x4 min(F32x4 other) { return __simd_f32x4_min(*this, other); }
+  @Inline(InlineMode.ALWAYS) F32x4 max(F32x4 other) { return __simd_f32x4_max(*this, other); }
+  @Inline(InlineMode.ALWAYS) F32x4 neg() { return __simd_f32x4_neg(*this); }
+  @Inline(InlineMode.ALWAYS) F32x4 abs() { return __simd_f32x4_abs(*this); }
+  @Inline(InlineMode.ALWAYS) F32x4 fma(F32x4 mulBy, F32x4 addTo) { return __simd_f32x4_fma(*this, mulBy, addTo); }
+  @Inline(InlineMode.ALWAYS) F32x4 sqrt() { return __simd_f32x4_sqrt(*this); }
+  @Inline(InlineMode.ALWAYS) SimdMask eq(F32x4 other) { return SimdMask(__simd_f32x4_cmpeq(*this, other), 4u32); }
+  @Inline(InlineMode.ALWAYS) SimdMask ne(F32x4 other) { return SimdMask(__simd_f32x4_cmpne(*this, other), 4u32); }
+  @Inline(InlineMode.ALWAYS) SimdMask lt(F32x4 other) { return SimdMask(__simd_f32x4_cmplt(*this, other), 4u32); }
+  @Inline(InlineMode.ALWAYS) SimdMask le(F32x4 other) { return SimdMask(__simd_f32x4_cmple(*this, other), 4u32); }
+  @Inline(InlineMode.ALWAYS) SimdMask gt(F32x4 other) { return SimdMask(__simd_f32x4_cmpgt(*this, other), 4u32); }
+  @Inline(InlineMode.ALWAYS) SimdMask ge(F32x4 other) { return SimdMask(__simd_f32x4_cmpge(*this, other), 4u32); }
 
   /** Selects lanes from `this` where `mask` is `1`, or from `whenFalse` where `0`. */
   @Inline(InlineMode.ALWAYS)
-  public F32x4 select(SimdMask mask, F32x4 whenFalse) {
+  F32x4 select(SimdMask mask, F32x4 whenFalse) {
     return __simd_f32x4_select(mask.bits, *this, whenFalse);
   }
 
-  @Inline(InlineMode.ALWAYS) public float reduceAdd() { return __simd_f32x4_reduce_add(*this); }
-  @Inline(InlineMode.ALWAYS) public float reduceMin() { return __simd_f32x4_reduce_min(*this); }
-  @Inline(InlineMode.ALWAYS) public float reduceMax() { return __simd_f32x4_reduce_max(*this); }
-  @Inline(InlineMode.ALWAYS) public F32x4 reverse() { return __simd_f32x4_reverse(*this); }
+  @Inline(InlineMode.ALWAYS) float reduceAdd() { return __simd_f32x4_reduce_add(*this); }
+  @Inline(InlineMode.ALWAYS) float reduceMin() { return __simd_f32x4_reduce_min(*this); }
+  @Inline(InlineMode.ALWAYS) float reduceMax() { return __simd_f32x4_reduce_max(*this); }
+  @Inline(InlineMode.ALWAYS) F32x4 reverse() { return __simd_f32x4_reverse(*this); }
 }
 
 /**
@@ -1497,26 +1497,26 @@ struct F32x4 {
  */
 struct F64x2 {
   /** Number of lanes in this vector (`2`). */
-  public static const ulong LANES = 2ul;
+  static const ulong LANES = 2;
 
   /** Underlying contiguous lane storage. */
-  public double[2] lanes;
+  double[2] lanes;
 
   /** Creates a zero-initialized `F64x2` vector. */
   @Inline(InlineMode.ALWAYS)
-  public static F64x2 zero() {
+  static F64x2 zero() {
     return __simd_f64x2_splat(0.0);
   }
 
   /** Broadcasts scalar `value` into all `2` lanes. */
   @Inline(InlineMode.ALWAYS)
-  public static F64x2 splat(double value) {
+  static F64x2 splat(double value) {
     return __simd_f64x2_splat(value);
   }
 
   /** Performs an unaligned SIMD load of `2` `double` elements from `ptr`. */
   @Inline(InlineMode.ALWAYS)
-  public static F64x2 load(const double* ptr) {
+  static F64x2 load(const double* ptr) {
     return __simd_f64x2_load(ptr);
   }
 
@@ -1526,7 +1526,7 @@ struct F64x2 {
    * @throws IndexOutOfBoundsException If `src.length < 2`.
    */
   @Inline(InlineMode.ALWAYS)
-  public static F64x2 load(Slice<const double> src) {
+  static F64x2 load(Slice<const double> src) {
     if (src.length < 2ul) {
       throw new IndexOutOfBoundsException("F64x2.load requires at least 2 elements");
     }
@@ -1535,7 +1535,7 @@ struct F64x2 {
 
   /** Performs an unaligned SIMD store of all `2` lanes to `ptr`. */
   @Inline(InlineMode.ALWAYS)
-  public void store(double* ptr) {
+  void store(double* ptr) {
     __simd_f64x2_store(ptr, *this);
   }
 
@@ -1545,7 +1545,7 @@ struct F64x2 {
    * @throws IndexOutOfBoundsException If `dst.length < 2`.
    */
   @Inline(InlineMode.ALWAYS)
-  public void store(Slice<double> dst) {
+  void store(Slice<double> dst) {
     if (dst.length < 2ul) {
       throw new IndexOutOfBoundsException("F64x2.store requires at least 2 elements");
     }
@@ -1554,38 +1554,38 @@ struct F64x2 {
 
   /** Returns lane `index` (`0 <= index < 2`). */
   @Inline(InlineMode.ALWAYS)
-  public double get(ulong index) {
+  double get(ulong index) {
     if (index >= 2ul) {
       throw new IndexOutOfBoundsException("F64x2 lane index out of bounds");
     }
     return lanes[index];
   }
 
-  @Inline(InlineMode.ALWAYS) public F64x2 add(F64x2 other) { return __simd_f64x2_add(*this, other); }
-  @Inline(InlineMode.ALWAYS) public F64x2 sub(F64x2 other) { return __simd_f64x2_sub(*this, other); }
-  @Inline(InlineMode.ALWAYS) public F64x2 mul(F64x2 other) { return __simd_f64x2_mul(*this, other); }
-  @Inline(InlineMode.ALWAYS) public F64x2 div(F64x2 other) { return __simd_f64x2_div(*this, other); }
-  @Inline(InlineMode.ALWAYS) public F64x2 min(F64x2 other) { return __simd_f64x2_min(*this, other); }
-  @Inline(InlineMode.ALWAYS) public F64x2 max(F64x2 other) { return __simd_f64x2_max(*this, other); }
-  @Inline(InlineMode.ALWAYS) public F64x2 neg() { return __simd_f64x2_neg(*this); }
-  @Inline(InlineMode.ALWAYS) public F64x2 abs() { return __simd_f64x2_abs(*this); }
-  @Inline(InlineMode.ALWAYS) public F64x2 fma(F64x2 mulBy, F64x2 addTo) { return __simd_f64x2_fma(*this, mulBy, addTo); }
-  @Inline(InlineMode.ALWAYS) public F64x2 sqrt() { return __simd_f64x2_sqrt(*this); }
-  @Inline(InlineMode.ALWAYS) public SimdMask eq(F64x2 other) { return SimdMask(__simd_f64x2_cmpeq(*this, other), 2u32); }
-  @Inline(InlineMode.ALWAYS) public SimdMask ne(F64x2 other) { return SimdMask(__simd_f64x2_cmpne(*this, other), 2u32); }
-  @Inline(InlineMode.ALWAYS) public SimdMask lt(F64x2 other) { return SimdMask(__simd_f64x2_cmplt(*this, other), 2u32); }
-  @Inline(InlineMode.ALWAYS) public SimdMask le(F64x2 other) { return SimdMask(__simd_f64x2_cmple(*this, other), 2u32); }
-  @Inline(InlineMode.ALWAYS) public SimdMask gt(F64x2 other) { return SimdMask(__simd_f64x2_cmpgt(*this, other), 2u32); }
-  @Inline(InlineMode.ALWAYS) public SimdMask ge(F64x2 other) { return SimdMask(__simd_f64x2_cmpge(*this, other), 2u32); }
+  @Inline(InlineMode.ALWAYS) F64x2 add(F64x2 other) { return __simd_f64x2_add(*this, other); }
+  @Inline(InlineMode.ALWAYS) F64x2 sub(F64x2 other) { return __simd_f64x2_sub(*this, other); }
+  @Inline(InlineMode.ALWAYS) F64x2 mul(F64x2 other) { return __simd_f64x2_mul(*this, other); }
+  @Inline(InlineMode.ALWAYS) F64x2 div(F64x2 other) { return __simd_f64x2_div(*this, other); }
+  @Inline(InlineMode.ALWAYS) F64x2 min(F64x2 other) { return __simd_f64x2_min(*this, other); }
+  @Inline(InlineMode.ALWAYS) F64x2 max(F64x2 other) { return __simd_f64x2_max(*this, other); }
+  @Inline(InlineMode.ALWAYS) F64x2 neg() { return __simd_f64x2_neg(*this); }
+  @Inline(InlineMode.ALWAYS) F64x2 abs() { return __simd_f64x2_abs(*this); }
+  @Inline(InlineMode.ALWAYS) F64x2 fma(F64x2 mulBy, F64x2 addTo) { return __simd_f64x2_fma(*this, mulBy, addTo); }
+  @Inline(InlineMode.ALWAYS) F64x2 sqrt() { return __simd_f64x2_sqrt(*this); }
+  @Inline(InlineMode.ALWAYS) SimdMask eq(F64x2 other) { return SimdMask(__simd_f64x2_cmpeq(*this, other), 2u32); }
+  @Inline(InlineMode.ALWAYS) SimdMask ne(F64x2 other) { return SimdMask(__simd_f64x2_cmpne(*this, other), 2u32); }
+  @Inline(InlineMode.ALWAYS) SimdMask lt(F64x2 other) { return SimdMask(__simd_f64x2_cmplt(*this, other), 2u32); }
+  @Inline(InlineMode.ALWAYS) SimdMask le(F64x2 other) { return SimdMask(__simd_f64x2_cmple(*this, other), 2u32); }
+  @Inline(InlineMode.ALWAYS) SimdMask gt(F64x2 other) { return SimdMask(__simd_f64x2_cmpgt(*this, other), 2u32); }
+  @Inline(InlineMode.ALWAYS) SimdMask ge(F64x2 other) { return SimdMask(__simd_f64x2_cmpge(*this, other), 2u32); }
 
   /** Selects lanes from `this` where `mask` is `1`, or from `whenFalse` where `0`. */
   @Inline(InlineMode.ALWAYS)
-  public F64x2 select(SimdMask mask, F64x2 whenFalse) {
+  F64x2 select(SimdMask mask, F64x2 whenFalse) {
     return __simd_f64x2_select(mask.bits, *this, whenFalse);
   }
 
-  @Inline(InlineMode.ALWAYS) public double reduceAdd() { return __simd_f64x2_reduce_add(*this); }
-  @Inline(InlineMode.ALWAYS) public double reduceMin() { return __simd_f64x2_reduce_min(*this); }
-  @Inline(InlineMode.ALWAYS) public double reduceMax() { return __simd_f64x2_reduce_max(*this); }
-  @Inline(InlineMode.ALWAYS) public F64x2 reverse() { return __simd_f64x2_reverse(*this); }
+  @Inline(InlineMode.ALWAYS) double reduceAdd() { return __simd_f64x2_reduce_add(*this); }
+  @Inline(InlineMode.ALWAYS) double reduceMin() { return __simd_f64x2_reduce_min(*this); }
+  @Inline(InlineMode.ALWAYS) double reduceMax() { return __simd_f64x2_reduce_max(*this); }
+  @Inline(InlineMode.ALWAYS) F64x2 reverse() { return __simd_f64x2_reverse(*this); }
 }

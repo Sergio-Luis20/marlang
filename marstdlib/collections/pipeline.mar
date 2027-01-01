@@ -7,14 +7,14 @@ import parent collections;
  *
  * @since 0.1.6
  */
-public struct IndexedItem<T> {
-  public ulong index;
-  public T value;
+struct IndexedItem<T> {
+  ulong index;
+  T value;
 
   /**
    * Constructs a new `IndexedItem` instance.
    */
-  public IndexedItem() {
+  IndexedItem() {
     this.index = 0ul;
   }
 
@@ -24,7 +24,7 @@ public struct IndexedItem<T> {
    * @param index Zero-based element index.
    * @param value Value to process or store.
    */
-  public IndexedItem(ulong index, T value) {
+  IndexedItem(ulong index, T value) {
     this.index = index;
     this.value = value;
   }
@@ -34,12 +34,12 @@ private class EmptyIterator<T> implements ReadOnlyIterator<T> {
   internal EmptyIterator() {}
 
   @Override
-  public boolean hasNext() {
+  boolean hasNext() {
     return false;
   }
 
   @Override
-  public T next() {
+  T next() {
     throw new NoSuchElementException("Empty pipeline has no elements");
   }
 }
@@ -54,12 +54,12 @@ private class SliceIterator<T> implements ReadOnlyIterator<T> {
   }
 
   @Override
-  public boolean hasNext() {
+  boolean hasNext() {
     return pos < data.length;
   }
 
   @Override
-  public T next() {
+  T next() {
     if (pos >= data.length) {
       throw new NoSuchElementException("SliceIterator exhausted");
     }
@@ -83,12 +83,12 @@ private class RangeIterator implements ReadOnlyIterator<long> {
   }
 
   @Override
-  public boolean hasNext() {
+  boolean hasNext() {
     return !exhausted;
   }
 
   @Override
-  public long next() {
+  long next() {
     if (exhausted) {
       throw new NoSuchElementException("RangeIterator exhausted");
     }
@@ -130,12 +130,12 @@ private class RepeatIterator<T> implements ReadOnlyIterator<T> {
   }
 
   @Override
-  public boolean hasNext() {
+  boolean hasNext() {
     return remaining > 0ul;
   }
 
   @Override
-  public T next() {
+  T next() {
     if (remaining == 0ul) {
       throw new NoSuchElementException("RepeatIterator exhausted");
     }
@@ -152,12 +152,12 @@ private class GenerateIterator<T> implements ReadOnlyIterator<T> {
   }
 
   @Override
-  public boolean hasNext() {
+  boolean hasNext() {
     return true;
   }
 
   @Override
-  public T next() {
+  T next() {
     return supplier.get();
   }
 }
@@ -174,12 +174,12 @@ private class IterateIterator<T> implements ReadOnlyIterator<T> {
   }
 
   @Override
-  public boolean hasNext() {
+  boolean hasNext() {
     return true;
   }
 
   @Override
-  public T next() {
+  T next() {
     if (first) {
       first = false;
       return current;
@@ -212,13 +212,13 @@ private class FilterIterator<T> implements ReadOnlyIterator<T> {
   }
 
   @Override
-  public boolean hasNext() {
+  boolean hasNext() {
     advance();
     return hasCached;
   }
 
   @Override
-  public T next() {
+  T next() {
     advance();
     if (!hasCached) {
       throw new NoSuchElementException("FilterIterator exhausted");
@@ -238,12 +238,12 @@ private class MapIterator<T, R> implements ReadOnlyIterator<R> {
   }
 
   @Override
-  public boolean hasNext() {
+  boolean hasNext() {
     return src.hasNext();
   }
 
   @Override
-  public R next() {
+  R next() {
     return mapper.apply(src.next());
   }
 }
@@ -275,13 +275,13 @@ private class FlatMapIterator<T, R> implements ReadOnlyIterator<R> {
   }
 
   @Override
-  public boolean hasNext() {
+  boolean hasNext() {
     advance();
     return inner != null && inner.hasNext();
   }
 
   @Override
-  public R next() {
+  R next() {
     advance();
     if (inner == null || !inner.hasNext()) {
       throw new NoSuchElementException("FlatMapIterator exhausted");
@@ -300,12 +300,12 @@ private class TakeIterator<T> implements ReadOnlyIterator<T> {
   }
 
   @Override
-  public boolean hasNext() {
+  boolean hasNext() {
     return remaining > 0ul && src.hasNext();
   }
 
   @Override
-  public T next() {
+  T next() {
     if (remaining == 0ul || !src.hasNext()) {
       throw new NoSuchElementException("TakeIterator exhausted");
     }
@@ -331,13 +331,13 @@ private class SkipIterator<T> implements ReadOnlyIterator<T> {
   }
 
   @Override
-  public boolean hasNext() {
+  boolean hasNext() {
     skipPending();
     return src.hasNext();
   }
 
   @Override
-  public T next() {
+  T next() {
     skipPending();
     return src.next();
   }
@@ -375,13 +375,13 @@ private class TakeWhileIterator<T> implements ReadOnlyIterator<T> {
   }
 
   @Override
-  public boolean hasNext() {
+  boolean hasNext() {
     advance();
     return hasCached;
   }
 
   @Override
-  public T next() {
+  T next() {
     advance();
     if (!hasCached) {
       throw new NoSuchElementException("TakeWhileIterator exhausted");
@@ -424,13 +424,13 @@ private class SkipWhileIterator<T> implements ReadOnlyIterator<T> {
   }
 
   @Override
-  public boolean hasNext() {
+  boolean hasNext() {
     advance();
     return hasCached;
   }
 
   @Override
-  public T next() {
+  T next() {
     advance();
     if (!hasCached) {
       throw new NoSuchElementException("SkipWhileIterator exhausted");
@@ -463,13 +463,13 @@ private class DistinctIterator<T> implements ReadOnlyIterator<T> {
   }
 
   @Override
-  public boolean hasNext() {
+  boolean hasNext() {
     advance();
     return hasCached;
   }
 
   @Override
-  public T next() {
+  T next() {
     advance();
     if (!hasCached) {
       throw new NoSuchElementException("DistinctIterator exhausted");
@@ -489,12 +489,12 @@ private class PeekIterator<T> implements ReadOnlyIterator<T> {
   }
 
   @Override
-  public boolean hasNext() {
+  boolean hasNext() {
     return src.hasNext();
   }
 
   @Override
-  public T next() {
+  T next() {
     T val = src.next();
     action.accept(val);
     return val;
@@ -513,7 +513,7 @@ private class ConcatIterator<T> implements ReadOnlyIterator<T> {
   }
 
   @Override
-  public boolean hasNext() {
+  boolean hasNext() {
     if (first.hasNext()) {
       return true;
     }
@@ -524,7 +524,7 @@ private class ConcatIterator<T> implements ReadOnlyIterator<T> {
   }
 
   @Override
-  public T next() {
+  T next() {
     if (first.hasNext()) {
       return first.next();
     }
@@ -547,12 +547,12 @@ private class ZipIterator<T, U, R> implements ReadOnlyIterator<R> {
   }
 
   @Override
-  public boolean hasNext() {
+  boolean hasNext() {
     return left.hasNext() && right.hasNext();
   }
 
   @Override
-  public R next() {
+  R next() {
     if (!hasNext()) {
       throw new NoSuchElementException("ZipIterator exhausted");
     }
@@ -570,12 +570,12 @@ private class EnumerateIterator<T> implements ReadOnlyIterator<IndexedItem<T>> {
   }
 
   @Override
-  public boolean hasNext() {
+  boolean hasNext() {
     return src.hasNext();
   }
 
   @Override
-  public IndexedItem<T> next() {
+  IndexedItem<T> next() {
     T v = src.next();
     ulong i = index;
     index++;
@@ -593,17 +593,17 @@ private class ChunkedIterator<T> implements ReadOnlyIterator<ArrayList<T>> {
   }
 
   @Override
-  public boolean hasNext() {
+  boolean hasNext() {
     return src.hasNext();
   }
 
   @Override
-  public ArrayList<T> next() {
+  ArrayList<T> next() {
     if (!src.hasNext()) {
       throw new NoSuchElementException("ChunkedIterator exhausted");
     }
     ArrayList<T> chunk = new ArrayList<T>(chunkSize);
-    ulong taken = 0ul;
+    ulong taken = 0;
     while (taken < chunkSize && src.hasNext()) {
       chunk.add(src.next());
       taken++;
@@ -629,7 +629,7 @@ private class ChunkedIterator<T> implements ReadOnlyIterator<ArrayList<T>> {
  * @see ReadOnlyIterable
  * @since 0.1.6
  */
-public class Pipeline<T> implements ReadOnlyIterable<T> {
+class Pipeline<T> implements ReadOnlyIterable<T> {
   private Supplier<ReadOnlyIterator<T>> iteratorFactory;
 
   internal Pipeline(Supplier<ReadOnlyIterator<T>> iteratorFactory) {
@@ -646,7 +646,7 @@ public class Pipeline<T> implements ReadOnlyIterable<T> {
    * @return A lazy `Pipeline<T>` applying this transformation.
    * @throws NullPointerException If source must not be null.
    */
-  public static Pipeline<T> from(ReadOnlyIterable<T> source) {
+  static Pipeline<T> from(ReadOnlyIterable<T> source) {
     if (source == null) {
       throw new NullPointerException("source must not be null.");
     }
@@ -658,12 +658,12 @@ public class Pipeline<T> implements ReadOnlyIterable<T> {
    *
    * @return A lazy `Pipeline<T>` applying this transformation.
    */
-  public static Pipeline<T> empty() {
+  static Pipeline<T> empty() {
     return new Pipeline<T>(() -> new EmptyIterator<T>());
   }
 
   @Override
-  public ReadOnlyIterator<T> iterator() {
+  ReadOnlyIterator<T> iterator() {
     return iteratorFactory.get();
   }
 
@@ -676,7 +676,7 @@ public class Pipeline<T> implements ReadOnlyIterable<T> {
    * @return A lazy `Pipeline<T>` applying this transformation.
    * @throws NullPointerException If predicate must not be null.
    */
-  public Pipeline<T> filter(Predicate<T> predicate) {
+  Pipeline<T> filter(Predicate<T> predicate) {
     if (predicate == null) throw new NullPointerException("predicate must not be null.");
     Pipeline<T> self = this;
     return new Pipeline<T>(() -> new FilterIterator<T>(self.iterator(), predicate));
@@ -689,7 +689,7 @@ public class Pipeline<T> implements ReadOnlyIterable<T> {
    * @return A lazy `Pipeline<R>` applying this transformation.
    * @throws NullPointerException If mapper must not be null.
    */
-  public <R> Pipeline<R> map(Function<T, R> mapper) {
+  <R> Pipeline<R> map(Function<T, R> mapper) {
     if (mapper == null) throw new NullPointerException("mapper must not be null.");
     Pipeline<T> self = this;
     return new Pipeline<R>(() -> new MapIterator<T, R>(self.iterator(), mapper));
@@ -702,7 +702,7 @@ public class Pipeline<T> implements ReadOnlyIterable<T> {
    * @return A lazy `Pipeline<R>` applying this transformation.
    * @throws NullPointerException If mapper must not be null.
    */
-  public <R> Pipeline<R> flatMap(Function<T, ReadOnlyIterable<R>> mapper) {
+  <R> Pipeline<R> flatMap(Function<T, ReadOnlyIterable<R>> mapper) {
     if (mapper == null) throw new NullPointerException("mapper must not be null.");
     Pipeline<T> self = this;
     return new Pipeline<R>(() -> new FlatMapIterator<T, R>(self.iterator(), mapper));
@@ -714,7 +714,7 @@ public class Pipeline<T> implements ReadOnlyIterable<T> {
    * @param count Number of items or bytes.
    * @return A lazy `Pipeline<T>` applying this transformation.
    */
-  public Pipeline<T> take(ulong count) {
+  Pipeline<T> take(ulong count) {
     Pipeline<T> self = this;
     return new Pipeline<T>(() -> new TakeIterator<T>(self.iterator(), count));
   }
@@ -725,7 +725,7 @@ public class Pipeline<T> implements ReadOnlyIterable<T> {
    * @param count Number of items or bytes.
    * @return A lazy `Pipeline<T>` applying this transformation.
    */
-  public Pipeline<T> limit(ulong count) {
+  Pipeline<T> limit(ulong count) {
     return take(count);
   }
 
@@ -735,7 +735,7 @@ public class Pipeline<T> implements ReadOnlyIterable<T> {
    * @param count Number of items or bytes.
    * @return A lazy `Pipeline<T>` applying this transformation.
    */
-  public Pipeline<T> skip(ulong count) {
+  Pipeline<T> skip(ulong count) {
     Pipeline<T> self = this;
     return new Pipeline<T>(() -> new SkipIterator<T>(self.iterator(), count));
   }
@@ -747,7 +747,7 @@ public class Pipeline<T> implements ReadOnlyIterable<T> {
    * @return A lazy `Pipeline<T>` applying this transformation.
    * @throws NullPointerException If predicate must not be null.
    */
-  public Pipeline<T> takeWhile(Predicate<T> predicate) {
+  Pipeline<T> takeWhile(Predicate<T> predicate) {
     if (predicate == null) throw new NullPointerException("predicate must not be null.");
     Pipeline<T> self = this;
     return new Pipeline<T>(() -> new TakeWhileIterator<T>(self.iterator(), predicate));
@@ -760,7 +760,7 @@ public class Pipeline<T> implements ReadOnlyIterable<T> {
    * @return A lazy `Pipeline<T>` applying this transformation.
    * @throws NullPointerException If predicate must not be null.
    */
-  public Pipeline<T> skipWhile(Predicate<T> predicate) {
+  Pipeline<T> skipWhile(Predicate<T> predicate) {
     if (predicate == null) throw new NullPointerException("predicate must not be null.");
     Pipeline<T> self = this;
     return new Pipeline<T>(() -> new SkipWhileIterator<T>(self.iterator(), predicate));
@@ -771,7 +771,7 @@ public class Pipeline<T> implements ReadOnlyIterable<T> {
    *
    * @return A lazy `Pipeline<T>` applying this transformation.
    */
-  public Pipeline<T> distinct() {
+  Pipeline<T> distinct() {
     Pipeline<T> self = this;
     return new Pipeline<T>(() -> new DistinctIterator<T>(self.iterator()));
   }
@@ -783,7 +783,7 @@ public class Pipeline<T> implements ReadOnlyIterable<T> {
    * @return A lazy `Pipeline<T>` applying this transformation.
    * @throws NullPointerException If action must not be null.
    */
-  public Pipeline<T> peek(Consumer<T> action) {
+  Pipeline<T> peek(Consumer<T> action) {
     if (action == null) throw new NullPointerException("action must not be null.");
     Pipeline<T> self = this;
     return new Pipeline<T>(() -> new PeekIterator<T>(self.iterator(), action));
@@ -796,7 +796,7 @@ public class Pipeline<T> implements ReadOnlyIterable<T> {
    * @return A lazy `Pipeline<T>` applying this transformation.
    * @throws NullPointerException If other must not be null.
    */
-  public Pipeline<T> concat(ReadOnlyIterable<T> other) {
+  Pipeline<T> concat(ReadOnlyIterable<T> other) {
     if (other == null) throw new NullPointerException("other must not be null.");
     Pipeline<T> self = this;
     return new Pipeline<T>(() -> new ConcatIterator<T>(self.iterator(), other));
@@ -810,7 +810,7 @@ public class Pipeline<T> implements ReadOnlyIterable<T> {
    * @return A lazy `Pipeline<R>` applying this transformation.
    * @throws NullPointerException If other must not be null.
    */
-  public <U, R> Pipeline<R> zip(ReadOnlyIterable<U> other, BiFunction<T, U, R> combiner) {
+  <U, R> Pipeline<R> zip(ReadOnlyIterable<U> other, BiFunction<T, U, R> combiner) {
     if (other == null) throw new NullPointerException("other must not be null.");
     if (combiner == null) throw new NullPointerException("combiner must not be null.");
     Pipeline<T> self = this;
@@ -824,7 +824,7 @@ public class Pipeline<T> implements ReadOnlyIterable<T> {
    * @return A lazy `Pipeline<T>` applying this transformation.
    * @throws NullPointerException If comparator must not be null.
    */
-  public Pipeline<T> sorted(Comparator<T> comparator) {
+  Pipeline<T> sorted(Comparator<T> comparator) {
     if (comparator == null) throw new NullPointerException("comparator must not be null.");
     Pipeline<T> self = this;
     return new Pipeline<T>(() -> {
@@ -841,7 +841,7 @@ public class Pipeline<T> implements ReadOnlyIterable<T> {
    *
    * @return The resulting `ArrayList<T>` value.
    */
-  public ArrayList<T> collectList() {
+  ArrayList<T> collectList() {
     ArrayList<T> out = new ArrayList<T>();
     ReadOnlyIterator<T> it = iterator();
     while (it.hasNext()) {
@@ -855,7 +855,7 @@ public class Pipeline<T> implements ReadOnlyIterable<T> {
    *
    * @return The resulting `HashSet<T>` value.
    */
-  public HashSet<T> collectSet() {
+  HashSet<T> collectSet() {
     HashSet<T> out = new HashSet<T>();
     ReadOnlyIterator<T> it = iterator();
     while (it.hasNext()) {
@@ -869,7 +869,7 @@ public class Pipeline<T> implements ReadOnlyIterable<T> {
    *
    * @return The resulting `T[]` value.
    */
-  public T[] toArray() {
+  T[] toArray() {
     return collectList().toArray();
   }
 
@@ -880,7 +880,7 @@ public class Pipeline<T> implements ReadOnlyIterable<T> {
    * @return The resulting `HashMap<K, ArrayList<T>>` value.
    * @throws NullPointerException If keyExtractor must not be null.
    */
-  public <K> HashMap<K, ArrayList<T>> groupBy(Function<T, K> keyExtractor) {
+  <K> HashMap<K, ArrayList<T>> groupBy(Function<T, K> keyExtractor) {
     if (keyExtractor == null) throw new NullPointerException("keyExtractor must not be null.");
     HashMap<K, ArrayList<T>> groups = new HashMap<K, ArrayList<T>>();
     ReadOnlyIterator<T> it = iterator();
@@ -907,7 +907,7 @@ public class Pipeline<T> implements ReadOnlyIterable<T> {
    * @return The resulting `HashMap<K, V>` value.
    * @throws NullPointerException If keyFn must not be null.
    */
-  public <K, V> HashMap<K, V> toMap(Function<T, K> keyFn, Function<T, V> valueFn) {
+  <K, V> HashMap<K, V> toMap(Function<T, K> keyFn, Function<T, V> valueFn) {
     if (keyFn == null) throw new NullPointerException("keyFn must not be null.");
     if (valueFn == null) throw new NullPointerException("valueFn must not be null.");
     HashMap<K, V> out = new HashMap<K, V>();
@@ -927,7 +927,7 @@ public class Pipeline<T> implements ReadOnlyIterable<T> {
    * @return The resulting `R` value.
    * @throws NullPointerException If accumulator must not be null.
    */
-  public <R> R fold(R initial, BiFunction<R, T, R> accumulator) {
+  <R> R fold(R initial, BiFunction<R, T, R> accumulator) {
     if (accumulator == null) throw new NullPointerException("accumulator must not be null.");
     R acc = initial;
     ReadOnlyIterator<T> it = iterator();
@@ -944,7 +944,7 @@ public class Pipeline<T> implements ReadOnlyIterable<T> {
    * @return A `Maybe<T>` containing the result if present, or `Maybe.none()` otherwise.
    * @throws NullPointerException If accumulator must not be null.
    */
-  public Maybe<T> reduce(BiFunction<T, T, T> accumulator) {
+  Maybe<T> reduce(BiFunction<T, T, T> accumulator) {
     if (accumulator == null) throw new NullPointerException("accumulator must not be null.");
     ReadOnlyIterator<T> it = iterator();
     if (!it.hasNext()) {
@@ -962,8 +962,8 @@ public class Pipeline<T> implements ReadOnlyIterable<T> {
    *
    * @return The resulting `ulong` value.
    */
-  public ulong count() {
-    ulong n = 0ul;
+  ulong count() {
+    ulong n = 0;
     ReadOnlyIterator<T> it = iterator();
     while (it.hasNext()) {
       it.next();
@@ -979,7 +979,7 @@ public class Pipeline<T> implements ReadOnlyIterable<T> {
    * @return `true` if the operation succeeded or matched, `false` otherwise.
    * @throws NullPointerException If predicate must not be null.
    */
-  public boolean any(Predicate<T> predicate) {
+  boolean any(Predicate<T> predicate) {
     if (predicate == null) throw new NullPointerException("predicate must not be null.");
     ReadOnlyIterator<T> it = iterator();
     while (it.hasNext()) {
@@ -997,7 +997,7 @@ public class Pipeline<T> implements ReadOnlyIterable<T> {
    * @return `true` if the operation succeeded or matched, `false` otherwise.
    * @throws NullPointerException If predicate must not be null.
    */
-  public boolean all(Predicate<T> predicate) {
+  boolean all(Predicate<T> predicate) {
     if (predicate == null) throw new NullPointerException("predicate must not be null.");
     ReadOnlyIterator<T> it = iterator();
     while (it.hasNext()) {
@@ -1014,7 +1014,7 @@ public class Pipeline<T> implements ReadOnlyIterable<T> {
    * @param predicate Predicate used to test elements.
    * @return `true` if the operation succeeded or matched, `false` otherwise.
    */
-  public boolean none(Predicate<T> predicate) {
+  boolean none(Predicate<T> predicate) {
     return !any(predicate);
   }
 
@@ -1023,7 +1023,7 @@ public class Pipeline<T> implements ReadOnlyIterable<T> {
    *
    * @return A `Maybe<T>` containing the result if present, or `Maybe.none()` otherwise.
    */
-  public Maybe<T> first() {
+  Maybe<T> first() {
     ReadOnlyIterator<T> it = iterator();
     if (!it.hasNext()) {
       return Maybe<T>.none();
@@ -1038,7 +1038,7 @@ public class Pipeline<T> implements ReadOnlyIterable<T> {
    * @return A `Maybe<T>` containing the result if present, or `Maybe.none()` otherwise.
    * @throws NullPointerException If predicate must not be null.
    */
-  public Maybe<T> find(Predicate<T> predicate) {
+  Maybe<T> find(Predicate<T> predicate) {
     if (predicate == null) throw new NullPointerException("predicate must not be null.");
     ReadOnlyIterator<T> it = iterator();
     while (it.hasNext()) {
@@ -1056,9 +1056,9 @@ public class Pipeline<T> implements ReadOnlyIterable<T> {
    * @param index Zero-based element index.
    * @return A `Maybe<T>` containing the result if present, or `Maybe.none()` otherwise.
    */
-  public Maybe<T> nth(ulong index) {
+  Maybe<T> nth(ulong index) {
     ReadOnlyIterator<T> it = iterator();
-    ulong i = 0ul;
+    ulong i = 0;
     while (it.hasNext()) {
       T elem = it.next();
       if (i == index) {
@@ -1074,7 +1074,7 @@ public class Pipeline<T> implements ReadOnlyIterable<T> {
    *
    * @return A `Maybe<T>` containing the result if present, or `Maybe.none()` otherwise.
    */
-  public Maybe<T> last() {
+  Maybe<T> last() {
     ReadOnlyIterator<T> it = iterator();
     if (!it.hasNext()) {
       return Maybe<T>.none();
@@ -1093,7 +1093,7 @@ public class Pipeline<T> implements ReadOnlyIterable<T> {
    * @return A `Maybe<T>` containing the result if present, or `Maybe.none()` otherwise.
    * @throws NullPointerException If comparator must not be null.
    */
-  public Maybe<T> min(Comparator<T> comparator) {
+  Maybe<T> min(Comparator<T> comparator) {
     if (comparator == null) throw new NullPointerException("comparator must not be null.");
     ReadOnlyIterator<T> it = iterator();
     if (!it.hasNext()) {
@@ -1116,7 +1116,7 @@ public class Pipeline<T> implements ReadOnlyIterable<T> {
    * @return A `Maybe<T>` containing the result if present, or `Maybe.none()` otherwise.
    * @throws NullPointerException If comparator must not be null.
    */
-  public Maybe<T> max(Comparator<T> comparator) {
+  Maybe<T> max(Comparator<T> comparator) {
     if (comparator == null) throw new NullPointerException("comparator must not be null.");
     ReadOnlyIterator<T> it = iterator();
     if (!it.hasNext()) {
@@ -1138,7 +1138,7 @@ public class Pipeline<T> implements ReadOnlyIterable<T> {
    * @param separator The separator (`string`).
    * @return The resulting `string` value.
    */
-  public string join(string separator) {
+  string join(string separator) {
     return join(separator, "", "");
   }
 
@@ -1150,7 +1150,7 @@ public class Pipeline<T> implements ReadOnlyIterable<T> {
    * @param suffix Suffix string to match.
    * @return The resulting `string` value.
    */
-  public string join(string separator, string prefix, string suffix) {
+  string join(string separator, string prefix, string suffix) {
     return to_string<T>(this, prefix, suffix, separator);
   }
 }
@@ -1163,7 +1163,7 @@ public class Pipeline<T> implements ReadOnlyIterable<T> {
  * @param source Source value or stream.
  * @return A lazy `Pipeline<T>` applying this transformation.
  */
-public <T> Pipeline<T> pipeline(ReadOnlyIterable<T> source) {
+<T> Pipeline<T> pipeline(ReadOnlyIterable<T> source) {
   return Pipeline<T>.from(source);
 }
 
@@ -1173,7 +1173,7 @@ public <T> Pipeline<T> pipeline(ReadOnlyIterable<T> source) {
  * @param slice Input slice view.
  * @return A lazy `Pipeline<T>` applying this transformation.
  */
-public <T> Pipeline<T> pipeline_slice(Slice<T> slice) {
+<T> Pipeline<T> pipeline_slice(Slice<T> slice) {
   return new Pipeline<T>(() -> new SliceIterator<T>(slice));
 }
 
@@ -1182,7 +1182,7 @@ public <T> Pipeline<T> pipeline_slice(Slice<T> slice) {
  *
  * @return A lazy `Pipeline<T>` applying this transformation.
  */
-public <T> Pipeline<T> empty_pipeline() {
+<T> Pipeline<T> empty_pipeline() {
   return Pipeline<T>.empty();
 }
 
@@ -1193,7 +1193,7 @@ public <T> Pipeline<T> empty_pipeline() {
  * @param endExclusive The end exclusive (`long`).
  * @return A lazy `Pipeline<long>` applying this transformation.
  */
-public Pipeline<long> range(long startInclusive, long endExclusive) {
+Pipeline<long> range(long startInclusive, long endExclusive) {
   return range(startInclusive, endExclusive, 1l);
 }
 
@@ -1206,7 +1206,7 @@ public Pipeline<long> range(long startInclusive, long endExclusive) {
  * @return A lazy `Pipeline<long>` applying this transformation.
  * @throws IllegalArgumentException If range step must not be 0.
  */
-public Pipeline<long> range(long startInclusive, long endExclusive, long step) {
+Pipeline<long> range(long startInclusive, long endExclusive, long step) {
   if (step == 0l) {
     throw new IllegalArgumentException("range step must not be 0.");
   }
@@ -1220,7 +1220,7 @@ public Pipeline<long> range(long startInclusive, long endExclusive, long step) {
  * @param count Number of items or bytes.
  * @return A lazy `Pipeline<T>` applying this transformation.
  */
-public <T> Pipeline<T> repeat_value(T value, ulong count) {
+<T> Pipeline<T> repeat_value(T value, ulong count) {
   return new Pipeline<T>(() -> new RepeatIterator<T>(value, count));
 }
 
@@ -1231,7 +1231,7 @@ public <T> Pipeline<T> repeat_value(T value, ulong count) {
  * @return A lazy `Pipeline<T>` applying this transformation.
  * @throws NullPointerException If supplier must not be null.
  */
-public <T> Pipeline<T> generate(Supplier<T> supplier) {
+<T> Pipeline<T> generate(Supplier<T> supplier) {
   if (supplier == null) throw new NullPointerException("supplier must not be null.");
   return new Pipeline<T>(() -> new GenerateIterator<T>(supplier));
 }
@@ -1244,7 +1244,7 @@ public <T> Pipeline<T> generate(Supplier<T> supplier) {
  * @return A lazy `Pipeline<T>` applying this transformation.
  * @throws NullPointerException If nextFn must not be null.
  */
-public <T> Pipeline<T> iterate(T seed, Function<T, T> nextFn) {
+<T> Pipeline<T> iterate(T seed, Function<T, T> nextFn) {
   if (nextFn == null) throw new NullPointerException("nextFn must not be null.");
   return new Pipeline<T>(() -> new IterateIterator<T>(seed, nextFn));
 }
@@ -1258,7 +1258,7 @@ public <T> Pipeline<T> iterate(T seed, Function<T, T> nextFn) {
  * @param pred Predicate used to test elements.
  * @return A lazy `Pipeline<T>` applying this transformation.
  */
-public <T> Pipeline<T> filter(ReadOnlyIterable<T> source, Predicate<T> pred) {
+<T> Pipeline<T> filter(ReadOnlyIterable<T> source, Predicate<T> pred) {
   return Pipeline<T>.from(source).filter(pred);
 }
 
@@ -1269,7 +1269,7 @@ public <T> Pipeline<T> filter(ReadOnlyIterable<T> source, Predicate<T> pred) {
  * @param mapper Transformation function applied to each element.
  * @return A lazy `Pipeline<R>` applying this transformation.
  */
-public <T, R> Pipeline<R> map(ReadOnlyIterable<T> source, Function<T, R> mapper) {
+<T, R> Pipeline<R> map(ReadOnlyIterable<T> source, Function<T, R> mapper) {
   return Pipeline<T>.from(source).map<R>(mapper);
 }
 
@@ -1280,7 +1280,7 @@ public <T, R> Pipeline<R> map(ReadOnlyIterable<T> source, Function<T, R> mapper)
  * @param mapper Transformation function applied to each element.
  * @return A lazy `Pipeline<R>` applying this transformation.
  */
-public <T, R> Pipeline<R> flat_map(ReadOnlyIterable<T> source, Function<T, ReadOnlyIterable<R>> mapper) {
+<T, R> Pipeline<R> flat_map(ReadOnlyIterable<T> source, Function<T, ReadOnlyIterable<R>> mapper) {
   return Pipeline<T>.from(source).flatMap<R>(mapper);
 }
 
@@ -1291,7 +1291,7 @@ public <T, R> Pipeline<R> flat_map(ReadOnlyIterable<T> source, Function<T, ReadO
  * @param count Number of items or bytes.
  * @return A lazy `Pipeline<T>` applying this transformation.
  */
-public <T> Pipeline<T> take(ReadOnlyIterable<T> source, ulong count) {
+<T> Pipeline<T> take(ReadOnlyIterable<T> source, ulong count) {
   return Pipeline<T>.from(source).take(count);
 }
 
@@ -1302,7 +1302,7 @@ public <T> Pipeline<T> take(ReadOnlyIterable<T> source, ulong count) {
  * @param count Number of items or bytes.
  * @return A lazy `Pipeline<T>` applying this transformation.
  */
-public <T> Pipeline<T> skip(ReadOnlyIterable<T> source, ulong count) {
+<T> Pipeline<T> skip(ReadOnlyIterable<T> source, ulong count) {
   return Pipeline<T>.from(source).skip(count);
 }
 
@@ -1313,7 +1313,7 @@ public <T> Pipeline<T> skip(ReadOnlyIterable<T> source, ulong count) {
  * @param pred Predicate used to test elements.
  * @return A lazy `Pipeline<T>` applying this transformation.
  */
-public <T> Pipeline<T> take_while(ReadOnlyIterable<T> source, Predicate<T> pred) {
+<T> Pipeline<T> take_while(ReadOnlyIterable<T> source, Predicate<T> pred) {
   return Pipeline<T>.from(source).takeWhile(pred);
 }
 
@@ -1324,7 +1324,7 @@ public <T> Pipeline<T> take_while(ReadOnlyIterable<T> source, Predicate<T> pred)
  * @param pred Predicate used to test elements.
  * @return A lazy `Pipeline<T>` applying this transformation.
  */
-public <T> Pipeline<T> skip_while(ReadOnlyIterable<T> source, Predicate<T> pred) {
+<T> Pipeline<T> skip_while(ReadOnlyIterable<T> source, Predicate<T> pred) {
   return Pipeline<T>.from(source).skipWhile(pred);
 }
 
@@ -1334,7 +1334,7 @@ public <T> Pipeline<T> skip_while(ReadOnlyIterable<T> source, Predicate<T> pred)
  * @param source Source value or stream.
  * @return A lazy `Pipeline<T>` applying this transformation.
  */
-public <T> Pipeline<T> distinct(ReadOnlyIterable<T> source) {
+<T> Pipeline<T> distinct(ReadOnlyIterable<T> source) {
   return Pipeline<T>.from(source).distinct();
 }
 
@@ -1345,7 +1345,7 @@ public <T> Pipeline<T> distinct(ReadOnlyIterable<T> source) {
  * @param action Action to execute.
  * @return A lazy `Pipeline<T>` applying this transformation.
  */
-public <T> Pipeline<T> peek(ReadOnlyIterable<T> source, Consumer<T> action) {
+<T> Pipeline<T> peek(ReadOnlyIterable<T> source, Consumer<T> action) {
   return Pipeline<T>.from(source).peek(action);
 }
 
@@ -1356,7 +1356,7 @@ public <T> Pipeline<T> peek(ReadOnlyIterable<T> source, Consumer<T> action) {
  * @param other Other value to compare or combine with.
  * @return A lazy `Pipeline<T>` applying this transformation.
  */
-public <T> Pipeline<T> concat(ReadOnlyIterable<T> source, ReadOnlyIterable<T> other) {
+<T> Pipeline<T> concat(ReadOnlyIterable<T> source, ReadOnlyIterable<T> other) {
   return Pipeline<T>.from(source).concat(other);
 }
 
@@ -1368,7 +1368,7 @@ public <T> Pipeline<T> concat(ReadOnlyIterable<T> source, ReadOnlyIterable<T> ot
  * @param combiner The combiner (`BiFunction<T, U, R>`).
  * @return A lazy `Pipeline<R>` applying this transformation.
  */
-public <T, U, R> Pipeline<R> zip(ReadOnlyIterable<T> source, ReadOnlyIterable<U> other, BiFunction<T, U, R> combiner) {
+<T, U, R> Pipeline<R> zip(ReadOnlyIterable<T> source, ReadOnlyIterable<U> other, BiFunction<T, U, R> combiner) {
   return Pipeline<T>.from(source).zip<U, R>(other, combiner);
 }
 
@@ -1379,7 +1379,7 @@ public <T, U, R> Pipeline<R> zip(ReadOnlyIterable<T> source, ReadOnlyIterable<U>
  * @return A lazy `Pipeline<IndexedItem<T>>` applying this transformation.
  * @throws NullPointerException If source must not be null.
  */
-public <T> Pipeline<IndexedItem<T>> enumerate(ReadOnlyIterable<T> source) {
+<T> Pipeline<IndexedItem<T>> enumerate(ReadOnlyIterable<T> source) {
   if (source == null) throw new NullPointerException("source must not be null.");
   return new Pipeline<IndexedItem<T>>(() -> new EnumerateIterator<T>(source.iterator()));
 }
@@ -1393,7 +1393,7 @@ public <T> Pipeline<IndexedItem<T>> enumerate(ReadOnlyIterable<T> source) {
  * @throws NullPointerException If source must not be null.
  * @throws IllegalArgumentException If chunkSize must be greater than 0.
  */
-public <T> Pipeline<ArrayList<T>> chunked(ReadOnlyIterable<T> source, ulong chunkSize) {
+<T> Pipeline<ArrayList<T>> chunked(ReadOnlyIterable<T> source, ulong chunkSize) {
   if (source == null) throw new NullPointerException("source must not be null.");
   if (chunkSize == 0ul) {
     throw new IllegalArgumentException("chunkSize must be greater than 0.");
@@ -1407,7 +1407,7 @@ public <T> Pipeline<ArrayList<T>> chunked(ReadOnlyIterable<T> source, ulong chun
  * @param source Source value or stream.
  * @return The resulting `ArrayList<T>` value.
  */
-public <T> ArrayList<T> collect_list(ReadOnlyIterable<T> source) {
+<T> ArrayList<T> collect_list(ReadOnlyIterable<T> source) {
   return Pipeline<T>.from(source).collectList();
 }
 
@@ -1417,7 +1417,7 @@ public <T> ArrayList<T> collect_list(ReadOnlyIterable<T> source) {
  * @param source Source value or stream.
  * @return The resulting `HashSet<T>` value.
  */
-public <T> HashSet<T> collect_set(ReadOnlyIterable<T> source) {
+<T> HashSet<T> collect_set(ReadOnlyIterable<T> source) {
   return Pipeline<T>.from(source).collectSet();
 }
 
@@ -1427,7 +1427,7 @@ public <T> HashSet<T> collect_set(ReadOnlyIterable<T> source) {
  * @param source Source value or stream.
  * @return The resulting `T[]` value.
  */
-public <T> T[] collect_array(ReadOnlyIterable<T> source) {
+<T> T[] collect_array(ReadOnlyIterable<T> source) {
   return Pipeline<T>.from(source).toArray();
 }
 
@@ -1438,7 +1438,7 @@ public <T> T[] collect_array(ReadOnlyIterable<T> source) {
  * @param keyExtractor The key extractor (`Function<T, K>`).
  * @return The resulting `HashMap<K, ArrayList<T>>` value.
  */
-public <T, K> HashMap<K, ArrayList<T>> group_by(ReadOnlyIterable<T> source, Function<T, K> keyExtractor) {
+<T, K> HashMap<K, ArrayList<T>> group_by(ReadOnlyIterable<T> source, Function<T, K> keyExtractor) {
   return Pipeline<T>.from(source).groupBy<K>(keyExtractor);
 }
 
@@ -1450,7 +1450,7 @@ public <T, K> HashMap<K, ArrayList<T>> group_by(ReadOnlyIterable<T> source, Func
  * @param accumulator Binary function combining the accumulator and next element.
  * @return The resulting `R` value.
  */
-public <T, R> R fold(ReadOnlyIterable<T> source, R initial, BiFunction<R, T, R> accumulator) {
+<T, R> R fold(ReadOnlyIterable<T> source, R initial, BiFunction<R, T, R> accumulator) {
   return Pipeline<T>.from(source).fold<R>(initial, accumulator);
 }
 
@@ -1461,7 +1461,7 @@ public <T, R> R fold(ReadOnlyIterable<T> source, R initial, BiFunction<R, T, R> 
  * @param accumulator Binary function combining the accumulator and next element.
  * @return A `Maybe<T>` containing the result if present, or `Maybe.none()` otherwise.
  */
-public <T> Maybe<T> reduce(ReadOnlyIterable<T> source, BiFunction<T, T, T> accumulator) {
+<T> Maybe<T> reduce(ReadOnlyIterable<T> source, BiFunction<T, T, T> accumulator) {
   return Pipeline<T>.from(source).reduce(accumulator);
 }
 
@@ -1471,7 +1471,7 @@ public <T> Maybe<T> reduce(ReadOnlyIterable<T> source, BiFunction<T, T, T> accum
  * @param source Source value or stream.
  * @return The resulting `ulong` value.
  */
-public <T> ulong count(ReadOnlyIterable<T> source) {
+<T> ulong count(ReadOnlyIterable<T> source) {
   return Pipeline<T>.from(source).count();
 }
 
@@ -1482,7 +1482,7 @@ public <T> ulong count(ReadOnlyIterable<T> source) {
  * @param pred Predicate used to test elements.
  * @return `true` if the operation succeeded or matched, `false` otherwise.
  */
-public <T> boolean any(ReadOnlyIterable<T> source, Predicate<T> pred) {
+<T> boolean any(ReadOnlyIterable<T> source, Predicate<T> pred) {
   return Pipeline<T>.from(source).any(pred);
 }
 
@@ -1493,7 +1493,7 @@ public <T> boolean any(ReadOnlyIterable<T> source, Predicate<T> pred) {
  * @param pred Predicate used to test elements.
  * @return `true` if the operation succeeded or matched, `false` otherwise.
  */
-public <T> boolean all(ReadOnlyIterable<T> source, Predicate<T> pred) {
+<T> boolean all(ReadOnlyIterable<T> source, Predicate<T> pred) {
   return Pipeline<T>.from(source).all(pred);
 }
 
@@ -1504,7 +1504,7 @@ public <T> boolean all(ReadOnlyIterable<T> source, Predicate<T> pred) {
  * @param pred Predicate used to test elements.
  * @return `true` if the operation succeeded or matched, `false` otherwise.
  */
-public <T> boolean none(ReadOnlyIterable<T> source, Predicate<T> pred) {
+<T> boolean none(ReadOnlyIterable<T> source, Predicate<T> pred) {
   return Pipeline<T>.from(source).none(pred);
 }
 
@@ -1515,7 +1515,7 @@ public <T> boolean none(ReadOnlyIterable<T> source, Predicate<T> pred) {
  * @param pred Predicate used to test elements.
  * @return A `Maybe<T>` containing the result if present, or `Maybe.none()` otherwise.
  */
-public <T> Maybe<T> find(ReadOnlyIterable<T> source, Predicate<T> pred) {
+<T> Maybe<T> find(ReadOnlyIterable<T> source, Predicate<T> pred) {
   return Pipeline<T>.from(source).find(pred);
 }
 
@@ -1525,7 +1525,7 @@ public <T> Maybe<T> find(ReadOnlyIterable<T> source, Predicate<T> pred) {
  * @param source Source value or stream.
  * @return A `Maybe<T>` containing the result if present, or `Maybe.none()` otherwise.
  */
-public <T> Maybe<T> first(ReadOnlyIterable<T> source) {
+<T> Maybe<T> first(ReadOnlyIterable<T> source) {
   return Pipeline<T>.from(source).first();
 }
 
@@ -1535,7 +1535,7 @@ public <T> Maybe<T> first(ReadOnlyIterable<T> source) {
  * @param source Source value or stream.
  * @return A `Maybe<T>` containing the result if present, or `Maybe.none()` otherwise.
  */
-public <T> Maybe<T> last(ReadOnlyIterable<T> source) {
+<T> Maybe<T> last(ReadOnlyIterable<T> source) {
   return Pipeline<T>.from(source).last();
 }
 
@@ -1546,6 +1546,6 @@ public <T> Maybe<T> last(ReadOnlyIterable<T> source) {
  * @param separator The separator (`string`).
  * @return The resulting `string` value.
  */
-public <T> string join(ReadOnlyIterable<T> source, string separator) {
+<T> string join(ReadOnlyIterable<T> source, string separator) {
   return Pipeline<T>.from(source).join(separator);
 }

@@ -1,0 +1,107 @@
+import parent image;
+
+internal ubyte[] image_read_stream_all(InputStream in, ulong maxBytes) {
+  if (in == null) {
+    throw new NullPointerException("InputStream must not be null.");
+  }
+  ulong cap = 4096;
+  ubyte[] out = new ubyte[cap];
+  ulong total = 0;
+  ubyte[] chunk = new ubyte[8192];
+
+  while (true) {
+    ulong got = in.read(chunk);
+    if (got == 0ul) {
+      break;
+    }
+    if (total + got > maxBytes) {
+      throw new ImageException("Image stream exceeds maximum allowed size (\{maxBytes} bytes)");
+    }
+    if (total + got > cap) {
+      ulong newCap = cap;
+      while (newCap < total + got) {
+        newCap = newCap * 2ul;
+      }
+      ubyte[] grown = new ubyte[newCap];
+      if (total > 0ul) {
+        mem.copy((void*) grown.buffer, (const void*) out.buffer, total);
+      }
+      out = grown;
+      cap = newCap;
+    }
+    mem.copy((void*) (out.buffer + total), (const void*) chunk.buffer, got);
+    total += got;
+  }
+
+  if (total == cap) {
+    return out;
+  }
+  ubyte[] exact = new ubyte[total];
+  if (total > 0ul) {
+    mem.copy((void*) exact.buffer, (const void*) out.buffer, total);
+  }
+  return exact;
+}
+
+/**
+ * Lightweight header metadata returned by `ImageCodec.inspect(...)` without
+ * decompressing pixel data.
+ *
+ * @since 0.1.7
+ */
+struct ImageInfo {
+  ulong width;
+  ulong height;
+  PixelFormat pixelFormat;
+  string formatName;
+
+  ImageInfo(ulong width, ulong height, PixelFormat pixelFormat, string formatName) {
+    this.width = width;
+    this.height = height;
+    this.pixelFormat = pixelFormat;
+    this.formatName = formatName;
+  }
+}
+
+/**
+ * Pluggable image encoding/decoding contract implemented by `PngCodec` in
+ * `marstdlib` and by external `.marlib` codecs (JPEG, WebP, AVIF, etc.).
+ *
+ * @see Image
+ * @see PngCodec
+ * @since 0.1.7
+ */
+interface ImageCodec {
+  /** Short lowercase format identifier (e.g. `"png"`, `"jpeg"`, `"webp"`). */
+  string formatName();
+
+  /** Standard file extensions without leading dot (e.g. `["png"]`). */
+  string[] extensions();
+
+  /** Returns `true` if `header` starts with this format's magic signature bytes. */
+  boolean matchesMagic(Slice<const ubyte> header);
+
+  /** Reads dimensions and target pixel format from the header without decoding pixels. */
+  ImageInfo inspect(Slice<const ubyte> data);
+
+  /** Decodes an encoded image byte buffer into a pure `Image` pixel container. */
+  Image decode(Slice<const ubyte> data);
+
+  /** Encodes `img` into this codec's binary format. */
+  ubyte[] encode(Image img);
+
+  /** Decodes an image directly from a `mario.InputStream`. */
+  default Image decode(InputStream in) {
+    ubyte[] all = image_read_stream_all(in, 256ul * 1024ul * 1024ul);
+    return decode(all);
+  }
+
+  /** Encodes `img` and writes the encoded bytes to a `mario.OutputStream`. */
+  default void encode(Image img, OutputStream out) {
+    if (out == null) {
+      throw new NullPointerException("OutputStream must not be null.");
+    }
+    ubyte[] encoded = encode(img);
+    out.write(encoded);
+  }
+}

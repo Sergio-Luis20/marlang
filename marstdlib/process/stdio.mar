@@ -5,7 +5,7 @@ import parent process;
  *
  * @since 0.1.5
  */
-public enum StdioKind : ubyte {
+enum StdioKind : ubyte {
   /** Inherit the parent process's standard stream. */
   INHERIT = 0,
   /** Connect the child stream to a pipe exposed on `Process`. */
@@ -27,13 +27,13 @@ public enum StdioKind : ubyte {
  * @see Command
  * @since 0.1.5
  */
-public struct Stdio {
+struct Stdio {
   private StdioKind k;
   private string targetPath;
 
   /** Creates a default `Stdio.inherit()` configuration. */
   @Inline(InlineMode.ALWAYS)
-  public Stdio() {
+  Stdio() {
     this.k = StdioKind.INHERIT;
     this.targetPath = "";
   }
@@ -49,7 +49,7 @@ public struct Stdio {
    * @return The resulting `Stdio` value.
    */
   @Inline(InlineMode.ALWAYS)
-  public static Stdio inherit() {
+  static Stdio inherit() {
     return Stdio(StdioKind.INHERIT, "");
   }
 
@@ -59,7 +59,7 @@ public struct Stdio {
    * @return The resulting `Stdio` value.
    */
   @Inline(InlineMode.ALWAYS)
-  public static Stdio piped() {
+  static Stdio piped() {
     return Stdio(StdioKind.PIPED, "");
   }
 
@@ -69,7 +69,7 @@ public struct Stdio {
    * @return The resulting `Stdio` value.
    */
   @Inline(InlineMode.ALWAYS)
-  public static Stdio discard() {
+  static Stdio discard() {
     return Stdio(StdioKind.DISCARD, "");
   }
 
@@ -80,7 +80,7 @@ public struct Stdio {
    * @return The resulting `Stdio` value.
    * @throws IllegalArgumentException If stdio file path cannot be empty.
    */
-  public static Stdio fromFile(Path path) {
+  static Stdio fromFile(Path path) {
     if (path.isEmpty) {
       throw new IllegalArgumentException("Stdio file path cannot be empty.");
     }
@@ -94,7 +94,7 @@ public struct Stdio {
    * @return The resulting `Stdio` value.
    */
   @Inline
-  public static Stdio fromFile(string path) {
+  static Stdio fromFile(string path) {
     return fromFile(Path.of(path));
   }
 
@@ -105,7 +105,7 @@ public struct Stdio {
    * @return The resulting `Stdio` value.
    * @throws IllegalArgumentException If stdio file path cannot be empty.
    */
-  public static Stdio toFile(Path path) {
+  static Stdio toFile(Path path) {
     if (path.isEmpty) {
       throw new IllegalArgumentException("Stdio file path cannot be empty.");
     }
@@ -119,7 +119,7 @@ public struct Stdio {
    * @return The resulting `Stdio` value.
    */
   @Inline
-  public static Stdio toFile(string path) {
+  static Stdio toFile(string path) {
     return toFile(Path.of(path));
   }
 
@@ -130,7 +130,7 @@ public struct Stdio {
    * @return The resulting `Stdio` value.
    * @throws IllegalArgumentException If stdio file path cannot be empty.
    */
-  public static Stdio appendFile(Path path) {
+  static Stdio appendFile(Path path) {
     if (path.isEmpty) {
       throw new IllegalArgumentException("Stdio file path cannot be empty.");
     }
@@ -144,12 +144,12 @@ public struct Stdio {
    * @return The resulting `Stdio` value.
    */
   @Inline
-  public static Stdio appendFile(string path) {
+  static Stdio appendFile(string path) {
     return appendFile(Path.of(path));
   }
 
   /** Redirection kind. */
-  public StdioKind kind => k;
+  StdioKind kind => k;
   /** Target file path when `kind` is `FILE_READ`, `FILE_WRITE`, or `FILE_APPEND`. */
-  public string filePath => targetPath;
+  string filePath => targetPath;
 }

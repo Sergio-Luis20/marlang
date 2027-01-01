@@ -7,7 +7,7 @@ import parent process;
  * @see Command
  * @since 0.1.5
  */
-public class ProcessOutput {
+class ProcessOutput {
   private int code;
   private ubyte[] outBytes;
   private ubyte[] errBytes;
@@ -19,23 +19,23 @@ public class ProcessOutput {
    * @param stdoutBytes The stdout bytes (`ubyte[]`).
    * @param stderrBytes The stderr bytes (`ubyte[]`).
    */
-  public ProcessOutput(int exitCode, ubyte[] stdoutBytes, ubyte[] stderrBytes) {
+  ProcessOutput(int exitCode, ubyte[] stdoutBytes, ubyte[] stderrBytes) {
     this.code = exitCode;
     this.outBytes = stdoutBytes;
     this.errBytes = stderrBytes;
   }
 
-  public int exitCode => code;
-  public boolean succeeded => code == 0;
-  public ubyte[] stdoutBytes => outBytes;
-  public ubyte[] stderrBytes => errBytes;
+  int exitCode => code;
+  boolean succeeded => code == 0;
+  ubyte[] stdoutBytes => outBytes;
+  ubyte[] stderrBytes => errBytes;
 
   /**
    * Performs `stdoutText`.
    *
    * @return The resulting `string` value.
    */
-  public string stdoutText() {
+  string stdoutText() {
     return Charset.UTF_8.decode(outBytes);
   }
 
@@ -45,7 +45,7 @@ public class ProcessOutput {
    * @param charset Character encoding (`Charset`).
    * @return The resulting `string` value.
    */
-  public string stdoutText(Charset charset) {
+  string stdoutText(Charset charset) {
     return charset.decode(outBytes);
   }
 
@@ -54,7 +54,7 @@ public class ProcessOutput {
    *
    * @return The resulting `string` value.
    */
-  public string stderrText() {
+  string stderrText() {
     return Charset.UTF_8.decode(errBytes);
   }
 
@@ -64,12 +64,12 @@ public class ProcessOutput {
    * @param charset Character encoding (`Charset`).
    * @return The resulting `string` value.
    */
-  public string stderrText(Charset charset) {
+  string stderrText(Charset charset) {
     return charset.decode(errBytes);
   }
 
   @Override
-  public string toString() {
+  string toString() {
     return "ProcessOutput(exitCode=\{code}, stdout=\{outBytes.length}B, stderr=\{errBytes.length}B)";
   }
 }
@@ -86,7 +86,7 @@ public class ProcessOutput {
  * @see Stdio
  * @since 0.1.5
  */
-public class Process implements Closeable {
+class Process implements Closeable {
   private long osHandle;
   private uint procId;
   private OutputStream stdinStream;
@@ -107,10 +107,10 @@ public class Process implements Closeable {
     this.closed = false;
   }
 
-  public uint pid => procId;
-  public OutputStream stdin => stdinStream;
-  public InputStream stdout => stdoutStream;
-  public InputStream stderr => stderrStream;
+  uint pid => procId;
+  OutputStream stdin => stdinStream;
+  InputStream stdout => stdoutStream;
+  InputStream stderr => stderrStream;
 
   internal synchronized int takeStdinFd() {
     if (stdinStream == null || stdinStream.isClosed) {
@@ -126,7 +126,7 @@ public class Process implements Closeable {
    *
    * @return The resulting `int?` value.
    */
-  public synchronized int? tryWait() {
+  synchronized int? tryWait() {
     if (hasExited) {
       return cachedExitCode;
     }
@@ -146,7 +146,7 @@ public class Process implements Closeable {
    *
    * @return `true` if the operation succeeded or matched, `false` otherwise.
    */
-  public synchronized boolean isAlive() {
+  synchronized boolean isAlive() {
     return tryWait() == null && !closed;
   }
 
@@ -156,7 +156,7 @@ public class Process implements Closeable {
    * @return The resulting `int` value.
    * @throws IllegalStateException If cannot wait on a closed Process handle.
    */
-  public synchronized int waitFor() {
+  synchronized int waitFor() {
     if (hasExited) {
       return cachedExitCode;
     }
@@ -180,7 +180,7 @@ public class Process implements Closeable {
    * @throws IllegalArgumentException If waitFor timeout cannot be negative.
    * @throws IllegalStateException If cannot wait on a closed Process handle.
    */
-  public synchronized int? waitFor(Duration timeout) {
+  synchronized int? waitFor(Duration timeout) {
     if (timeout.isNegative) {
       throw new IllegalArgumentException("waitFor timeout cannot be negative.");
     }
@@ -226,7 +226,7 @@ public class Process implements Closeable {
   /**
    * Performs `kill`.
    */
-  public synchronized void kill() {
+  synchronized void kill() {
     if (hasExited || closed || osHandle == 0l) {
       return;
     }
@@ -238,13 +238,13 @@ public class Process implements Closeable {
    *
    * @return The resulting `int` value.
    */
-  public synchronized int killAndWait() {
+  synchronized int killAndWait() {
     kill();
     return waitFor();
   }
 
   @Override
-  public synchronized void close() {
+  synchronized void close() {
     if (closed) {
       return;
     }

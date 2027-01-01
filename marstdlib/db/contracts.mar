@@ -6,15 +6,15 @@ import parent db;
  *
  * @since 0.1.7
  */
-public class ConnectionConfig {
-  public string url;
-  public string? username;
-  public string? password;
-  public Duration connectTimeout;
-  public Duration queryTimeout;
-  public HashMap<string, string> properties;
+class ConnectionConfig {
+  string url;
+  string? username;
+  string? password;
+  Duration connectTimeout;
+  Duration queryTimeout;
+  HashMap<string, string> properties;
 
-  public ConnectionConfig(string url) {
+  ConnectionConfig(string url) {
     if (url.length == 0ul) {
       throw new IllegalArgumentException("Database URL cannot be empty");
     }
@@ -26,23 +26,23 @@ public class ConnectionConfig {
     this.properties = new HashMap<string, string>();
   }
 
-  public ConnectionConfig withCredentials(string username, string password) {
+  ConnectionConfig withCredentials(string username, string password) {
     this.username = username;
     this.password = password;
     return this;
   }
 
-  public ConnectionConfig withConnectTimeout(Duration timeout) {
+  ConnectionConfig withConnectTimeout(Duration timeout) {
     this.connectTimeout = timeout;
     return this;
   }
 
-  public ConnectionConfig withQueryTimeout(Duration timeout) {
+  ConnectionConfig withQueryTimeout(Duration timeout) {
     this.queryTimeout = timeout;
     return this;
   }
 
-  public ConnectionConfig withProperty(string key, string value) {
+  ConnectionConfig withProperty(string key, string value) {
     this.properties.put(key, value);
     return this;
   }
@@ -55,7 +55,7 @@ public class ConnectionConfig {
  *
  * @since 0.1.7
  */
-public interface ResultSet extends Closeable {
+interface ResultSet extends Closeable {
   /** Advances the cursor to the next row; returns `false` when exhausted. */
   boolean next();
 
@@ -118,7 +118,7 @@ public interface ResultSet extends Closeable {
  *
  * @since 0.1.7
  */
-public interface PreparedStatement extends Closeable {
+interface PreparedStatement extends Closeable {
   /** Original SQL text used to prepare this statement. */
   string sql();
 
@@ -189,7 +189,7 @@ public interface PreparedStatement extends Closeable {
  *
  * @since 0.1.7
  */
-public interface Transaction extends Closeable {
+interface Transaction extends Closeable {
   IsolationLevel isolationLevel();
   boolean isActive();
   void commit();
@@ -204,7 +204,7 @@ public interface Transaction extends Closeable {
  *
  * @since 0.1.7
  */
-public interface Connection extends Closeable {
+interface Connection extends Closeable {
   boolean isClosed();
   boolean isValid(Duration timeout);
 
@@ -258,7 +258,7 @@ public interface Connection extends Closeable {
  *
  * @since 0.1.7
  */
-public interface Driver {
+interface Driver {
   string name();
   string version();
   boolean acceptsUrl(string url);
@@ -270,7 +270,7 @@ public interface Driver {
  *
  * @since 0.1.7
  */
-public interface ConnectionPool extends Closeable {
+interface ConnectionPool extends Closeable {
   Connection acquire();
   Connection acquireTimeout(Duration timeout);
   ulong activeConnections();

@@ -6,45 +6,45 @@ import parent net;
  *
  * @since 0.1.7
  */
-public class HttpClientConfig {
+class HttpClientConfig {
   /** Connection establishment timeout (default 15 seconds). */
-  public Duration connectTimeout;
+  Duration connectTimeout;
 
   /** Socket read/write timeout (default 30 seconds). */
-  public Duration readTimeout;
+  Duration readTimeout;
 
   /** Whether to automatically follow 3xx redirects (default `true`). */
-  public boolean followRedirects;
+  boolean followRedirects;
 
   /** Maximum number of redirects followed per request (default `10`). */
-  public ulong maxRedirects;
+  ulong maxRedirects;
 
   /** Whether to advertise and automatically decode `gzip`/`deflate` (default `true`). */
-  public boolean autoDecompress;
+  boolean autoDecompress;
 
   /** Whether to reuse HTTP/1.1 persistent keep-alive connections (default `true`). */
-  public boolean keepAlive;
+  boolean keepAlive;
 
   /** Maximum allowed response body size in bytes (default `64 MiB`). */
-  public ulong maxResponseBytes;
+  ulong maxResponseBytes;
 
   /** Maximum allowed response headers per message (default `128`). */
-  public ulong maxHeaders;
+  ulong maxHeaders;
 
   /** Maximum allowed header block bytes per message (default `64 KiB`). */
-  public ulong maxHeaderBytes;
+  ulong maxHeaderBytes;
 
   /** TLS 1.3 client configuration used for `https://` requests. */
-  public TlsConfig tlsConfig;
+  TlsConfig tlsConfig;
 
   /** Optional SOCKS5 or HTTP `CONNECT` proxy configuration (`null` for direct connections). */
-  public ProxyConfig proxy;
+  ProxyConfig proxy;
 
   /** Default `User-Agent` header value sent when not specified on the request. */
-  public string userAgent;
+  string userAgent;
 
   /** Creates an `HttpClientConfig` with production-safe defaults. */
-  public HttpClientConfig() {
+  HttpClientConfig() {
     this.connectTimeout = Duration.ofSeconds(15l);
     this.readTimeout = Duration.ofSeconds(30l);
     this.followRedirects = true;
@@ -60,31 +60,31 @@ public class HttpClientConfig {
   }
 
   /** Returns a default `HttpClientConfig`. */
-  public static HttpClientConfig defaultConfig() {
+  static HttpClientConfig defaultConfig() {
     return new HttpClientConfig();
   }
 
-  public HttpClientConfig withConnectTimeout(Duration timeout) { this.connectTimeout = timeout; return this; }
-  public HttpClientConfig withReadTimeout(Duration timeout) { this.readTimeout = timeout; return this; }
-  public HttpClientConfig withFollowRedirects(boolean enabled) { this.followRedirects = enabled; return this; }
-  public HttpClientConfig withMaxRedirects(ulong maxCount) { this.maxRedirects = maxCount; return this; }
-  public HttpClientConfig withAutoDecompress(boolean enabled) { this.autoDecompress = enabled; return this; }
-  public HttpClientConfig withKeepAlive(boolean enabled) { this.keepAlive = enabled; return this; }
-  public HttpClientConfig withMaxResponseBytes(ulong maxBytes) { this.maxResponseBytes = maxBytes; return this; }
-  public HttpClientConfig withTlsConfig(TlsConfig cfg) { this.tlsConfig = cfg; return this; }
-  public HttpClientConfig withProxy(ProxyConfig proxyCfg) { this.proxy = proxyCfg; return this; }
-  public HttpClientConfig withUserAgent(string ua) { this.userAgent = ua; return this; }
+  HttpClientConfig withConnectTimeout(Duration timeout) { this.connectTimeout = timeout; return this; }
+  HttpClientConfig withReadTimeout(Duration timeout) { this.readTimeout = timeout; return this; }
+  HttpClientConfig withFollowRedirects(boolean enabled) { this.followRedirects = enabled; return this; }
+  HttpClientConfig withMaxRedirects(ulong maxCount) { this.maxRedirects = maxCount; return this; }
+  HttpClientConfig withAutoDecompress(boolean enabled) { this.autoDecompress = enabled; return this; }
+  HttpClientConfig withKeepAlive(boolean enabled) { this.keepAlive = enabled; return this; }
+  HttpClientConfig withMaxResponseBytes(ulong maxBytes) { this.maxResponseBytes = maxBytes; return this; }
+  HttpClientConfig withTlsConfig(TlsConfig cfg) { this.tlsConfig = cfg; return this; }
+  HttpClientConfig withProxy(ProxyConfig proxyCfg) { this.proxy = proxyCfg; return this; }
+  HttpClientConfig withUserAgent(string ua) { this.userAgent = ua; return this; }
 }
 
 internal class HttpWireConn implements Closeable {
-  public string originKey;
-  public TcpStream rawSocket;
-  public TlsStream tlsStream;
-  public BufferedInputStream inStream;
-  public BufferedOutputStream outStream;
-  public boolean closed;
+  string originKey;
+  TcpStream rawSocket;
+  TlsStream tlsStream;
+  BufferedInputStream inStream;
+  BufferedOutputStream outStream;
+  boolean closed;
 
-  public HttpWireConn(string originKey, TcpStream rawSocket, TlsStream tlsStream) {
+  HttpWireConn(string originKey, TcpStream rawSocket, TlsStream tlsStream) {
     this.originKey = originKey;
     this.rawSocket = rawSocket;
     this.tlsStream = tlsStream;
@@ -99,7 +99,7 @@ internal class HttpWireConn implements Closeable {
   }
 
   @Override
-  public void close() {
+  void close() {
     if (closed) {
       return;
     }
@@ -122,18 +122,18 @@ internal class HttpWireConn implements Closeable {
  *
  * @since 0.1.7
  */
-public class HttpClient implements Closeable {
+class HttpClient implements Closeable {
   private HttpClientConfig config;
   private HashMap<string, ArrayList<HttpWireConn>> pool;
   private boolean closed;
 
   /** Creates an `HttpClient` with default settings. */
-  public HttpClient() {
+  HttpClient() {
     this(HttpClientConfig.defaultConfig());
   }
 
   /** Creates an `HttpClient` with the specified `config`. */
-  public HttpClient(HttpClientConfig config) {
+  HttpClient(HttpClientConfig config) {
     if (config == null) {
       throw new NullPointerException("config must not be null.");
     }
@@ -220,7 +220,7 @@ public class HttpClient implements Closeable {
    * Sends `request` and returns the resulting `HttpResponse`, following redirects
    * and decompressing the body according to `HttpClientConfig`.
    */
-  public HttpResponse send(HttpRequest request) {
+  HttpResponse send(HttpRequest request) {
     if (request == null) {
       throw new NullPointerException("request must not be null.");
     }
@@ -232,7 +232,7 @@ public class HttpClient implements Closeable {
     HttpMethod currentMethod = request.method;
     HttpHeaders currentHeaders = request.headers.clone();
     ubyte[] currentBody = request.body;
-    ulong redirects = 0ul;
+    ulong redirects = 0;
 
     while (true) {
       HttpResponse resp = executeSingle(currentMethod, currentUrl, currentHeaders, currentBody);
@@ -453,56 +453,56 @@ public class HttpClient implements Closeable {
   // ==================== Convenience Request Methods ====================
 
   /** Sends an HTTP `GET` request to `url`. */
-  public HttpResponse get(string url) {
+  HttpResponse get(string url) {
     return send(HttpRequest.get(url));
   }
 
   /** Sends an HTTP `HEAD` request to `url`. */
-  public HttpResponse head(string url) {
+  HttpResponse head(string url) {
     return send(HttpRequest.head(url));
   }
 
   /** Sends an HTTP `POST` request with a text payload and `contentType`. */
-  public HttpResponse post(string url, string body, string contentType) {
+  HttpResponse post(string url, string body, string contentType) {
     return send(HttpRequest.post(url).withTextBody(body, contentType));
   }
 
   /** Sends an HTTP `POST` request with a JSON payload (`application/json; charset=utf-8`). */
-  public HttpResponse postJson(string url, string json) {
+  HttpResponse postJson(string url, string json) {
     return send(HttpRequest.post(url).withJsonBody(json));
   }
 
   /** Sends an HTTP `POST` request with an `application/x-www-form-urlencoded` body. */
-  public HttpResponse postForm(string url, QueryParam[] fields) {
+  HttpResponse postForm(string url, QueryParam[] fields) {
     return send(HttpRequest.post(url).withFormBody(fields));
   }
 
   /** Sends an HTTP `POST` request with a `multipart/form-data` payload. */
-  public HttpResponse postMultipart(string url, MultipartForm form) {
+  HttpResponse postMultipart(string url, MultipartForm form) {
     return send(HttpRequest.post(url).withMultipartBody(form));
   }
 
   /** Sends an HTTP `PUT` request with a text payload and `contentType`. */
-  public HttpResponse put(string url, string body, string contentType) {
+  HttpResponse put(string url, string body, string contentType) {
     return send(HttpRequest.put(url).withTextBody(body, contentType));
   }
 
   /** Sends an HTTP `DELETE` request to `url`. */
-  public HttpResponse deleteUrl(string url) {
+  HttpResponse deleteUrl(string url) {
     return send(HttpRequest.deleteReq(url));
   }
 
   /** Closes all idle pooled keep-alive connections. */
   @Override
-  public synchronized void close() {
+  synchronized void close() {
     if (closed) {
       return;
     }
     closed = true;
     ArrayList<HttpWireConn>[] buckets = pool.values();
-    for (ulong i = 0ul; i < buckets.length; i++) {
+    for (ulong i = 0; i < buckets.length; i++) {
       ArrayList<HttpWireConn> b = buckets[i];
-      for (ulong j = 0ul; j < b.size(); j++) {
+      for (ulong j = 0; j < b.size(); j++) {
         b[j].close();
       }
       b.clear();
@@ -512,7 +512,7 @@ public class HttpClient implements Closeable {
 }
 
 /** One-shot convenience HTTP `GET` request. */
-public HttpResponse http_get(string url) {
+HttpResponse http_get(string url) {
   HttpClient client = new HttpClient();
   try {
     return client.get(url);
@@ -522,7 +522,7 @@ public HttpResponse http_get(string url) {
 }
 
 /** One-shot convenience HTTP `POST` request. */
-public HttpResponse http_post(string url, string body, string contentType) {
+HttpResponse http_post(string url, string body, string contentType) {
   HttpClient client = new HttpClient();
   try {
     return client.post(url, body, contentType);

@@ -173,8 +173,8 @@ ubyte[] bytes_repeat(Slice<const ubyte> pattern, ulong count) {
   }
   ulong total = pattern.length * count;
   ubyte[] out = new ubyte[total];
-  ulong off = 0ul;
-  for (ulong i = 0ul; i < count; i++) {
+  ulong off = 0;
+  for (ulong i = 0; i < count; i++) {
     mem.copy((void*) (out.buffer + off), (const void*) pattern.buffer, pattern.length);
     off += pattern.length;
   }
@@ -187,7 +187,7 @@ void bytes_reverse_in_place(Slice<ubyte> data) {
     return;
   }
   ubyte* ptr = data.buffer;
-  ulong lo = 0ul;
+  ulong lo = 0;
   ulong hi = data.length - 1ul;
   while (lo < hi) {
     ubyte tmp = ptr[lo];

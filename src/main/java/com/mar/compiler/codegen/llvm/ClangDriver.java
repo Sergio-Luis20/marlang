@@ -165,19 +165,34 @@ public final class ClangDriver {
             Path outputExecutable,
             boolean useFastLinker
     ) throws IOException, InterruptedException {
+        return linkObjectFiles(objectFiles, outputExecutable, useFastLinker, List.of());
+    }
+
+    public ProcessResult linkObjectFiles(
+            List<Path> objectFiles,
+            Path outputExecutable,
+            boolean useFastLinker,
+            List<String> extraLinks
+    ) throws IOException, InterruptedException {
         Path finalExe = normalizeExecutablePath(outputExecutable);
         boolean tryLld = useFastLinker && isLldAvailable();
-        ProcessResult result = runCommand(buildLinkCommand(objectFiles, finalExe, tryLld));
+        ProcessResult result = runCommand(buildLinkCommand(objectFiles, finalExe, tryLld, extraLinks));
         if (!result.succeeded() && tryLld && isLldInvocationFailure(result.output())) {
             lldFallbackTriggered = true;
             cachedLldAvailable = false;
-            result = runCommand(buildLinkCommand(objectFiles, finalExe, false));
+            result = runCommand(buildLinkCommand(objectFiles, finalExe, false, extraLinks));
         }
         return result;
     }
 
-    private List<String> buildLinkCommand(List<Path> objectFiles, Path finalExe, boolean useLld) {
-        List<String> command = new ArrayList<>(objectFiles.size() + 4);
+    private List<String> buildLinkCommand(
+            List<Path> objectFiles,
+            Path finalExe,
+            boolean useLld,
+            List<String> extraLinks
+    ) {
+        int extraSize = extraLinks != null ? extraLinks.size() : 0;
+        List<String> command = new ArrayList<>(objectFiles.size() + extraSize + 6);
         command.add(clangExecutable);
         if (useLld) {
             command.add("-fuse-ld=lld");
@@ -189,6 +204,24 @@ public final class ClangDriver {
         command.add(finalExe.toAbsolutePath().toString());
         if (!isWindows() && !isMacOs()) {
             command.add("-lpthread");
+        }
+        if (extraLinks != null) {
+            for (String raw : extraLinks) {
+                if (raw == null || raw.isBlank()) {
+                    continue;
+                }
+                String link = raw.trim();
+                if (link.startsWith("-")) {
+                    command.add(link);
+                } else {
+                    boolean isFile = false;
+                    try {
+                        isFile = Files.isRegularFile(Paths.get(link));
+                    } catch (Exception ignored) {
+                    }
+                    command.add(isFile ? Paths.get(link).toAbsolutePath().toString() : "-l" + link);
+                }
+            }
         }
         return command;
     }

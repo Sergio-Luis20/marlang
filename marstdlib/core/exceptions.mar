@@ -607,7 +607,7 @@ class ArithmeticException extends Exception {
  */
 class InterruptedException extends Exception {
   /** Creates an `InterruptedException` with a default message. */
-  public InterruptedException() {
+  InterruptedException() {
     super("Thread was interrupted");
   }
 
@@ -616,7 +616,7 @@ class InterruptedException extends Exception {
    *
    * @param message Human-readable error message.
    */
-  public InterruptedException(string message) {
+  InterruptedException(string message) {
     super(message);
   }
 
@@ -626,7 +626,7 @@ class InterruptedException extends Exception {
    * @param message Human-readable error message.
    * @param cause Underlying cause of this error.
    */
-  public InterruptedException(string message, Throwable cause) {
+  InterruptedException(string message, Throwable cause) {
     super(message, cause);
   }
 }

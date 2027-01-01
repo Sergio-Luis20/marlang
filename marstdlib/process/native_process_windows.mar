@@ -2,43 +2,43 @@
 import parent process;
 
 private struct WinSecurityAttributes {
-  public uint nLength;
-  public void* lpSecurityDescriptor;
-  public int bInheritHandle;
+  uint nLength;
+  void* lpSecurityDescriptor;
+  int bInheritHandle;
 }
 
 private struct WinStartupInfoW {
-  public uint cb;
-  public ushort* lpReserved;
-  public ushort* lpDesktop;
-  public ushort* lpTitle;
-  public uint dwX;
-  public uint dwY;
-  public uint dwXSize;
-  public uint dwYSize;
-  public uint dwXCountChars;
-  public uint dwYCountChars;
-  public uint dwFillAttribute;
-  public uint dwFlags;
-  public ushort wShowWindow;
-  public ushort cbReserved2;
-  public ubyte* lpReserved2;
-  public void* hStdInput;
-  public void* hStdOutput;
-  public void* hStdError;
+  uint cb;
+  ushort* lpReserved;
+  ushort* lpDesktop;
+  ushort* lpTitle;
+  uint dwX;
+  uint dwY;
+  uint dwXSize;
+  uint dwYSize;
+  uint dwXCountChars;
+  uint dwYCountChars;
+  uint dwFillAttribute;
+  uint dwFlags;
+  ushort wShowWindow;
+  ushort cbReserved2;
+  ubyte* lpReserved2;
+  void* hStdInput;
+  void* hStdOutput;
+  void* hStdError;
 }
 
 private struct WinProcessInformation {
-  public void* hProcess;
-  public void* hThread;
-  public uint dwProcessId;
-  public uint dwThreadId;
+  void* hProcess;
+  void* hThread;
+  uint dwProcessId;
+  uint dwThreadId;
 }
 
 private struct WinStdinWriterCtx {
-  public int stdinFd;
-  public const ubyte* data;
-  public ulong length;
+  int stdinFd;
+  const ubyte* data;
+  ulong length;
 }
 
 private extern int CreatePipe(void** hReadPipe, void** hWritePipe, WinSecurityAttributes* lpPipeAttributes, uint nSize);
@@ -93,23 +93,23 @@ private extern int _read(int fd, void* buffer, uint count);
 private extern int _write(int fd, const void* buffer, uint count);
 private extern int _close(int fd);
 
-private const uint WIN_HANDLE_FLAG_INHERIT        = 0x00000001u32;
-private const uint WIN_STARTF_USESTDHANDLES       = 0x00000100u32;
-private const uint WIN_CREATE_UNICODE_ENVIRONMENT = 0x00000400u32;
+private const uint WIN_HANDLE_FLAG_INHERIT        = 0x00000001;
+private const uint WIN_STARTF_USESTDHANDLES       = 0x00000100;
+private const uint WIN_CREATE_UNICODE_ENVIRONMENT = 0x00000400;
 private const uint WIN_STD_INPUT_HANDLE           = 0xFFFFFFF6u32;
 private const uint WIN_STD_OUTPUT_HANDLE          = 0xFFFFFFF5u32;
 private const uint WIN_STD_ERROR_HANDLE           = 0xFFFFFFF4u32;
-private const uint WIN_WAIT_OBJECT_0              = 0u32;
-private const uint WIN_WAIT_TIMEOUT               = 258u32;
+private const uint WIN_WAIT_OBJECT_0              = 0;
+private const uint WIN_WAIT_TIMEOUT               = 258;
 private const uint WIN_INFINITE                   = 0xFFFFFFFFu32;
 private const uint WIN_GENERIC_READ               = 0x80000000u32;
-private const uint WIN_GENERIC_WRITE              = 0x40000000u32;
-private const uint WIN_FILE_APPEND_DATA           = 0x00000004u32;
-private const uint WIN_FILE_SHARE_RW              = 0x00000003u32;
-private const uint WIN_OPEN_EXISTING              = 3u32;
-private const uint WIN_CREATE_ALWAYS              = 2u32;
-private const uint WIN_OPEN_ALWAYS                = 4u32;
-private const uint WIN_FILE_ATTR_NORMAL           = 0x00000080u32;
+private const uint WIN_GENERIC_WRITE              = 0x40000000;
+private const uint WIN_FILE_APPEND_DATA           = 0x00000004;
+private const uint WIN_FILE_SHARE_RW              = 0x00000003;
+private const uint WIN_OPEN_EXISTING              = 3;
+private const uint WIN_CREATE_ALWAYS              = 2;
+private const uint WIN_OPEN_ALWAYS                = 4;
+private const uint WIN_FILE_ATTR_NORMAL           = 0x00000080;
 private const int  WIN_O_BINARY                   = 0x8000;
 private const int  WIN_O_RDONLY                   = 0x0000;
 
@@ -117,7 +117,7 @@ private void append_win_quoted_arg(StringBuilder sb, string arg) {
   ulong len = arg.length;
   boolean needsQuote = len == 0ul;
   const ubyte* buf = (const ubyte*) arg.buffer;
-  for (ulong i = 0ul; i < len && !needsQuote; i++) {
+  for (ulong i = 0; i < len && !needsQuote; i++) {
     ubyte b = buf[i];
     if (b == 32u8 || b == 9u8 || b == 34u8 || b == 10u8 || b == 13u8) {
       needsQuote = true;
@@ -128,26 +128,26 @@ private void append_win_quoted_arg(StringBuilder sb, string arg) {
     return;
   }
   sb.append('"');
-  ulong backslashes = 0ul;
-  for (ulong i = 0ul; i < len; i++) {
+  ulong backslashes = 0;
+  for (ulong i = 0; i < len; i++) {
     ubyte b = buf[i];
     if (b == 92u8) {
       backslashes++;
     } else if (b == 34u8) {
-      for (ulong k = 0ul; k < backslashes * 2ul + 1ul; k++) {
+      for (ulong k = 0; k < backslashes * 2ul + 1ul; k++) {
         sb.append('\\');
       }
       sb.append('"');
       backslashes = 0ul;
     } else {
-      for (ulong k = 0ul; k < backslashes; k++) {
+      for (ulong k = 0; k < backslashes; k++) {
         sb.append('\\');
       }
       backslashes = 0ul;
       sb.appendBytes(buf, i, 1ul);
     }
   }
-  for (ulong k = 0ul; k < backslashes * 2ul; k++) {
+  for (ulong k = 0; k < backslashes * 2ul; k++) {
     sb.append('\\');
   }
   sb.append('"');
@@ -156,7 +156,7 @@ private void append_win_quoted_arg(StringBuilder sb, string arg) {
 private ushort[] build_win_cmdline_w(string program, string[] args) {
   StringBuilder sb = new StringBuilder(program.length + 32ul);
   append_win_quoted_arg(sb, program);
-  for (ulong i = 0ul; i < args.length; i++) {
+  for (ulong i = 0; i < args.length; i++) {
     sb.append(' ');
     append_win_quoted_arg(sb, args[i]);
   }
@@ -165,8 +165,8 @@ private ushort[] build_win_cmdline_w(string program, string[] args) {
 
 private ushort[] build_win_env_block_w(string[] keys, string[] values) {
   ArrayList<ushort[]> encoded = new ArrayList<ushort[]>(keys.length);
-  ulong totalUnits = 1ul;
-  for (ulong i = 0ul; i < keys.length; i++) {
+  ulong totalUnits = 1;
+  for (ulong i = 0; i < keys.length; i++) {
     string pair = "\{keys[i]}=\{values[i]}";
     ushort[] wpair = win_utf8_to_utf16z(pair);
     encoded.add(wpair);
@@ -176,10 +176,10 @@ private ushort[] build_win_env_block_w(string[] keys, string[] values) {
     totalUnits = 2ul;
   }
   ushort[] block = new ushort[totalUnits];
-  ulong pos = 0ul;
-  for (ulong i = 0ul; i < encoded.size(); i++) {
+  ulong pos = 0;
+  for (ulong i = 0; i < encoded.size(); i++) {
     ushort[] wpair = encoded[i];
-    for (ulong j = 0ul; j < wpair.length; j++) {
+    for (ulong j = 0; j < wpair.length; j++) {
       block[pos] = wpair[j];
       pos++;
     }
@@ -421,7 +421,7 @@ private void* open_win_stdio_file(Stdio s, boolean isInput, WinSecurityAttribute
       throw new IOException("WaitForMultipleObjects failed while waiting for child process");
     }
   }
-  uint code = 0u32;
+  uint code = 0;
   if (GetExitCodeProcess(h, &code) == 0) {
     throw new IOException("GetExitCodeProcess failed for child process");
   }
@@ -443,7 +443,7 @@ private void* open_win_stdio_file(Stdio s, boolean isInput, WinSecurityAttribute
 
 private uint win_stdin_writer_thread(void* rawCtx) {
   WinStdinWriterCtx* ctx = (WinStdinWriterCtx*) rawCtx;
-  ulong off = 0ul;
+  ulong off = 0;
   ulong total = ctx.length;
   const ubyte* ptr = ctx.data;
   while (off < total) {
@@ -496,7 +496,7 @@ private uint win_stdin_writer_thread(void* rawCtx) {
       boolean progress = false;
 
       if (outOpen) {
-        uint avail = 0u32;
+        uint avail = 0;
         int peekOk = PeekNamedPipe(hOut, null, 0u32, null, &avail, null);
         if (peekOk != 0) {
           if (avail > 0u32) {
@@ -521,7 +521,7 @@ private uint win_stdin_writer_thread(void* rawCtx) {
       }
 
       if (errOpen) {
-        uint avail = 0u32;
+        uint avail = 0;
         int peekOk = PeekNamedPipe(hErr, null, 0u32, null, &avail, null);
         if (peekOk != 0) {
           if (avail > 0u32) {

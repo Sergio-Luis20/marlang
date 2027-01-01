@@ -553,7 +553,7 @@ interface Random {
       return;
     }
     ulong len = dest.length;
-    ulong i = 0ul;
+    ulong i = 0;
     while (i + 8ul <= len) {
       ulong v = randULong();
       dest[i]       = (ubyte) (v & 0xFFul);
@@ -579,7 +579,7 @@ interface Random {
   /** Fills `dest` slice with random unsigned bytes. */
   default void fillBytes(Slice<ubyte> dest) {
     ulong len = dest.length;
-    ulong i = 0ul;
+    ulong i = 0;
     while (i + 8ul <= len) {
       ulong v = randULong();
       dest[i]       = (ubyte) (v & 0xFFul);
@@ -608,7 +608,7 @@ interface Random {
       return;
     }
     ulong len = dest.length;
-    ulong i = 0ul;
+    ulong i = 0;
     while (i + 8ul <= len) {
       ulong v = randULong();
       dest[i]       = (byte) (v & 0xFFul);
@@ -634,7 +634,7 @@ interface Random {
   /** Fills `dest` slice with random signed bytes. */
   default void fillBytes(Slice<byte> dest) {
     ulong len = dest.length;
-    ulong i = 0ul;
+    ulong i = 0;
     while (i + 8ul <= len) {
       ulong v = randULong();
       dest[i]       = (byte) (v & 0xFFul);
@@ -663,7 +663,7 @@ interface Random {
       throw new NullPointerException("dest must not be null.");
     }
     ulong len = dest.size();
-    ulong i = 0ul;
+    ulong i = 0;
     while (i < len) {
       ulong v = randULong();
       for (int k = 0; k < 8 && i < len; k++) {
@@ -680,7 +680,7 @@ interface Random {
       throw new NullPointerException("dest must not be null.");
     }
     ulong len = dest.size();
-    ulong i = 0ul;
+    ulong i = 0;
     while (i < len) {
       ulong v = randULong();
       for (int k = 0; k < 8 && i < len; k++) {

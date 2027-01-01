@@ -12,7 +12,7 @@ internal const int FIBER_YIELD_COOPERATIVE = 0;
 internal const int FIBER_YIELD_PARK        = 1;
 internal const int FIBER_YIELD_FINISHED    = 2;
 
-private const ulong DEFAULT_FIBER_STACK_SIZE = 131072ul;
+private const ulong DEFAULT_FIBER_STACK_SIZE = 131072;
 
 // ==================== Carrier Context (Per Carrier OS Thread) ====================
 
@@ -133,17 +133,17 @@ internal class FiberState implements ExecutionContext {
   }
 
   @Override
-  public ulong executionTaskId() {
+  ulong executionTaskId() {
     return taskId;
   }
 
   @Override
-  public string executionName() {
+  string executionName() {
     return nameVal;
   }
 
   @Override
-  public synchronized void addExitHook(Runnable hook) {
+  synchronized void addExitHook(Runnable hook) {
     exitHooks.add(hook);
   }
 
@@ -153,7 +153,7 @@ internal class FiberState implements ExecutionContext {
       hooks = exitHooks.toArray();
       exitHooks.clear();
     }
-    for (ulong i = 0ul; i < hooks.length; i++) {
+    for (ulong i = 0; i < hooks.length; i++) {
       try {
         hooks[i].run();
       } catch (Throwable ignored) {
@@ -162,13 +162,13 @@ internal class FiberState implements ExecutionContext {
   }
 
   @Override
-  public synchronized void registerAmbient(AmbientCarrier carrier) {
+  synchronized void registerAmbient(AmbientCarrier carrier) {
     activeAmbients.add(carrier);
   }
 
   @Override
-  public synchronized void unregisterAmbient(AmbientCarrier carrier) {
-    for (ulong i = 0ul; i < activeAmbients.size(); i++) {
+  synchronized void unregisterAmbient(AmbientCarrier carrier) {
+    for (ulong i = 0; i < activeAmbients.size(); i++) {
       if (activeAmbients[i] === carrier) {
         activeAmbients.removeAt(i);
         return;
@@ -177,7 +177,7 @@ internal class FiberState implements ExecutionContext {
   }
 
   @Override
-  public AmbientSnapshot[] captureAmbientsForChild(ulong parentTaskId) {
+  AmbientSnapshot[] captureAmbientsForChild(ulong parentTaskId) {
     AmbientCarrier[] carriers;
     synchronized (this) {
       if (activeAmbients.isEmpty()) {
@@ -186,7 +186,7 @@ internal class FiberState implements ExecutionContext {
       carriers = activeAmbients.toArray();
     }
     ArrayList<AmbientSnapshot> snaps = new ArrayList<AmbientSnapshot>(carriers.length);
-    for (ulong i = 0ul; i < carriers.length; i++) {
+    for (ulong i = 0; i < carriers.length; i++) {
       AmbientSnapshot snap = carriers[i].capture(parentTaskId);
       if (snap != null) {
         snaps.add(snap);
@@ -335,7 +335,7 @@ private void run_fiber_body_isolated(ulong slotId, long* outCarrierTlsPtr, long*
   }
 
   AmbientSnapshot[] inherited = f.inheritedAmbients;
-  for (ulong i = 0ul; i < inherited.length; i++) {
+  for (ulong i = 0; i < inherited.length; i++) {
     inherited[i].installOn(f.taskId, f);
   }
   try {
@@ -357,8 +357,8 @@ private void run_fiber_body_isolated(ulong slotId, long* outCarrierTlsPtr, long*
 }
 
 internal void mar_fiber_entry(ulong slotId) {
-  long carrierTlsPtr = 0l;
-  long carrierCtx = 0l;
+  long carrierTlsPtr = 0;
+  long carrierCtx = 0;
   run_fiber_body_isolated(slotId, &carrierTlsPtr, &carrierCtx);
   native_fiber_finish_to((long*) carrierTlsPtr, carrierCtx);
 }
@@ -416,7 +416,7 @@ private class FiberTimerMinHeap {
     if (!heap.isEmpty()) {
       heap[0] = last;
       ulong n = heap.size();
-      ulong i = 0ul;
+      ulong i = 0;
       while (true) {
         ulong l = (i << 1ul) + 1ul;
         ulong r = l + 1ul;
@@ -434,7 +434,7 @@ private class FiberTimerMinHeap {
   }
 
   internal void cancelAll() {
-    for (ulong i = 0ul; i < heap.size(); i++) {
+    for (ulong i = 0; i < heap.size(); i++) {
       heap[i].cancelled.store(true);
     }
     heap.clear();
@@ -479,7 +479,7 @@ private class ReactorIOWaiter {
  * @see FiberScope
  * @since 0.1.6
  */
-public class FiberHandle<T> {
+class FiberHandle<T> {
   internal FiberState state;
   internal T resultVal;
   internal boolean hasResult;
@@ -490,20 +490,20 @@ public class FiberHandle<T> {
   }
 
   /** Name assigned to this fiber. */
-  public string name => state.nameVal;
+  string name => state.nameVal;
 
   /** Unique logical task identifier of this fiber. */
-  public ulong taskId => state.taskId;
+  ulong taskId => state.taskId;
 
   /** Whether this fiber has finished executing. */
-  public boolean isFinished => state.doneSignal.isSignaled;
+  boolean isFinished => state.doneSignal.isSignaled;
 
   /**
    * Interrupts this fiber, waking it immediately from any `sleep`, `join`,
    * synchronization primitive, channel, or `fiber_wait_io` call so it throws
    * `InterruptedException`.
    */
-  public void interrupt() {
+  void interrupt() {
     state.interrupt();
   }
 
@@ -515,7 +515,7 @@ public class FiberHandle<T> {
    * @throws Throwable Re-throws any uncaught exception thrown by the fiber.
    * @return The resulting `T` value.
    */
-  public T join() {
+  T join() {
     state.doneSignal.wait();
     if (state.uncaughtError != null) {
       throw state.uncaughtError;
@@ -529,7 +529,7 @@ public class FiberHandle<T> {
    * @param timeout Maximum duration to wait before timing out.
    * @return A `Maybe<T>` containing the result if present, or `Maybe.none()` otherwise.
    */
-  public Maybe<T> joinTimeout(Duration timeout) {
+  Maybe<T> joinTimeout(Duration timeout) {
     if (!state.doneSignal.waitTimeout(timeout)) {
       return Maybe<T>.none();
     }
@@ -557,7 +557,7 @@ internal const int SCHED_MODE_FIXED_DELAY = 2;
  * @see ScheduledFuture
  * @since 0.1.6
  */
-public class ScheduledTask {
+class ScheduledTask {
   internal FiberScheduler scheduler;
   internal Runnable action;
   internal int mode;
@@ -591,16 +591,16 @@ public class ScheduledTask {
   }
 
   /** Whether this scheduled task has been cancelled. */
-  public boolean isCancelled => cancelledFlag.load();
+  boolean isCancelled => cancelledFlag.load();
 
   /** Whether this scheduled task has completed or been cancelled. */
-  public boolean isDone => doneFlag.load();
+  boolean isDone => doneFlag.load();
 
   /** Number of times this scheduled task has completed an invocation. */
-  public ulong runCount => runCountVal.load();
+  ulong runCount => runCountVal.load();
 
   /** Cancels future executions and interrupts any currently executing fiber tick. */
-  public void cancel() {
+  void cancel() {
     cancelledFlag.store(true);
     FiberState running = null;
     synchronized (this) {
@@ -623,7 +623,7 @@ public class ScheduledTask {
   }
 
   /** Waits (interruptibly and fiber-cooperatively) until this scheduled task finishes or is cancelled. */
-  public void waitDone() {
+  void waitDone() {
     doneSignal.wait();
   }
 
@@ -633,7 +633,7 @@ public class ScheduledTask {
    * @param timeout Maximum duration to wait before timing out.
    * @return `true` if the operation succeeded or matched, `false` otherwise.
    */
-  public boolean waitDoneTimeout(Duration timeout) {
+  boolean waitDoneTimeout(Duration timeout) {
     return doneSignal.waitTimeout(timeout);
   }
 
@@ -716,7 +716,7 @@ public class ScheduledTask {
  * @see ScheduledTask
  * @since 0.1.6
  */
-public class ScheduledFuture<T> {
+class ScheduledFuture<T> {
   private ScheduledTask taskHandle;
   internal T resultVal;
   internal Throwable errorVal;
@@ -732,11 +732,11 @@ public class ScheduledFuture<T> {
     this.taskHandle = t;
   }
 
-  public boolean isCancelled => taskHandle != null && taskHandle.isCancelled;
-  public boolean isDone => taskHandle != null && taskHandle.isDone;
+  boolean isCancelled => taskHandle != null && taskHandle.isCancelled;
+  boolean isDone => taskHandle != null && taskHandle.isDone;
 
   /** Cancels this scheduled computation before or during execution. */
-  public void cancel() {
+  void cancel() {
     if (taskHandle != null) {
       taskHandle.cancel();
     }
@@ -751,7 +751,7 @@ public class ScheduledFuture<T> {
    * @throws Throwable Re-throws any exception thrown by the scheduled supplier.
    * @return The resulting `T` value.
    */
-  public T get() {
+  T get() {
     taskHandle.waitDone();
     if (errorVal != null) {
       throw errorVal;
@@ -769,7 +769,7 @@ public class ScheduledFuture<T> {
    * @return A `Maybe<T>` containing the result if present, or `Maybe.none()` otherwise.
    * @throws CancellationException If scheduledFuture was cancelled.
    */
-  public Maybe<T> getTimeout(Duration timeout) {
+  Maybe<T> getTimeout(Duration timeout) {
     if (!taskHandle.waitDoneTimeout(timeout)) {
       return Maybe<T>.none();
     }
@@ -800,7 +800,7 @@ public class ScheduledFuture<T> {
  * @see ScheduledFuture
  * @since 0.1.6
  */
-public class FiberScheduler implements Executor, Closeable {
+class FiberScheduler implements Executor, Closeable {
   private CarrierContext[] carriers;
   private JoinHandle<boolean>[] carrierThreads;
   private JoinHandle<boolean> reactorThread;
@@ -826,7 +826,7 @@ public class FiberScheduler implements Executor, Closeable {
    *
    * @param carrierCount The carrier count (`ulong`).
    */
-  public FiberScheduler(ulong carrierCount) {
+  FiberScheduler(ulong carrierCount) {
     ulong n = carrierCount == 0ul ? 1ul : carrierCount;
     this.carriers = new CarrierContext[n];
     this.carrierThreads = new JoinHandle<boolean>[n];
@@ -846,7 +846,7 @@ public class FiberScheduler implements Executor, Closeable {
     this.ioWaiters = new HashMap<ulong, ReactorIOWaiter>();
     this.nextIOToken = new AtomicULong(1ul);
 
-    for (ulong i = 0ul; i < n; i++) {
+    for (ulong i = 0; i < n; i++) {
       this.carriers[i] = new CarrierContext(i);
     }
 
@@ -855,7 +855,7 @@ public class FiberScheduler implements Executor, Closeable {
       selfRef.reactorLoop();
     });
 
-    for (ulong i = 0ul; i < n; i++) {
+    for (ulong i = 0; i < n; i++) {
       ulong idx = i;
       this.carrierThreads[i] = spawn_run("mar-fiber-carrier-\{idx}", () -> {
         selfRef.carrierLoop(idx);
@@ -864,16 +864,16 @@ public class FiberScheduler implements Executor, Closeable {
   }
 
   /** Number of OS carrier threads backing this `FiberScheduler`. */
-  public ulong carrierCount => carriers.length;
+  ulong carrierCount => carriers.length;
 
   /** Number of currently alive (running or parked) fibers on this scheduler. */
-  public ulong liveFiberCount => activeFibers.load();
+  ulong liveFiberCount => activeFibers.load();
 
   /** Whether shutdown has been requested on this scheduler. */
-  public boolean isShuttingDown => shuttingDownFlag.load();
+  boolean isShuttingDown => shuttingDownFlag.load();
 
   private void wakeAllCarriers() {
-    for (ulong i = 0ul; i < carriers.length; i++) {
+    for (ulong i = 0; i < carriers.length; i++) {
       carriers[i].wake();
     }
   }
@@ -912,7 +912,7 @@ public class FiberScheduler implements Executor, Closeable {
 
     // 4. Work-steal unstarted fibers from sibling carriers
     ulong n = carriers.length;
-    for (ulong offset = 1ul; offset < n; offset++) {
+    for (ulong offset = 1; offset < n; offset++) {
       CarrierContext victim = carriers[(me.index + offset) % n];
       FiberState stolen = victim.stealUnstarted();
       if (stolen != null) {
@@ -1036,7 +1036,7 @@ public class FiberScheduler implements Executor, Closeable {
           poller.deregister(op.source);
           long raw = op.source.ioRawHandle();
           ulong[] allToks = ioWaiters.keys();
-          for (ulong k = 0ul; k < allToks.length; k++) {
+          for (ulong k = 0; k < allToks.length; k++) {
             Maybe<ReactorIOWaiter> w = ioWaiters.tryGet(allToks[k]);
             if (w.isPresent && w.unwrap().source.ioRawHandle() == raw) {
               ioWaiters.remove(allToks[k]);
@@ -1089,7 +1089,7 @@ public class FiberScheduler implements Executor, Closeable {
         break;
       }
 
-      for (ulong i = 0ul; i < events.size(); i++) {
+      for (ulong i = 0; i < events.size(); i++) {
         IOEvent ev = events[i];
         Maybe<ReactorIOWaiter> found = ioWaiters.remove(ev.token.value);
         if (found.isPresent) {
@@ -1190,7 +1190,7 @@ public class FiberScheduler implements Executor, Closeable {
    * @throws NullPointerException If task must not be null.
    * @throws IllegalStateException If fiberScheduler is shutting down.
    */
-  public <T> FiberHandle<T> spawnNamed(string name, Supplier<T> task) {
+  <T> FiberHandle<T> spawnNamed(string name, Supplier<T> task) {
     if (task == null) throw new NullPointerException("task must not be null.");
     if (shuttingDownFlag.load()) {
       throw new IllegalStateException("FiberScheduler is shutting down");
@@ -1224,7 +1224,7 @@ public class FiberScheduler implements Executor, Closeable {
    * @param task Task to schedule or execute.
    * @return The resulting `FiberHandle<T>` value.
    */
-  public <T> FiberHandle<T> spawn(Supplier<T> task) {
+  <T> FiberHandle<T> spawn(Supplier<T> task) {
     return spawnNamed<T>("mar-fiber", task);
   }
 
@@ -1234,7 +1234,7 @@ public class FiberScheduler implements Executor, Closeable {
    * @param task Task to schedule or execute.
    * @return The resulting `FiberHandle<boolean>` value.
    */
-  public FiberHandle<boolean> spawnRun(Runnable task) {
+  FiberHandle<boolean> spawnRun(Runnable task) {
     return spawnRun("mar-fiber", task);
   }
 
@@ -1246,7 +1246,7 @@ public class FiberScheduler implements Executor, Closeable {
    * @return The resulting `FiberHandle<boolean>` value.
    * @throws NullPointerException If task must not be null.
    */
-  public FiberHandle<boolean> spawnRun(string name, Runnable task) {
+  FiberHandle<boolean> spawnRun(string name, Runnable task) {
     if (task == null) throw new NullPointerException("task must not be null.");
     return spawnNamed<boolean>(name, () -> {
       task.run();
@@ -1261,7 +1261,7 @@ public class FiberScheduler implements Executor, Closeable {
    * @throws NullPointerException If task must not be null.
    */
   @Override
-  public void execute(Runnable task) {
+  void execute(Runnable task) {
     if (task == null) throw new NullPointerException("task must not be null.");
     ExecutionContext parentCtx = current_execution_ctx();
     AmbientSnapshot[] inherited = parentCtx.captureAmbientsForChild(parentCtx.executionTaskId());
@@ -1280,7 +1280,7 @@ public class FiberScheduler implements Executor, Closeable {
    * @throws NullPointerException If task must not be null.
    * @throws IllegalStateException If fiberScheduler is shutting down.
    */
-  public <T> ScheduledFuture<T> schedule(Duration delay, Supplier<T> task) {
+  <T> ScheduledFuture<T> schedule(Duration delay, Supplier<T> task) {
     if (task == null) throw new NullPointerException("task must not be null.");
     if (shuttingDownFlag.load()) {
       throw new IllegalStateException("FiberScheduler is shutting down");
@@ -1317,7 +1317,7 @@ public class FiberScheduler implements Executor, Closeable {
    * @throws NullPointerException If task must not be null.
    * @throws IllegalStateException If fiberScheduler is shutting down.
    */
-  public ScheduledTask scheduleRun(Duration delay, Runnable task) {
+  ScheduledTask scheduleRun(Duration delay, Runnable task) {
     if (task == null) throw new NullPointerException("task must not be null.");
     if (shuttingDownFlag.load()) {
       throw new IllegalStateException("FiberScheduler is shutting down");
@@ -1345,7 +1345,7 @@ public class FiberScheduler implements Executor, Closeable {
    * @throws IllegalArgumentException If scheduleAtFixedRate period must be > 0.
    * @throws IllegalStateException If fiberScheduler is shutting down.
    */
-  public ScheduledTask scheduleAtFixedRate(Duration initialDelay, Duration period, Runnable task) {
+  ScheduledTask scheduleAtFixedRate(Duration initialDelay, Duration period, Runnable task) {
     if (task == null) throw new NullPointerException("task must not be null.");
     if (period.toMillis() <= 0l && period.subsecNanos <= 0) {
       throw new IllegalArgumentException("scheduleAtFixedRate period must be > 0");
@@ -1376,7 +1376,7 @@ public class FiberScheduler implements Executor, Closeable {
    * @throws IllegalArgumentException If scheduleWithFixedDelay delay must be > 0.
    * @throws IllegalStateException If fiberScheduler is shutting down.
    */
-  public ScheduledTask scheduleWithFixedDelay(Duration initialDelay, Duration delay, Runnable task) {
+  ScheduledTask scheduleWithFixedDelay(Duration initialDelay, Duration delay, Runnable task) {
     if (task == null) throw new NullPointerException("task must not be null.");
     if (delay.toMillis() <= 0l && delay.subsecNanos <= 0) {
       throw new IllegalArgumentException("scheduleWithFixedDelay delay must be > 0");
@@ -1402,12 +1402,12 @@ public class FiberScheduler implements Executor, Closeable {
     reactorWaker.wake();
     wakeAllCarriers();
 
-    for (ulong i = 0ul; i < carrierThreads.length; i++) {
+    for (ulong i = 0; i < carrierThreads.length; i++) {
       carrierThreads[i].join();
     }
     reactorThread.join();
     poller.close();
-    for (ulong i = 0ul; i < carriers.length; i++) {
+    for (ulong i = 0; i < carriers.length; i++) {
       carriers[i].disposeWakeEvent();
     }
     if (carrierWakeEvent != 0l) {
@@ -1418,7 +1418,7 @@ public class FiberScheduler implements Executor, Closeable {
   }
 
   /** Cancels pending future timers, waits for all live fibers to finish, and stops carrier threads. */
-  public void shutdown() {
+  void shutdown() {
     if (shuttingDownFlag.exchange(true)) {
       return;
     }
@@ -1434,7 +1434,7 @@ public class FiberScheduler implements Executor, Closeable {
   }
 
   /** Immediately cancels all timers, interrupts every live fiber, waits for drain, and stops carriers. */
-  public void shutdownNow() {
+  void shutdownNow() {
     shuttingDownFlag.store(true);
     synchronized (timerHeap) {
       timerHeap.cancelAll();
@@ -1443,7 +1443,7 @@ public class FiberScheduler implements Executor, Closeable {
     synchronized (liveFibers) {
       alive = liveFibers.toArray();
     }
-    for (ulong i = 0ul; i < alive.length; i++) {
+    for (ulong i = 0; i < alive.length; i++) {
       alive[i].interrupt();
     }
     if (activeFibers.load() > 0ul) {
@@ -1453,7 +1453,7 @@ public class FiberScheduler implements Executor, Closeable {
   }
 
   @Override
-  public void close() {
+  void close() {
     shutdown();
   }
 }
@@ -1470,7 +1470,7 @@ public class FiberScheduler implements Executor, Closeable {
  * @see FiberHandle
  * @since 0.1.6
  */
-public class FiberScope implements Closeable {
+class FiberScope implements Closeable {
   private FiberScheduler scheduler;
   private ArrayList<FiberHandle<boolean>> handles;
   private boolean closed;
@@ -1481,7 +1481,7 @@ public class FiberScope implements Closeable {
    * @param scheduler Execution `Scheduler` used to run callbacks.
    * @throws NullPointerException If scheduler must not be null.
    */
-  public FiberScope(FiberScheduler scheduler) {
+  FiberScope(FiberScheduler scheduler) {
     if (scheduler == null) throw new NullPointerException("scheduler must not be null.");
     this.scheduler = scheduler;
     this.handles = new ArrayList<FiberHandle<boolean>>(8);
@@ -1491,7 +1491,7 @@ public class FiberScope implements Closeable {
   /**
    * Constructs a new `FiberScope` instance.
    */
-  public FiberScope() {
+  FiberScope() {
     this(default_fiber_scheduler());
   }
 
@@ -1502,7 +1502,7 @@ public class FiberScope implements Closeable {
    * @return The resulting `FiberHandle<boolean>` value.
    * @throws IllegalStateException If fiberScope is already closed.
    */
-  public FiberHandle<boolean> spawn(Runnable task) {
+  FiberHandle<boolean> spawn(Runnable task) {
     if (closed) throw new IllegalStateException("FiberScope is already closed");
     FiberHandle<boolean> h = scheduler.spawnRun(task);
     handles.add(h);
@@ -1510,19 +1510,19 @@ public class FiberScope implements Closeable {
   }
 
   /** Interrupts every fiber tracked by this scope. */
-  public void interruptAll() {
-    for (ulong i = 0ul; i < handles.size(); i++) {
+  void interruptAll() {
+    for (ulong i = 0; i < handles.size(); i++) {
       handles[i].interrupt();
     }
   }
 
   /** Joins all scoped fibers, propagating the first uncaught exception if any. */
   @Override
-  public void close() {
+  void close() {
     if (closed) return;
     closed = true;
     Throwable firstErr = null;
-    for (ulong i = 0ul; i < handles.size(); i++) {
+    for (ulong i = 0; i < handles.size(); i++) {
       try {
         handles[i].join();
       } catch (Throwable ex) {
@@ -1547,7 +1547,7 @@ private FiberScheduler DEFAULT_FIBER_SCHED = null;
  *
  * @return The resulting `FiberScheduler` value.
  */
-public FiberScheduler default_fiber_scheduler() {
+FiberScheduler default_fiber_scheduler() {
   synchronized (DEFAULT_SCHED_LOCK) {
     if (DEFAULT_FIBER_SCHED == null) {
       DEFAULT_FIBER_SCHED = new FiberScheduler(4ul);
@@ -1563,7 +1563,7 @@ public FiberScheduler default_fiber_scheduler() {
  * @param task Task to schedule or execute.
  * @return The resulting `FiberHandle<T>` value.
  */
-public <T> FiberHandle<T> spawn_fiber_named(string name, Supplier<T> task) {
+<T> FiberHandle<T> spawn_fiber_named(string name, Supplier<T> task) {
   return default_fiber_scheduler().spawnNamed<T>(name, task);
 }
 
@@ -1573,7 +1573,7 @@ public <T> FiberHandle<T> spawn_fiber_named(string name, Supplier<T> task) {
  * @param task Task to schedule or execute.
  * @return The resulting `FiberHandle<T>` value.
  */
-public <T> FiberHandle<T> spawn_fiber(Supplier<T> task) {
+<T> FiberHandle<T> spawn_fiber(Supplier<T> task) {
   return default_fiber_scheduler().spawn<T>(task);
 }
 
@@ -1583,7 +1583,7 @@ public <T> FiberHandle<T> spawn_fiber(Supplier<T> task) {
  * @param task Task to schedule or execute.
  * @return The resulting `FiberHandle<boolean>` value.
  */
-public FiberHandle<boolean> spawn_fiber_run(Runnable task) {
+FiberHandle<boolean> spawn_fiber_run(Runnable task) {
   return default_fiber_scheduler().spawnRun(task);
 }
 
@@ -1594,12 +1594,12 @@ public FiberHandle<boolean> spawn_fiber_run(Runnable task) {
  * @param task Task to schedule or execute.
  * @return The resulting `FiberHandle<boolean>` value.
  */
-public FiberHandle<boolean> spawn_fiber_run(string name, Runnable task) {
+FiberHandle<boolean> spawn_fiber_run(string name, Runnable task) {
   return default_fiber_scheduler().spawnRun(name, task);
 }
 
 /** Cooperatively yields the calling Fiber (or yields the OS thread if called outside a Fiber). */
-public void fiber_yield() {
+void fiber_yield() {
   yield_now();
 }
 
@@ -1617,7 +1617,7 @@ public void fiber_yield() {
  * @return The resulting `IOEvent` value.
  * @throws NullPointerException If iOSource must not be null.
  */
-public IOEvent fiber_wait_io(IOSource source, IOInterest interest, Duration? timeout) {
+IOEvent fiber_wait_io(IOSource source, IOInterest interest, Duration? timeout) {
   if (source == null) throw new NullPointerException("IOSource must not be null.");
   check_interrupted();
   FiberState f = current_fiber_state();

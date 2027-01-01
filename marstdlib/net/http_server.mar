@@ -5,7 +5,7 @@ import parent net;
  *
  * @since 0.1.7
  */
-public interface HttpHandler {
+interface HttpHandler {
   /** Handles an incoming `HttpRequest` and returns an `HttpResponse`. */
   HttpResponse handle(HttpRequest request);
 }
@@ -15,7 +15,7 @@ public interface HttpHandler {
  *
  * @since 0.1.7
  */
-public interface WebSocketHandler {
+interface WebSocketHandler {
   /** Invoked once an incoming WebSocket upgrade handshake has completed. */
   void onConnect(WebSocket ws, HttpRequest request);
 }
@@ -25,27 +25,27 @@ public interface WebSocketHandler {
  *
  * @since 0.1.7
  */
-public class HttpServerConfig {
+class HttpServerConfig {
   /** Per-connection socket read/write timeout (default 30 seconds). */
-  public Duration readTimeout;
+  Duration readTimeout;
 
   /** Maximum allowed request headers (default `128`). */
-  public ulong maxHeaders;
+  ulong maxHeaders;
 
   /** Maximum allowed request header block bytes (default `64 KiB`). */
-  public ulong maxHeaderBytes;
+  ulong maxHeaderBytes;
 
   /** Maximum allowed request body size in bytes (default `16 MiB`). */
-  public ulong maxBodyBytes;
+  ulong maxBodyBytes;
 
   /** Whether to support HTTP/1.1 persistent keep-alive connections (default `true`). */
-  public boolean keepAlive;
+  boolean keepAlive;
 
   /** Optional TLS 1.3 server configuration (`null` for plaintext HTTP). */
-  public TlsServerConfig tlsConfig;
+  TlsServerConfig tlsConfig;
 
   /** Creates an `HttpServerConfig` with safe defaults. */
-  public HttpServerConfig() {
+  HttpServerConfig() {
     this.readTimeout = Duration.ofSeconds(30l);
     this.maxHeaders = HttpHeaders.DEFAULT_MAX_HEADERS;
     this.maxHeaderBytes = HttpHeaders.DEFAULT_MAX_HEADER_BYTES;
@@ -54,18 +54,18 @@ public class HttpServerConfig {
     this.tlsConfig = null;
   }
 
-  public HttpServerConfig withReadTimeout(Duration timeout) { this.readTimeout = timeout; return this; }
-  public HttpServerConfig withMaxBodyBytes(ulong maxBytes) { this.maxBodyBytes = maxBytes; return this; }
-  public HttpServerConfig withKeepAlive(boolean enabled) { this.keepAlive = enabled; return this; }
-  public HttpServerConfig withTlsConfig(TlsServerConfig cfg) { this.tlsConfig = cfg; return this; }
+  HttpServerConfig withReadTimeout(Duration timeout) { this.readTimeout = timeout; return this; }
+  HttpServerConfig withMaxBodyBytes(ulong maxBytes) { this.maxBodyBytes = maxBytes; return this; }
+  HttpServerConfig withKeepAlive(boolean enabled) { this.keepAlive = enabled; return this; }
+  HttpServerConfig withTlsConfig(TlsServerConfig cfg) { this.tlsConfig = cfg; return this; }
 }
 
 internal class HttpRouteEntry {
-  public HttpMethod method;
-  public string path;
-  public HttpHandler handler;
+  HttpMethod method;
+  string path;
+  HttpHandler handler;
 
-  public HttpRouteEntry(HttpMethod method, string path, HttpHandler handler) {
+  HttpRouteEntry(HttpMethod method, string path, HttpHandler handler) {
     this.method = method;
     this.path = path;
     this.handler = handler;
@@ -73,10 +73,10 @@ internal class HttpRouteEntry {
 }
 
 internal class WsRouteEntry {
-  public string path;
-  public WebSocketHandler handler;
+  string path;
+  WebSocketHandler handler;
 
-  public WsRouteEntry(string path, WebSocketHandler handler) {
+  WsRouteEntry(string path, WebSocketHandler handler) {
     this.path = path;
     this.handler = handler;
   }
@@ -89,7 +89,7 @@ internal class WsRouteEntry {
  *
  * @since 0.1.7
  */
-public class HttpServer implements Closeable {
+class HttpServer implements Closeable {
   private TcpListener listener;
   private HttpServerConfig config;
   private ArrayList<HttpRouteEntry> routes;
@@ -109,27 +109,27 @@ public class HttpServer implements Closeable {
   }
 
   /** Binds a new `HttpServer` to `host:port` with default configuration. */
-  public static HttpServer bind(string host, ushort port) {
+  static HttpServer bind(string host, ushort port) {
     return bind(host, port, new HttpServerConfig());
   }
 
   /** Binds a new `HttpServer` to `host:port` with explicit `config`. */
-  public static HttpServer bind(string host, ushort port, HttpServerConfig config) {
+  static HttpServer bind(string host, ushort port, HttpServerConfig config) {
     TcpListener l = TcpListener.bind(host, port);
     return new HttpServer(l, config != null ? config : new HttpServerConfig());
   }
 
   /** Binds a new `HttpServer` to `addr` with explicit `config`. */
-  public static HttpServer bind(SocketAddr addr, HttpServerConfig config) {
+  static HttpServer bind(SocketAddr addr, HttpServerConfig config) {
     TcpListener l = TcpListener.bind(addr);
     return new HttpServer(l, config != null ? config : new HttpServerConfig());
   }
 
   /** Local bound socket address (useful when binding ephemeral port `0`). */
-  public SocketAddr localAddr => listener.localAddr;
+  SocketAddr localAddr => listener.localAddr;
 
   /** Registers an `HttpHandler` for an exact `(method, path)` route. */
-  public HttpServer route(HttpMethod method, string path, HttpHandler handler) {
+  HttpServer route(HttpMethod method, string path, HttpHandler handler) {
     if (handler == null) {
       throw new NullPointerException("handler must not be null.");
     }
@@ -138,18 +138,18 @@ public class HttpServer implements Closeable {
   }
 
   /** Registers a `GET` route. */
-  public HttpServer get(string path, HttpHandler handler) { return route(HttpMethod.GET, path, handler); }
+  HttpServer get(string path, HttpHandler handler) { return route(HttpMethod.GET, path, handler); }
   /** Registers a `POST` route. */
-  public HttpServer post(string path, HttpHandler handler) { return route(HttpMethod.POST, path, handler); }
+  HttpServer post(string path, HttpHandler handler) { return route(HttpMethod.POST, path, handler); }
   /** Registers a `PUT` route. */
-  public HttpServer put(string path, HttpHandler handler) { return route(HttpMethod.PUT, path, handler); }
+  HttpServer put(string path, HttpHandler handler) { return route(HttpMethod.PUT, path, handler); }
   /** Registers a `DELETE` route. */
-  public HttpServer deleteRoute(string path, HttpHandler handler) { return route(HttpMethod.DELETE, path, handler); }
+  HttpServer deleteRoute(string path, HttpHandler handler) { return route(HttpMethod.DELETE, path, handler); }
   /** Registers a `PATCH` route. */
-  public HttpServer patch(string path, HttpHandler handler) { return route(HttpMethod.PATCH, path, handler); }
+  HttpServer patch(string path, HttpHandler handler) { return route(HttpMethod.PATCH, path, handler); }
 
   /** Registers a WebSocket upgrade endpoint on `path`. */
-  public HttpServer routeWebSocket(string path, WebSocketHandler handler) {
+  HttpServer routeWebSocket(string path, WebSocketHandler handler) {
     if (handler == null) {
       throw new NullPointerException("handler must not be null.");
     }
@@ -158,13 +158,13 @@ public class HttpServer implements Closeable {
   }
 
   /** Sets a fallback handler invoked when no exact route matches (defaults to `404 Not Found`). */
-  public HttpServer setFallbackHandler(HttpHandler handler) {
+  HttpServer setFallbackHandler(HttpHandler handler) {
     this.fallbackHandler = handler;
     return this;
   }
 
   /** Starts the background accept loop thread (non-blocking). */
-  public synchronized void start() {
+  synchronized void start() {
     if (running.load()) {
       return;
     }
@@ -186,13 +186,13 @@ public class HttpServer implements Closeable {
   }
 
   /** Accepts and serves a single incoming connection synchronously (useful for tests). */
-  public void serveOne() {
+  void serveOne() {
     TcpStream client = listener.accept();
     handleConnection(client);
   }
 
   /** Stops the server, closing the listening socket and waiting briefly for the accept loop. */
-  public synchronized void stop() {
+  synchronized void stop() {
     running.store(false);
     try {
       listener.close();
@@ -208,13 +208,13 @@ public class HttpServer implements Closeable {
   }
 
   @Override
-  public void close() {
+  void close() {
     stop();
   }
 
   private HttpHandler findHttpHandler(HttpMethod method, string reqPath, boolean* pathMatchedOtherMethod) {
     *pathMatchedOtherMethod = false;
-    for (ulong i = 0ul; i < routes.size(); i++) {
+    for (ulong i = 0; i < routes.size(); i++) {
       HttpRouteEntry r = routes[i];
       if (r.path == reqPath) {
         if (r.method == method || (method == HttpMethod.HEAD && r.method == HttpMethod.GET)) {
@@ -227,7 +227,7 @@ public class HttpServer implements Closeable {
   }
 
   private WebSocketHandler findWsHandler(string reqPath) {
-    for (ulong i = 0ul; i < wsRoutes.size(); i++) {
+    for (ulong i = 0; i < wsRoutes.size(); i++) {
       if (wsRoutes[i].path == reqPath) {
         return wsRoutes[i].handler;
       }
@@ -445,7 +445,7 @@ public class HttpServer implements Closeable {
       return "0";
     }
     ubyte[16] buf;
-    ulong pos = 16ul;
+    ulong pos = 16;
     ulong v = n;
     while (v > 0ul) {
       pos--;

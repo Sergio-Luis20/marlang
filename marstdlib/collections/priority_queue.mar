@@ -22,19 +22,19 @@ internal class PriorityQueueIterator<T extends Comparable<T>> implements Iterato
   }
 
   @Override
-  public boolean hasNext() {
+  boolean hasNext() {
     checkForComodification();
     return cursor < queue.size();
   }
 
   @UnsafeCall
   @Override
-  public boolean hasNext() {
+  boolean hasNext() {
     return cursor < queue.size();
   }
 
   @Override
-  public T next() {
+  T next() {
     checkForComodification();
     if (cursor >= queue.size()) {
       throw new NoSuchElementException("PriorityQueue iterator exhausted");
@@ -48,7 +48,7 @@ internal class PriorityQueueIterator<T extends Comparable<T>> implements Iterato
 
   @UnsafeCall
   @Override
-  public T next() {
+  T next() {
     if (cursor >= queue.size()) {
       throw new NoSuchElementException("PriorityQueue iterator exhausted");
     }
@@ -60,7 +60,7 @@ internal class PriorityQueueIterator<T extends Comparable<T>> implements Iterato
   }
 
   @Override
-  public void remove() {
+  void remove() {
     checkForComodification();
     if (!canRemove) {
       throw new IllegalStateException("Cannot call remove() before next() or twice for the same element");
@@ -73,7 +73,7 @@ internal class PriorityQueueIterator<T extends Comparable<T>> implements Iterato
 
   @UnsafeCall
   @Override
-  public void remove() {
+  void remove() {
     if (!canRemove) {
       throw new IllegalStateException("Cannot call remove() before next() or twice for the same element");
     }
@@ -95,7 +95,7 @@ internal class PriorityQueueIterator<T extends Comparable<T>> implements Iterato
  * @since 0.1.6
  */
 class PriorityQueue<T extends Comparable<T>> implements Queue<T>, Cloneable {
-  public static const ulong DEFAULT_INITIAL_CAPACITY = 16ul;
+  static const ulong DEFAULT_INITIAL_CAPACITY = 16;
 
   private T[] heap;
   private ulong count;
@@ -104,20 +104,20 @@ class PriorityQueue<T extends Comparable<T>> implements Queue<T>, Cloneable {
   internal ulong modCount;
 
   /** Number of elements currently in this priority queue. */
-  public ulong length => count;
+  ulong length => count;
 
   /** Creates an empty `PriorityQueue<T>` using natural `Comparable<T>` order. */
-  public PriorityQueue() {
+  PriorityQueue() {
     this(DEFAULT_INITIAL_CAPACITY, null);
   }
 
   /** Creates an empty `PriorityQueue<T>` with initial capacity `initialCapacity`. */
-  public PriorityQueue(ulong initialCapacity) {
+  PriorityQueue(ulong initialCapacity) {
     this(initialCapacity, null);
   }
 
   /** Creates an empty `PriorityQueue<T>` ordered by `comparator`. */
-  public PriorityQueue(Comparator<T> comparator) {
+  PriorityQueue(Comparator<T> comparator) {
     if (comparator == null) {
       throw new NullPointerException("comparator must not be null.");
     }
@@ -128,7 +128,7 @@ class PriorityQueue<T extends Comparable<T>> implements Queue<T>, Cloneable {
   }
 
   /** Creates an empty `PriorityQueue<T>` with explicit `initialCapacity` and optional `comparator`. */
-  public PriorityQueue(ulong initialCapacity, Comparator<T> comparator) {
+  PriorityQueue(ulong initialCapacity, Comparator<T> comparator) {
     ulong cap = initialCapacity < 4ul ? 4ul : initialCapacity;
     this.heap = new T[cap];
     this.count = 0ul;
@@ -137,13 +137,13 @@ class PriorityQueue<T extends Comparable<T>> implements Queue<T>, Cloneable {
   }
 
   /** Creates a `PriorityQueue<T>` heapified in $O(n)$ from `items`. */
-  public PriorityQueue(T[] items) {
+  PriorityQueue(T[] items) {
     ulong cap = items.length < DEFAULT_INITIAL_CAPACITY ? DEFAULT_INITIAL_CAPACITY : items.length;
     this.heap = new T[cap];
     this.count = items.length;
     this.comparator = null;
     this.modCount = 0ul;
-    for (ulong i = 0ul; i < items.length; i++) {
+    for (ulong i = 0; i < items.length; i++) {
       this.heap[i] = items[i];
     }
     heapify();
@@ -240,17 +240,17 @@ class PriorityQueue<T extends Comparable<T>> implements Queue<T>, Cloneable {
   }
 
   @Override
-  public ulong size() {
+  ulong size() {
     return count;
   }
 
   @Override
-  public boolean isEmpty() {
+  boolean isEmpty() {
     return count == 0ul;
   }
 
   @Override
-  public void enqueue(T value) {
+  void enqueue(T value) {
     ensureCapacity(count + 1ul);
     ulong i = count;
     count++;
@@ -263,13 +263,13 @@ class PriorityQueue<T extends Comparable<T>> implements Queue<T>, Cloneable {
   }
 
   @Override
-  public boolean add(T value) {
+  boolean add(T value) {
     enqueue(value);
     return true;
   }
 
   @Override
-  public T dequeue() {
+  T dequeue() {
     if (count == 0ul) {
       throw new NoSuchElementException("PriorityQueue is empty");
     }
@@ -285,7 +285,7 @@ class PriorityQueue<T extends Comparable<T>> implements Queue<T>, Cloneable {
   }
 
   @Override
-  public Maybe<T> poll() {
+  Maybe<T> poll() {
     if (count == 0ul) {
       return Maybe<T>();
     }
@@ -293,7 +293,7 @@ class PriorityQueue<T extends Comparable<T>> implements Queue<T>, Cloneable {
   }
 
   @Override
-  public Maybe<T> peek() {
+  Maybe<T> peek() {
     if (count == 0ul) {
       return Maybe<T>();
     }
@@ -301,8 +301,8 @@ class PriorityQueue<T extends Comparable<T>> implements Queue<T>, Cloneable {
   }
 
   @Override
-  public boolean contains(T value) {
-    for (ulong i = 0ul; i < count; i++) {
+  boolean contains(T value) {
+    for (ulong i = 0; i < count; i++) {
       if (heap[i] == value) {
         return true;
       }
@@ -311,8 +311,8 @@ class PriorityQueue<T extends Comparable<T>> implements Queue<T>, Cloneable {
   }
 
   @Override
-  public boolean remove(T value) {
-    for (ulong i = 0ul; i < count; i++) {
+  boolean remove(T value) {
+    for (ulong i = 0; i < count; i++) {
       if (heap[i] == value) {
         removeAtSlot(i);
         return true;
@@ -322,8 +322,8 @@ class PriorityQueue<T extends Comparable<T>> implements Queue<T>, Cloneable {
   }
 
   @Override
-  public void clear() {
-    for (ulong i = 0ul; i < count; i++) {
+  void clear() {
+    for (ulong i = 0; i < count; i++) {
       heap[i] = zeroSlot;
     }
     count = 0ul;
@@ -331,19 +331,19 @@ class PriorityQueue<T extends Comparable<T>> implements Queue<T>, Cloneable {
   }
 
   @Override
-  public T[] toArray() {
+  T[] toArray() {
     T[] out = new T[count];
-    for (ulong i = 0ul; i < count; i++) {
+    for (ulong i = 0; i < count; i++) {
       out[i] = heap[i];
     }
     return out;
   }
 
   /** Returns a freshly allocated `T[]` sorted in priority order without mutating this queue. */
-  public T[] toSortedArray() {
+  T[] toSortedArray() {
     PriorityQueue<T> copy = clone();
     T[] out = new T[copy.count];
-    ulong i = 0ul;
+    ulong i = 0;
     while (!copy.isEmpty()) {
       out[i] = copy.dequeue();
       i++;
@@ -352,15 +352,15 @@ class PriorityQueue<T extends Comparable<T>> implements Queue<T>, Cloneable {
   }
 
   @Override
-  public Iterator<T> iterator() {
+  Iterator<T> iterator() {
     return new PriorityQueueIterator<T>(this);
   }
 
   @Override
-  public PriorityQueue<T> clone() {
+  PriorityQueue<T> clone() {
     PriorityQueue<T> copy = new PriorityQueue<T>(count < DEFAULT_INITIAL_CAPACITY ? DEFAULT_INITIAL_CAPACITY : count, comparator);
     copy.count = count;
-    for (ulong i = 0ul; i < count; i++) {
+    for (ulong i = 0; i < count; i++) {
       copy.heap[i] = heap[i];
     }
     return copy;

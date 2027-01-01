@@ -20,15 +20,15 @@ private class CowSnapshot<T> {
  * @see List
  * @since 0.1.6
  */
-public class CopyOnWriteArrayList<T> implements List<T>, Cloneable {
+class CopyOnWriteArrayList<T> implements List<T>, Cloneable {
   private volatile CowSnapshot<T> holder;
 
-  public ulong length => holder.data.length;
+  ulong length => holder.data.length;
 
   /**
    * Constructs a new `CopyOnWriteArrayList` instance.
    */
-  public CopyOnWriteArrayList() {
+  CopyOnWriteArrayList() {
     this.holder = new CowSnapshot<T>(new T[0]);
   }
 
@@ -37,9 +37,9 @@ public class CopyOnWriteArrayList<T> implements List<T>, Cloneable {
    *
    * @param items The items (`T[]`).
    */
-  public CopyOnWriteArrayList(T[] items) {
+  CopyOnWriteArrayList(T[] items) {
     T[] copy = new T[items.length];
-    for (ulong i = 0ul; i < items.length; i++) {
+    for (ulong i = 0; i < items.length; i++) {
       copy[i] = items[i];
     }
     this.holder = new CowSnapshot<T>(copy);
@@ -52,17 +52,17 @@ public class CopyOnWriteArrayList<T> implements List<T>, Cloneable {
   }
 
   @Override
-  public ulong size() {
+  ulong size() {
     return holder.data.length;
   }
 
   @Override
-  public boolean isEmpty() {
+  boolean isEmpty() {
     return holder.data.length == 0ul;
   }
 
   @Override
-  public T get(ulong index) {
+  T get(ulong index) {
     T[] arr = holder.data;
     checkBounds(index, arr.length);
     return arr[index];
@@ -70,17 +70,17 @@ public class CopyOnWriteArrayList<T> implements List<T>, Cloneable {
 
   @UnsafeCall
   @Override
-  public T get(ulong index) {
+  T get(ulong index) {
     T[] arr = holder.data;
     return arr[index];
   }
 
   @Override
-  public synchronized void set(ulong index, T value) {
+  synchronized void set(ulong index, T value) {
     T[] cur = holder.data;
     checkBounds(index, cur.length);
     T[] next = new T[cur.length];
-    for (ulong i = 0ul; i < cur.length; i++) {
+    for (ulong i = 0; i < cur.length; i++) {
       next[i] = cur[i];
     }
     next[index] = value;
@@ -88,10 +88,10 @@ public class CopyOnWriteArrayList<T> implements List<T>, Cloneable {
   }
 
   @Override
-  public synchronized boolean add(T value) {
+  synchronized boolean add(T value) {
     T[] cur = holder.data;
     T[] next = new T[cur.length + 1ul];
-    for (ulong i = 0ul; i < cur.length; i++) {
+    for (ulong i = 0; i < cur.length; i++) {
       next[i] = cur[i];
     }
     next[cur.length] = value;
@@ -105,15 +105,15 @@ public class CopyOnWriteArrayList<T> implements List<T>, Cloneable {
    * @param value Value to process or store.
    * @return `true` if the operation succeeded or matched, `false` otherwise.
    */
-  public synchronized boolean addIfAbsent(T value) {
+  synchronized boolean addIfAbsent(T value) {
     T[] cur = holder.data;
-    for (ulong i = 0ul; i < cur.length; i++) {
+    for (ulong i = 0; i < cur.length; i++) {
       if (cur[i] == value) {
         return false;
       }
     }
     T[] next = new T[cur.length + 1ul];
-    for (ulong i = 0ul; i < cur.length; i++) {
+    for (ulong i = 0; i < cur.length; i++) {
       next[i] = cur[i];
     }
     next[cur.length] = value;
@@ -122,13 +122,13 @@ public class CopyOnWriteArrayList<T> implements List<T>, Cloneable {
   }
 
   @Override
-  public synchronized void insert(ulong index, T value) {
+  synchronized void insert(ulong index, T value) {
     T[] cur = holder.data;
     if (index > cur.length) {
       throw new IndexOutOfBoundsException("Insert index \{index} out of bounds for size \{cur.length}");
     }
     T[] next = new T[cur.length + 1ul];
-    for (ulong i = 0ul; i < index; i++) {
+    for (ulong i = 0; i < index; i++) {
       next[i] = cur[i];
     }
     next[index] = value;
@@ -139,12 +139,12 @@ public class CopyOnWriteArrayList<T> implements List<T>, Cloneable {
   }
 
   @Override
-  public synchronized T removeAt(ulong index) {
+  synchronized T removeAt(ulong index) {
     T[] cur = holder.data;
     checkBounds(index, cur.length);
     T removed = cur[index];
     T[] next = new T[cur.length - 1ul];
-    for (ulong i = 0ul; i < index; i++) {
+    for (ulong i = 0; i < index; i++) {
       next[i] = cur[i];
     }
     for (ulong i = index + 1ul; i < cur.length; i++) {
@@ -155,9 +155,9 @@ public class CopyOnWriteArrayList<T> implements List<T>, Cloneable {
   }
 
   @Override
-  public synchronized boolean remove(T value) {
+  synchronized boolean remove(T value) {
     T[] cur = holder.data;
-    for (ulong i = 0ul; i < cur.length; i++) {
+    for (ulong i = 0; i < cur.length; i++) {
       if (cur[i] == value) {
         removeAt(i);
         return true;
@@ -167,14 +167,14 @@ public class CopyOnWriteArrayList<T> implements List<T>, Cloneable {
   }
 
   @Override
-  public synchronized void clear() {
+  synchronized void clear() {
     holder = new CowSnapshot<T>(new T[0]);
   }
 
   @Override
-  public ulong? indexOf(T value) {
+  ulong? indexOf(T value) {
     T[] arr = holder.data;
-    for (ulong i = 0ul; i < arr.length; i++) {
+    for (ulong i = 0; i < arr.length; i++) {
       if (arr[i] == value) {
         return i;
       }
@@ -183,7 +183,7 @@ public class CopyOnWriteArrayList<T> implements List<T>, Cloneable {
   }
 
   @Override
-  public ulong? lastIndexOf(T value) {
+  ulong? lastIndexOf(T value) {
     T[] arr = holder.data;
     for (ulong i = arr.length; i > 0ul; i--) {
       if (arr[i - 1ul] == value) {
@@ -194,42 +194,42 @@ public class CopyOnWriteArrayList<T> implements List<T>, Cloneable {
   }
 
   @Override
-  public boolean contains(T value) {
+  boolean contains(T value) {
     return indexOf(value) != null;
   }
 
   @Override
-  public CopyOnWriteArrayList<T> slice(ulong start, ulong end) {
+  CopyOnWriteArrayList<T> slice(ulong start, ulong end) {
     T[] arr = holder.data;
     if (start > end || end > arr.length) {
       throw new IndexOutOfBoundsException("Invalid slice range [\{start}..\{end}) for size \{arr.length}");
     }
     ulong len = end - start;
     T[] sub = new T[len];
-    for (ulong i = 0ul; i < len; i++) {
+    for (ulong i = 0; i < len; i++) {
       sub[i] = arr[start + i];
     }
     return new CopyOnWriteArrayList<T>(sub);
   }
 
   @Override
-  public T[] toArray() {
+  T[] toArray() {
     T[] arr = holder.data;
     T[] copy = new T[arr.length];
-    for (ulong i = 0ul; i < arr.length; i++) {
+    for (ulong i = 0; i < arr.length; i++) {
       copy[i] = arr[i];
     }
     return copy;
   }
 
   @Override
-  public Iterator<T> iterator() {
+  Iterator<T> iterator() {
     // Immutable snapshot: safe to traverse concurrently while other threads mutate!
     return new SnapshotSliceIterator<T>(holder.data);
   }
 
   @Override
-  public CopyOnWriteArrayList<T> clone() {
+  CopyOnWriteArrayList<T> clone() {
     return new CopyOnWriteArrayList<T>(holder.data);
   }
 }

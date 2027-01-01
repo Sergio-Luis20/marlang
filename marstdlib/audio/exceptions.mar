@@ -1,0 +1,12 @@
+import parent audio;
+
+/**
+ * Thrown when audio buffer validation or codec encoding/decoding fails.
+ *
+ * @since 0.1.7
+ */
+class AudioException extends IOException {
+  AudioException(string message) {
+    super(message);
+  }
+}

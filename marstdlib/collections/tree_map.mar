@@ -61,19 +61,19 @@ internal class TreeMapIterator<K extends Comparable<K>, V> implements Iterator<M
   }
 
   @Override
-  public boolean hasNext() {
+  boolean hasNext() {
     checkForComodification();
     return !stack.isEmpty();
   }
 
   @UnsafeCall
   @Override
-  public boolean hasNext() {
+  boolean hasNext() {
     return !stack.isEmpty();
   }
 
   @Override
-  public MapEntry<K, V> next() {
+  MapEntry<K, V> next() {
     checkForComodification();
     if (stack.isEmpty()) {
       throw new NoSuchElementException("TreeMap iterator exhausted");
@@ -89,7 +89,7 @@ internal class TreeMapIterator<K extends Comparable<K>, V> implements Iterator<M
 
   @UnsafeCall
   @Override
-  public MapEntry<K, V> next() {
+  MapEntry<K, V> next() {
     if (stack.isEmpty()) {
       throw new NoSuchElementException("TreeMap iterator exhausted");
     }
@@ -103,7 +103,7 @@ internal class TreeMapIterator<K extends Comparable<K>, V> implements Iterator<M
   }
 
   @Override
-  public void remove() {
+  void remove() {
     checkForComodification();
     if (!canRemove) {
       throw new IllegalStateException("Cannot call remove() before next() or twice for the same element");
@@ -118,7 +118,7 @@ internal class TreeMapIterator<K extends Comparable<K>, V> implements Iterator<M
 
   @UnsafeCall
   @Override
-  public void remove() {
+  void remove() {
     if (!canRemove) {
       throw new IllegalStateException("Cannot call remove() before next() or twice for the same element");
     }
@@ -156,10 +156,10 @@ class TreeMap<K extends Comparable<K>, V> implements NavigableMap<K, V>, Cloneab
   internal ulong modCount;
 
   /** Number of entries currently stored in this map. */
-  public ulong length => count;
+  ulong length => count;
 
   /** Creates an empty `TreeMap<K, V>` ordered by `Comparable<K>`. */
-  public TreeMap() {
+  TreeMap() {
     this.root = null;
     this.count = 0ul;
     this.comparator = null;
@@ -167,7 +167,7 @@ class TreeMap<K extends Comparable<K>, V> implements NavigableMap<K, V>, Cloneab
   }
 
   /** Creates an empty `TreeMap<K, V>` ordered by `comparator`. */
-  public TreeMap(Comparator<K> comparator) {
+  TreeMap(Comparator<K> comparator) {
     if (comparator == null) {
       throw new NullPointerException("comparator must not be null.");
     }
@@ -354,12 +354,12 @@ class TreeMap<K extends Comparable<K>, V> implements NavigableMap<K, V>, Cloneab
   }
 
   @Override
-  public ulong size() {
+  ulong size() {
     return count;
   }
 
   @Override
-  public boolean isEmpty() {
+  boolean isEmpty() {
     return count == 0ul;
   }
 
@@ -369,7 +369,7 @@ class TreeMap<K extends Comparable<K>, V> implements NavigableMap<K, V>, Cloneab
    * @throws NoSuchElementException If `key` is not present in this map.
    */
   @Override
-  public V get(K key) {
+  V get(K key) {
     RBNode<K, V> node = findNode(key);
     if (node == null) {
       throw new NoSuchElementException("Key not found in TreeMap: \{key}");
@@ -379,24 +379,24 @@ class TreeMap<K extends Comparable<K>, V> implements NavigableMap<K, V>, Cloneab
 
   /** Associates `value` with `key`, overwriting any existing value. */
   @Override
-  public void set(K key, V value) {
+  void set(K key, V value) {
     put(key, value);
   }
 
   @Override
-  public Maybe<V> tryGet(K key) {
+  Maybe<V> tryGet(K key) {
     RBNode<K, V> node = findNode(key);
     return node == null ? Maybe<V>() : Maybe<V>(node.value);
   }
 
   @Override
-  public V getOrDefault(K key, V fallback) {
+  V getOrDefault(K key, V fallback) {
     RBNode<K, V> node = findNode(key);
     return node == null ? fallback : node.value;
   }
 
   @Override
-  public Maybe<V> put(K key, V value) {
+  Maybe<V> put(K key, V value) {
     RBNode<K, V> existing = findNode(key);
     if (existing != null) {
       V oldVal = existing.value;
@@ -411,7 +411,7 @@ class TreeMap<K extends Comparable<K>, V> implements NavigableMap<K, V>, Cloneab
   }
 
   @Override
-  public boolean putIfAbsent(K key, V value) {
+  boolean putIfAbsent(K key, V value) {
     if (findNode(key) != null) {
       return false;
     }
@@ -423,12 +423,12 @@ class TreeMap<K extends Comparable<K>, V> implements NavigableMap<K, V>, Cloneab
   }
 
   @Override
-  public boolean containsKey(K key) {
+  boolean containsKey(K key) {
     return findNode(key) != null;
   }
 
   @Override
-  public boolean containsValue(V value) {
+  boolean containsValue(V value) {
     Iterator<MapEntry<K, V>> it = iterator();
     while (it.hasNext()) {
       if (it.next().value == value) {
@@ -439,7 +439,7 @@ class TreeMap<K extends Comparable<K>, V> implements NavigableMap<K, V>, Cloneab
   }
 
   @Override
-  public Maybe<V> remove(K key) {
+  Maybe<V> remove(K key) {
     RBNode<K, V> existing = findNode(key);
     if (existing == null) {
       return Maybe<V>();
@@ -458,7 +458,7 @@ class TreeMap<K extends Comparable<K>, V> implements NavigableMap<K, V>, Cloneab
   }
 
   @Override
-  public void clear() {
+  void clear() {
     root = null;
     count = 0ul;
     modCount++;
@@ -472,7 +472,7 @@ class TreeMap<K extends Comparable<K>, V> implements NavigableMap<K, V>, Cloneab
    * @throws NoSuchElementException If the map is empty.
    */
   @Override
-  public K firstKey() {
+  K firstKey() {
     if (root == null) {
       throw new NoSuchElementException("TreeMap is empty");
     }
@@ -485,7 +485,7 @@ class TreeMap<K extends Comparable<K>, V> implements NavigableMap<K, V>, Cloneab
    * @throws NoSuchElementException If the map is empty.
    */
   @Override
-  public K lastKey() {
+  K lastKey() {
     if (root == null) {
       throw new NoSuchElementException("TreeMap is empty");
     }
@@ -494,19 +494,19 @@ class TreeMap<K extends Comparable<K>, V> implements NavigableMap<K, V>, Cloneab
 
   /** Returns the smallest key wrapped in `Maybe<K>`, or `Maybe.none()` if empty. */
   @Override
-  public Maybe<K> tryFirstKey() {
+  Maybe<K> tryFirstKey() {
     return root == null ? Maybe<K>() : Maybe<K>(minNode(root).key);
   }
 
   /** Returns the largest key wrapped in `Maybe<K>`, or `Maybe.none()` if empty. */
   @Override
-  public Maybe<K> tryLastKey() {
+  Maybe<K> tryLastKey() {
     return root == null ? Maybe<K>() : Maybe<K>(maxNode(root).key);
   }
 
   /** Returns the entry with the smallest key wrapped in `Maybe`, or `Maybe.none()` if empty. */
   @Override
-  public Maybe<MapEntry<K, V>> firstEntry() {
+  Maybe<MapEntry<K, V>> firstEntry() {
     if (root == null) {
       return Maybe<MapEntry<K, V>>();
     }
@@ -516,7 +516,7 @@ class TreeMap<K extends Comparable<K>, V> implements NavigableMap<K, V>, Cloneab
 
   /** Returns the entry with the largest key wrapped in `Maybe`, or `Maybe.none()` if empty. */
   @Override
-  public Maybe<MapEntry<K, V>> lastEntry() {
+  Maybe<MapEntry<K, V>> lastEntry() {
     if (root == null) {
       return Maybe<MapEntry<K, V>>();
     }
@@ -526,7 +526,7 @@ class TreeMap<K extends Comparable<K>, V> implements NavigableMap<K, V>, Cloneab
 
   /** Removes and returns the entry with the smallest key, or `Maybe.none()` if empty. */
   @Override
-  public Maybe<MapEntry<K, V>> pollFirstEntry() {
+  Maybe<MapEntry<K, V>> pollFirstEntry() {
     if (root == null) {
       return Maybe<MapEntry<K, V>>();
     }
@@ -546,7 +546,7 @@ class TreeMap<K extends Comparable<K>, V> implements NavigableMap<K, V>, Cloneab
 
   /** Removes and returns the entry with the largest key, or `Maybe.none()` if empty. */
   @Override
-  public Maybe<MapEntry<K, V>> pollLastEntry() {
+  Maybe<MapEntry<K, V>> pollLastEntry() {
     if (root == null) {
       return Maybe<MapEntry<K, V>>();
     }
@@ -569,7 +569,7 @@ class TreeMap<K extends Comparable<K>, V> implements NavigableMap<K, V>, Cloneab
    * or `Maybe.none()` if no such key exists.
    */
   @Override
-  public Maybe<K> floorKey(K key) {
+  Maybe<K> floorKey(K key) {
     RBNode<K, V> cur = root;
     RBNode<K, V> best = null;
     while (cur != null) {
@@ -592,7 +592,7 @@ class TreeMap<K extends Comparable<K>, V> implements NavigableMap<K, V>, Cloneab
    * or `Maybe.none()` if no such key exists.
    */
   @Override
-  public Maybe<K> ceilingKey(K key) {
+  Maybe<K> ceilingKey(K key) {
     RBNode<K, V> cur = root;
     RBNode<K, V> best = null;
     while (cur != null) {
@@ -615,7 +615,7 @@ class TreeMap<K extends Comparable<K>, V> implements NavigableMap<K, V>, Cloneab
    * or `Maybe.none()` if no such key exists.
    */
   @Override
-  public Maybe<K> lowerKey(K key) {
+  Maybe<K> lowerKey(K key) {
     RBNode<K, V> cur = root;
     RBNode<K, V> best = null;
     while (cur != null) {
@@ -635,7 +635,7 @@ class TreeMap<K extends Comparable<K>, V> implements NavigableMap<K, V>, Cloneab
    * or `Maybe.none()` if no such key exists.
    */
   @Override
-  public Maybe<K> higherKey(K key) {
+  Maybe<K> higherKey(K key) {
     RBNode<K, V> cur = root;
     RBNode<K, V> best = null;
     while (cur != null) {
@@ -653,7 +653,7 @@ class TreeMap<K extends Comparable<K>, V> implements NavigableMap<K, V>, Cloneab
 
   /** Returns the entry with the greatest key `<= key`, or `Maybe.none()` if none exists. */
   @Override
-  public Maybe<MapEntry<K, V>> floorEntry(K key) {
+  Maybe<MapEntry<K, V>> floorEntry(K key) {
     RBNode<K, V> cur = root;
     RBNode<K, V> best = null;
     while (cur != null) {
@@ -673,7 +673,7 @@ class TreeMap<K extends Comparable<K>, V> implements NavigableMap<K, V>, Cloneab
 
   /** Returns the entry with the least key `>= key`, or `Maybe.none()` if none exists. */
   @Override
-  public Maybe<MapEntry<K, V>> ceilingEntry(K key) {
+  Maybe<MapEntry<K, V>> ceilingEntry(K key) {
     RBNode<K, V> cur = root;
     RBNode<K, V> best = null;
     while (cur != null) {
@@ -693,7 +693,7 @@ class TreeMap<K extends Comparable<K>, V> implements NavigableMap<K, V>, Cloneab
 
   /** Returns the entry with the greatest key strictly `< key`, or `Maybe.none()` if none exists. */
   @Override
-  public Maybe<MapEntry<K, V>> lowerEntry(K key) {
+  Maybe<MapEntry<K, V>> lowerEntry(K key) {
     RBNode<K, V> cur = root;
     RBNode<K, V> best = null;
     while (cur != null) {
@@ -710,7 +710,7 @@ class TreeMap<K extends Comparable<K>, V> implements NavigableMap<K, V>, Cloneab
 
   /** Returns the entry with the least key strictly `> key`, or `Maybe.none()` if none exists. */
   @Override
-  public Maybe<MapEntry<K, V>> higherEntry(K key) {
+  Maybe<MapEntry<K, V>> higherEntry(K key) {
     RBNode<K, V> cur = root;
     RBNode<K, V> best = null;
     while (cur != null) {
@@ -728,9 +728,9 @@ class TreeMap<K extends Comparable<K>, V> implements NavigableMap<K, V>, Cloneab
   // ==================== Snapshots, Iteration & Cloning ====================
 
   @Override
-  public K[] keys() {
+  K[] keys() {
     K[] out = new K[count];
-    ulong i = 0ul;
+    ulong i = 0;
     Iterator<MapEntry<K, V>> it = iterator();
     while (it.hasNext()) {
       out[i] = it.next().key;
@@ -740,9 +740,9 @@ class TreeMap<K extends Comparable<K>, V> implements NavigableMap<K, V>, Cloneab
   }
 
   @Override
-  public V[] values() {
+  V[] values() {
     V[] out = new V[count];
-    ulong i = 0ul;
+    ulong i = 0;
     Iterator<MapEntry<K, V>> it = iterator();
     while (it.hasNext()) {
       out[i] = it.next().value;
@@ -752,9 +752,9 @@ class TreeMap<K extends Comparable<K>, V> implements NavigableMap<K, V>, Cloneab
   }
 
   @Override
-  public MapEntry<K, V>[] entries() {
+  MapEntry<K, V>[] entries() {
     MapEntry<K, V>[] out = new MapEntry<K, V>[count];
-    ulong i = 0ul;
+    ulong i = 0;
     Iterator<MapEntry<K, V>> it = iterator();
     while (it.hasNext()) {
       out[i] = it.next();
@@ -764,13 +764,13 @@ class TreeMap<K extends Comparable<K>, V> implements NavigableMap<K, V>, Cloneab
   }
 
   @Override
-  public Iterator<MapEntry<K, V>> iterator() {
+  Iterator<MapEntry<K, V>> iterator() {
     return new TreeMapIterator<K, V>(this, root);
   }
 
   /** Returns a shallow copy of this `TreeMap<K, V>` preserving tree structure and comparator. */
   @Override
-  public TreeMap<K, V> clone() {
+  TreeMap<K, V> clone() {
     TreeMap<K, V> copy = comparator != null ? new TreeMap<K, V>(comparator) : new TreeMap<K, V>();
     copy.root = cloneSubtree(root);
     copy.count = count;

@@ -33,7 +33,7 @@ internal abstract class AsyncTask implements Waker {
   internal abstract boolean pollOnce();
 
   @Override
-  public void wake() {
+  void wake() {
     boolean shouldEnqueue = false;
     synchronized (this) {
       int st = schedState.load();
@@ -117,7 +117,7 @@ internal class AsyncTaskSlot<T> extends AsyncTask {
         awaiters.clear();
       }
     }
-    for (ulong i = 0ul; i < toWake.length; i++) {
+    for (ulong i = 0; i < toWake.length; i++) {
       toWake[i].wake();
     }
   }
@@ -238,7 +238,7 @@ internal class AsyncTaskSlot<T> extends AsyncTask {
  * @see Promise
  * @since 0.1.6
  */
-public class TaskHandle<T> implements Promise<T> {
+class TaskHandle<T> implements Promise<T> {
   private AsyncTaskSlot<T> slot;
 
   internal TaskHandle(AsyncTaskSlot<T> slot) {
@@ -246,18 +246,18 @@ public class TaskHandle<T> implements Promise<T> {
   }
 
   /** Whether this task has finished (normally, with an exception, or via cancellation). */
-  public boolean isDone => slot.doneSignal.isSignaled;
+  boolean isDone => slot.doneSignal.isSignaled;
 
   /** Whether this task was cancelled. */
-  public boolean isCancelled => slot.cancelledFlag.load();
+  boolean isCancelled => slot.cancelledFlag.load();
 
   /** Cancels this task and wakes any waiters with `CancellationException`. */
-  public void cancel() {
+  void cancel() {
     slot.cancelTask();
   }
 
   @Override
-  public Poll<T> poll(TaskContext cx) {
+  Poll<T> poll(TaskContext cx) {
     return slot.pollHandle(cx);
   }
 
@@ -266,7 +266,7 @@ public class TaskHandle<T> implements Promise<T> {
    *
    * @return The resulting `T` value.
    */
-  public T blockGet() {
+  T blockGet() {
     return slot.blockGet();
   }
 
@@ -276,7 +276,7 @@ public class TaskHandle<T> implements Promise<T> {
    * @param timeout Maximum duration to wait before timing out.
    * @return A `Maybe<T>` containing the result if present, or `Maybe.none()` otherwise.
    */
-  public Maybe<T> blockGetTimeout(Duration timeout) {
+  Maybe<T> blockGetTimeout(Duration timeout) {
     return slot.blockGetTimeout(timeout);
   }
 }
@@ -332,7 +332,7 @@ private class AsyncTimerMinHeap {
     if (!heap.isEmpty()) {
       heap[0] = last;
       ulong n = heap.size();
-      ulong i = 0ul;
+      ulong i = 0;
       while (true) {
         ulong l = (i << 1ul) + 1ul;
         ulong r = l + 1ul;
@@ -350,7 +350,7 @@ private class AsyncTimerMinHeap {
   }
 
   internal void cancelAll() {
-    for (ulong i = 0ul; i < heap.size(); i++) {
+    for (ulong i = 0; i < heap.size(); i++) {
       heap[i].cancelled.store(true);
     }
     heap.clear();
@@ -423,7 +423,7 @@ private class BlockOnWaker implements Waker {
   }
 
   @Override
-  public void wake() {
+  void wake() {
     notified.store(true);
     ev.signal();
   }
@@ -452,7 +452,7 @@ private class BlockOnWaker implements Waker {
  * @see TaskHandle
  * @since 0.1.6
  */
-public class AsyncRuntime implements Closeable {
+class AsyncRuntime implements Closeable {
   private JoinHandle<boolean>[] workerThreads;
   private JoinHandle<boolean> reactorThread;
   private ArrayDeque<AsyncTask> readyQueue;
@@ -476,7 +476,7 @@ public class AsyncRuntime implements Closeable {
    *
    * @param workerCount The worker count (`ulong`).
    */
-  public AsyncRuntime(ulong workerCount) {
+  AsyncRuntime(ulong workerCount) {
     ulong n = workerCount == 0ul ? 1ul : workerCount;
     this.workerThreads = new JoinHandle<boolean>[n];
     this.workerWakeEvents = new long[n];
@@ -494,7 +494,7 @@ public class AsyncRuntime implements Closeable {
     this.ioWaiters = new HashMap<ulong, AsyncIOWaitState>();
     this.nextIOToken = new AtomicULong(1ul);
 
-    for (ulong i = 0ul; i < n; i++) {
+    for (ulong i = 0; i < n; i++) {
       this.workerWakeEvents[i] = native_event_create();
     }
 
@@ -503,7 +503,7 @@ public class AsyncRuntime implements Closeable {
       selfRef.reactorLoop();
     });
 
-    for (ulong i = 0ul; i < n; i++) {
+    for (ulong i = 0; i < n; i++) {
       ulong idx = i;
       this.workerThreads[i] = spawn_run("mar-async-worker-\{idx}", () -> {
         selfRef.workerLoop(idx);
@@ -512,13 +512,13 @@ public class AsyncRuntime implements Closeable {
   }
 
   /** Number of OS worker threads polling tasks on this `AsyncRuntime`. */
-  public ulong workerCount => workerThreads.length;
+  ulong workerCount => workerThreads.length;
 
   /** Number of currently incomplete tasks spawned on this `AsyncRuntime`. */
-  public ulong liveTaskCount => liveTasks.load();
+  ulong liveTaskCount => liveTasks.load();
 
   /** Whether shutdown has been requested on this `AsyncRuntime`. */
-  public boolean isShuttingDown => shuttingDownFlag.load();
+  boolean isShuttingDown => shuttingDownFlag.load();
 
   private void wakeOneWorker() {
     ulong idx = rrWake.fetchAdd(1ul) % workerWakeEvents.length;
@@ -526,7 +526,7 @@ public class AsyncRuntime implements Closeable {
   }
 
   private void wakeAllWorkers() {
-    for (ulong i = 0ul; i < workerWakeEvents.length; i++) {
+    for (ulong i = 0; i < workerWakeEvents.length; i++) {
       native_event_signal(workerWakeEvents[i]);
     }
   }
@@ -614,7 +614,7 @@ public class AsyncRuntime implements Closeable {
           poller.deregister(op.state.source);
           long raw = op.state.source.ioRawHandle();
           ulong[] allToks = ioWaiters.keys();
-          for (ulong k = 0ul; k < allToks.length; k++) {
+          for (ulong k = 0; k < allToks.length; k++) {
             Maybe<AsyncIOWaitState> found = ioWaiters.tryGet(allToks[k]);
             if (found.isPresent && found.unwrap().source.ioRawHandle() == raw) {
               ioWaiters.remove(allToks[k]);
@@ -667,7 +667,7 @@ public class AsyncRuntime implements Closeable {
         break;
       }
 
-      for (ulong i = 0ul; i < events.size(); i++) {
+      for (ulong i = 0; i < events.size(); i++) {
         IOEvent ev = events[i];
         Maybe<AsyncIOWaitState> hit = ioWaiters.remove(ev.token.value);
         if (hit.isPresent) {
@@ -711,7 +711,7 @@ public class AsyncRuntime implements Closeable {
    * @throws NullPointerException If promise must not be null.
    * @throws IllegalStateException If asyncRuntime is shutting down.
    */
-  public <T> TaskHandle<T> spawn(Promise<T> promise) {
+  <T> TaskHandle<T> spawn(Promise<T> promise) {
     if (promise == null) {
       throw new NullPointerException("promise must not be null.");
     }
@@ -737,7 +737,7 @@ public class AsyncRuntime implements Closeable {
    * @return The resulting `T` value.
    * @throws NullPointerException If promise must not be null.
    */
-  public <T> T blockOn(Promise<T> promise) {
+  <T> T blockOn(Promise<T> promise) {
     if (promise == null) {
       throw new NullPointerException("promise must not be null.");
     }
@@ -766,7 +766,7 @@ public class AsyncRuntime implements Closeable {
   }
 
   /** Waits for all live spawned tasks to complete and stops worker and reactor threads. */
-  public void shutdown() {
+  void shutdown() {
     boolean needWaitDrain = false;
     synchronized (drainedEvent) {
       if (shuttingDownFlag.exchange(true)) {
@@ -786,12 +786,12 @@ public class AsyncRuntime implements Closeable {
     reactorWaker.wake();
     wakeAllWorkers();
 
-    for (ulong i = 0ul; i < workerThreads.length; i++) {
+    for (ulong i = 0; i < workerThreads.length; i++) {
       workerThreads[i].join();
     }
     reactorThread.join();
     poller.close();
-    for (ulong i = 0ul; i < workerWakeEvents.length; i++) {
+    for (ulong i = 0; i < workerWakeEvents.length; i++) {
       if (workerWakeEvents[i] != 0l) {
         native_event_destroy(workerWakeEvents[i]);
         workerWakeEvents[i] = 0l;
@@ -801,7 +801,7 @@ public class AsyncRuntime implements Closeable {
   }
 
   @Override
-  public void close() {
+  void close() {
     shutdown();
   }
 }
@@ -818,7 +818,7 @@ private AsyncRuntime DEFAULT_ASYNC_RT = null;
  *
  * @return The resulting `AsyncRuntime` value.
  */
-public AsyncRuntime default_async_runtime() {
+AsyncRuntime default_async_runtime() {
   synchronized (DEFAULT_ASYNC_LOCK) {
     if (DEFAULT_ASYNC_RT == null) {
       DEFAULT_ASYNC_RT = new AsyncRuntime(4ul);
@@ -833,7 +833,7 @@ public AsyncRuntime default_async_runtime() {
  *
  * @return The resulting `AsyncRuntime` value.
  */
-public AsyncRuntime current_async_runtime() {
+AsyncRuntime current_async_runtime() {
   ThreadState ts = current_thread_state();
   if (ts.activeAsyncRuntime != null) {
     return ts.activeAsyncRuntime;
@@ -847,7 +847,7 @@ public AsyncRuntime current_async_runtime() {
  * @param promise Asynchronous `Promise` to drive or compose.
  * @return The resulting `T` value.
  */
-public <T> T block_on(Promise<T> promise) {
+<T> T block_on(Promise<T> promise) {
   return default_async_runtime().blockOn<T>(promise);
 }
 
@@ -857,7 +857,7 @@ public <T> T block_on(Promise<T> promise) {
  * @param promise Asynchronous `Promise` to drive or compose.
  * @return The resulting `TaskHandle<T>` value.
  */
-public <T> TaskHandle<T> spawn_async(Promise<T> promise) {
+<T> TaskHandle<T> spawn_async(Promise<T> promise) {
   return current_async_runtime().spawn<T>(promise);
 }
 
@@ -873,7 +873,7 @@ internal class ReadyPromise<T> implements Promise<T> {
   }
 
   @Override
-  public Poll<T> poll(TaskContext cx) {
+  Poll<T> poll(TaskContext cx) {
     if (consumed) {
       throw new IllegalStateException("ReadyPromise polled after completion");
     }
@@ -892,7 +892,7 @@ internal class LazyPromise<T> implements Promise<T> {
   }
 
   @Override
-  public Poll<T> poll(TaskContext cx) {
+  Poll<T> poll(TaskContext cx) {
     if (done) {
       throw new IllegalStateException("LazyPromise polled after completion");
     }
@@ -911,7 +911,7 @@ internal class YieldOncePromise implements Promise<Unit> {
   }
 
   @Override
-  public Poll<Unit> poll(TaskContext cx) {
+  Poll<Unit> poll(TaskContext cx) {
     if (!yielded) {
       yielded = true;
       cx.wake();
@@ -935,7 +935,7 @@ internal class SleepPromise implements Promise<Unit> {
   }
 
   @Override
-  public Poll<Unit> poll(TaskContext cx) {
+  Poll<Unit> poll(TaskContext cx) {
     if (!started) {
       started = true;
       if (duration.toMillis() <= 0l && duration.subsecNanos <= 0) {
@@ -982,7 +982,7 @@ internal class WaitIOPromise implements Promise<IOEvent> {
   }
 
   @Override
-  public Poll<IOEvent> poll(TaskContext cx) {
+  Poll<IOEvent> poll(TaskContext cx) {
     if (!started) {
       started = true;
       boundRt = current_async_runtime();
@@ -1048,7 +1048,7 @@ internal class MapPromise<T, R> implements Promise<R> {
   }
 
   @Override
-  public Poll<R> poll(TaskContext cx) {
+  Poll<R> poll(TaskContext cx) {
     Poll<T> p = inner.poll(cx);
     if (p.isPending) {
       return Poll<R>.pending();
@@ -1072,7 +1072,7 @@ internal class ThenPromise<T, R> implements Promise<R> {
   }
 
   @Override
-  public Poll<R> poll(TaskContext cx) {
+  Poll<R> poll(TaskContext cx) {
     if (second == null) {
       Poll<T> p = first.poll(cx);
       if (p.isPending) {
@@ -1104,7 +1104,7 @@ internal class JoinAllPromise<T> implements Promise<T[]> {
     ulong n = promises.length;
     this.promises = promises;
     this.doneFlags = new boolean[n];
-    for (ulong i = 0ul; i < n; i++) {
+    for (ulong i = 0; i < n; i++) {
       this.doneFlags[i] = false;
     }
     this.results = new T[n];
@@ -1112,8 +1112,8 @@ internal class JoinAllPromise<T> implements Promise<T[]> {
   }
 
   @Override
-  public Poll<T[]> poll(TaskContext cx) {
-    for (ulong i = 0ul; i < promises.length; i++) {
+  Poll<T[]> poll(TaskContext cx) {
+    for (ulong i = 0; i < promises.length; i++) {
       if (!doneFlags[i]) {
         Poll<T> p = promises[i].poll(cx);
         if (p.isReady) {
@@ -1136,14 +1136,14 @@ internal class JoinAllPromise<T> implements Promise<T[]> {
  *
  * @since 0.1.6
  */
-public struct SelectResult<T> {
-  public ulong index;
-  public T value;
+struct SelectResult<T> {
+  ulong index;
+  T value;
 
   /**
    * Constructs a new `SelectResult` instance.
    */
-  public SelectResult() {
+  SelectResult() {
     this.index = 0ul;
   }
 
@@ -1153,7 +1153,7 @@ public struct SelectResult<T> {
    * @param index Zero-based element index.
    * @param value Value to process or store.
    */
-  public SelectResult(ulong index, T value) {
+  SelectResult(ulong index, T value) {
     this.index = index;
     this.value = value;
   }
@@ -1169,11 +1169,11 @@ internal class SelectPromise<T> implements Promise<SelectResult<T>> {
   }
 
   @Override
-  public Poll<SelectResult<T>> poll(TaskContext cx) {
+  Poll<SelectResult<T>> poll(TaskContext cx) {
     if (finished) {
       throw new IllegalStateException("SelectPromise polled after completion");
     }
-    for (ulong i = 0ul; i < promises.length; i++) {
+    for (ulong i = 0; i < promises.length; i++) {
       Poll<T> p = promises[i].poll(cx);
       if (p.isReady) {
         finished = true;
@@ -1194,7 +1194,7 @@ internal class TimeoutPromise<T> implements Promise<Maybe<T>> {
   }
 
   @Override
-  public Poll<Maybe<T>> poll(TaskContext cx) {
+  Poll<Maybe<T>> poll(TaskContext cx) {
     Poll<T> p = inner.poll(cx);
     if (p.isReady) {
       return Poll<Maybe<T>>.ready(some(p.unwrap()));
@@ -1225,7 +1225,7 @@ internal class OneshotState<T> {
 }
 
 /** Sending half of a single-use stackless async channel created by `async_oneshot<T>()`. */
-public class OneshotSender<T> {
+class OneshotSender<T> {
   private OneshotState<T> state;
 
   internal OneshotSender(OneshotState<T> state) {
@@ -1238,7 +1238,7 @@ public class OneshotSender<T> {
    * @param value Value to process or store.
    * @return `true` if the operation succeeded or matched, `false` otherwise.
    */
-  public boolean send(T value) {
+  boolean send(T value) {
     Waker w = null;
     synchronized (state) {
       if (state.resolved) {
@@ -1262,7 +1262,7 @@ public class OneshotSender<T> {
    * @return `true` if the operation succeeded or matched, `false` otherwise.
    * @throws NullPointerException If error must not be null.
    */
-  public boolean fail(Throwable error) {
+  boolean fail(Throwable error) {
     if (error == null) {
       throw new NullPointerException("error must not be null.");
     }
@@ -1283,7 +1283,7 @@ public class OneshotSender<T> {
   }
 
   /** Closes the sender without producing a value, waking the receiver with `CancellationException`. */
-  public void close() {
+  void close() {
     Waker w = null;
     synchronized (state) {
       if (state.resolved) {
@@ -1301,7 +1301,7 @@ public class OneshotSender<T> {
 }
 
 /** Receiving half of a single-use stackless async channel implementing `Promise<T>`. */
-public class OneshotReceiver<T> implements Promise<T> {
+class OneshotReceiver<T> implements Promise<T> {
   private OneshotState<T> state;
 
   internal OneshotReceiver(OneshotState<T> state) {
@@ -1309,7 +1309,7 @@ public class OneshotReceiver<T> implements Promise<T> {
   }
 
   @Override
-  public Poll<T> poll(TaskContext cx) {
+  Poll<T> poll(TaskContext cx) {
     synchronized (state) {
       if (state.resolved) {
         if (state.err != null) {
@@ -1327,9 +1327,9 @@ public class OneshotReceiver<T> implements Promise<T> {
 }
 
 /** Paired sender and receiver returned by `async_oneshot<T>()`. */
-public class OneshotChannel<T> {
-  public OneshotSender<T> sender;
-  public OneshotReceiver<T> receiver;
+class OneshotChannel<T> {
+  OneshotSender<T> sender;
+  OneshotReceiver<T> receiver;
 
   internal OneshotChannel(OneshotSender<T> sender, OneshotReceiver<T> receiver) {
     this.sender = sender;
@@ -1345,7 +1345,7 @@ public class OneshotChannel<T> {
  * @param value Value to process or store.
  * @return A lazy `Promise<T>` resolving to the asynchronous result.
  */
-public <T> Promise<T> async_ready(T value) {
+<T> Promise<T> async_ready(T value) {
   return new ReadyPromise<T>(value);
 }
 
@@ -1356,7 +1356,7 @@ public <T> Promise<T> async_ready(T value) {
  * @return A lazy `Promise<T>` resolving to the asynchronous result.
  * @throws NullPointerException If supplier must not be null.
  */
-public <T> Promise<T> async_lazy(Supplier<T> supplier) {
+<T> Promise<T> async_lazy(Supplier<T> supplier) {
   if (supplier == null) throw new NullPointerException("supplier must not be null.");
   return new LazyPromise<T>(supplier);
 }
@@ -1366,7 +1366,7 @@ public <T> Promise<T> async_lazy(Supplier<T> supplier) {
  *
  * @return A lazy `Promise<Unit>` resolving to the asynchronous result.
  */
-public Promise<Unit> async_yield() {
+Promise<Unit> async_yield() {
   return new YieldOncePromise();
 }
 
@@ -1376,7 +1376,7 @@ public Promise<Unit> async_yield() {
  * @param duration Duration value.
  * @return A lazy `Promise<Unit>` resolving to the asynchronous result.
  */
-public Promise<Unit> async_sleep(Duration duration) {
+Promise<Unit> async_sleep(Duration duration) {
   return new SleepPromise(duration);
 }
 
@@ -1389,7 +1389,7 @@ public Promise<Unit> async_sleep(Duration duration) {
  * @return A lazy `Promise<IOEvent>` resolving to the asynchronous result.
  * @throws NullPointerException If iOSource must not be null.
  */
-public Promise<IOEvent> async_wait_io(IOSource source, IOInterest interest, Duration? timeout) {
+Promise<IOEvent> async_wait_io(IOSource source, IOInterest interest, Duration? timeout) {
   if (source == null) throw new NullPointerException("IOSource must not be null.");
   return new WaitIOPromise(source, interest, timeout);
 }
@@ -1402,7 +1402,7 @@ public Promise<IOEvent> async_wait_io(IOSource source, IOInterest interest, Dura
  * @return A lazy `Promise<R>` resolving to the asynchronous result.
  * @throws NullPointerException If inner Promise must not be null.
  */
-public <T, R> Promise<R> async_map(Promise<T> inner, Function<T, R> mapper) {
+<T, R> Promise<R> async_map(Promise<T> inner, Function<T, R> mapper) {
   if (inner == null) throw new NullPointerException("inner Promise must not be null.");
   if (mapper == null) throw new NullPointerException("mapper must not be null.");
   return new MapPromise<T, R>(inner, mapper);
@@ -1416,7 +1416,7 @@ public <T, R> Promise<R> async_map(Promise<T> inner, Function<T, R> mapper) {
  * @return A lazy `Promise<R>` resolving to the asynchronous result.
  * @throws NullPointerException If first Promise must not be null.
  */
-public <T, R> Promise<R> async_then(Promise<T> first, Function<T, Promise<R>> nextFactory) {
+<T, R> Promise<R> async_then(Promise<T> first, Function<T, Promise<R>> nextFactory) {
   if (first == null) throw new NullPointerException("first Promise must not be null.");
   if (nextFactory == null) throw new NullPointerException("nextFactory must not be null.");
   return new ThenPromise<T, R>(first, nextFactory);
@@ -1428,7 +1428,7 @@ public <T, R> Promise<R> async_then(Promise<T> first, Function<T, Promise<R>> ne
  * @param promises Array of asynchronous `Promise` instances.
  * @return A lazy `Promise<T[]>` resolving to the asynchronous result.
  */
-public <T> Promise<T[]> async_join_all(Promise<T>[] promises) {
+<T> Promise<T[]> async_join_all(Promise<T>[] promises) {
   return new JoinAllPromise<T>(promises);
 }
 
@@ -1439,7 +1439,7 @@ public <T> Promise<T[]> async_join_all(Promise<T>[] promises) {
  * @return A lazy `Promise<SelectResult<T>>` resolving to the asynchronous result.
  * @throws IllegalArgumentException If async_select requires at least one Promise.
  */
-public <T> Promise<SelectResult<T>> async_select(Promise<T>[] promises) {
+<T> Promise<SelectResult<T>> async_select(Promise<T>[] promises) {
   if (promises.length == 0ul) {
     throw new IllegalArgumentException("async_select requires at least one Promise.");
   }
@@ -1454,7 +1454,7 @@ public <T> Promise<SelectResult<T>> async_select(Promise<T>[] promises) {
  * @return A lazy `Promise<Maybe<T>>` resolving to the asynchronous result.
  * @throws NullPointerException If inner Promise must not be null.
  */
-public <T> Promise<Maybe<T>> async_timeout(Promise<T> inner, Duration timeout) {
+<T> Promise<Maybe<T>> async_timeout(Promise<T> inner, Duration timeout) {
   if (inner == null) throw new NullPointerException("inner Promise must not be null.");
   return new TimeoutPromise<T>(inner, timeout);
 }
@@ -1464,7 +1464,7 @@ public <T> Promise<Maybe<T>> async_timeout(Promise<T> inner, Duration timeout) {
  *
  * @return The resulting `OneshotChannel<T>` value.
  */
-public <T> OneshotChannel<T> async_oneshot() {
+<T> OneshotChannel<T> async_oneshot() {
   OneshotState<T> st = new OneshotState<T>();
   return new OneshotChannel<T>(new OneshotSender<T>(st), new OneshotReceiver<T>(st));
 }

@@ -1,30 +1,30 @@
 import parent logging;
 
 private class LoggerFactoryState {
-  public SimpleLoggerProvider defaultProv;
-  public LoggerProvider activeProv;
+  SimpleLoggerProvider defaultProv;
+  LoggerProvider activeProv;
 
-  public LoggerFactoryState() {
+  LoggerFactoryState() {
     this.defaultProv = new SimpleLoggerProvider();
     this.activeProv = this.defaultProv;
   }
 
-  public synchronized Logger getLogger(string name) {
+  synchronized Logger getLogger(string name) {
     return activeProv.getLogger(name);
   }
 
-  public synchronized LoggerProvider provider() {
+  synchronized LoggerProvider provider() {
     return activeProv;
   }
 
-  public synchronized void setProvider(LoggerProvider provider) {
+  synchronized void setProvider(LoggerProvider provider) {
     if (provider == null) {
       throw new NullPointerException("LoggerProvider must not be null.");
     }
     activeProv = provider;
   }
 
-  public synchronized void reset() {
+  synchronized void reset() {
     activeProv = defaultProv;
   }
 }
@@ -37,34 +37,34 @@ private const LoggerFactoryState LOG_FACTORY_STATE = new LoggerFactoryState();
  *
  * @since 0.1.7
  */
-public class LoggerFactory {
+class LoggerFactory {
   /** Obtains a `Logger` with the given hierarchical `name` from the active provider. */
-  public static Logger getLogger(string name) {
+  static Logger getLogger(string name) {
     return LOG_FACTORY_STATE.getLogger(name);
   }
 
   /** Returns the currently active `LoggerProvider`. */
-  public static LoggerProvider provider() {
+  static LoggerProvider provider() {
     return LOG_FACTORY_STATE.provider();
   }
 
   /** Installs a custom `LoggerProvider` globally (e.g. JSON/structured/async logger). */
-  public static void setProvider(LoggerProvider provider) {
+  static void setProvider(LoggerProvider provider) {
     LOG_FACTORY_STATE.setProvider(provider);
   }
 
   /** Returns the built-in `SimpleLoggerProvider` for configuring levels or handlers. */
-  public static SimpleLoggerProvider defaultProvider() {
+  static SimpleLoggerProvider defaultProvider() {
     return LOG_FACTORY_STATE.defaultProv;
   }
 
   /** Restores the built-in `SimpleLoggerProvider` as the active provider. */
-  public static void resetToDefault() {
+  static void resetToDefault() {
     LOG_FACTORY_STATE.reset();
   }
 }
 
 /** Convenience shortcut for `LoggerFactory.getLogger(name)`. */
-public Logger get_logger(string name) {
+Logger get_logger(string name) {
   return LoggerFactory.getLogger(name);
 }

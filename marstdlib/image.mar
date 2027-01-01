@@ -1,0 +1,23 @@
+/**module
+ * Pure pixel-container image model (`Image`, `Color`, `PixelFormat`), pluggable
+ * codec contract (`ImageCodec`, `ImageInfo`), and pure-Mar RFC 2083 PNG codec
+ * (`PngCodec`, `PNG`) for Mar.
+ *
+ * Design principles:
+ * - `Image` is strictly a format-agnostic contiguous 1D pixel buffer (`ubyte[] pixels`
+ *   + `width`, `height`, `pixelFormat`, `stride`) with zero coupling to file formats
+ *   or OS graphics/windowing drivers;
+ * - Additional codecs (JPEG, WebP, AVIF, BMP, etc.) live in external `.marlib`
+ *   packages implementing `ImageCodec`.
+ *
+ * @since 0.1.7
+ */
+
+import bytes;
+import collections;
+import compression;
+import mario;
+import mem;
+import strings;
+
+import child image.*;

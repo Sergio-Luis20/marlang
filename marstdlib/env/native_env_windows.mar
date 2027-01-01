@@ -9,7 +9,7 @@ private extern uint GetLastError();
 private extern ushort* GetEnvironmentStringsW();
 private extern int FreeEnvironmentStringsW(ushort* penv);
 
-private const uint WIN_ERROR_ENVVAR_NOT_FOUND = 203u32;
+private const uint WIN_ERROR_ENVVAR_NOT_FOUND = 203;
 
 @Actual internal string? native_env_get(string name) {
   ushort[] wname = win_utf8_to_utf16z(name);
@@ -54,7 +54,7 @@ private const uint WIN_ERROR_ENVVAR_NOT_FOUND = 203u32;
   }
   ushort* cur = block;
   while (*cur != 0u16) {
-    ulong wlen = 0ul;
+    ulong wlen = 0;
     while (cur[wlen] != 0u16) {
       wlen++;
     }

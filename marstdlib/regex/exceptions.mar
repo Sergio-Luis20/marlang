@@ -8,10 +8,10 @@ import parent regex;
  */
 class RegexException extends Exception {
   /** The source regular expression pattern that failed to compile. */
-  public const string pattern;
+  const string pattern;
 
   /** Zero-based byte offset in `pattern` where the error occurred. */
-  public const ulong position;
+  const ulong position;
 
   /**
    * Creates a `RegexException` with a diagnostic message, pattern, and byte offset.
@@ -20,7 +20,7 @@ class RegexException extends Exception {
    * @param pattern Original pattern string.
    * @param position Zero-based byte offset within `pattern`.
    */
-  public RegexException(string message, string pattern, ulong position) {
+  RegexException(string message, string pattern, ulong position) {
     super("\{message} at offset \{position} in pattern '\{pattern}'");
     this.pattern = pattern;
     this.position = position;
@@ -29,7 +29,7 @@ class RegexException extends Exception {
   /**
    * Creates a `RegexException` with a message and pattern (offset `0`).
    */
-  public RegexException(string message, string pattern) {
+  RegexException(string message, string pattern) {
     this(message, pattern, 0ul);
   }
 }

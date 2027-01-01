@@ -1,0 +1,21 @@
+/**module
+ * Pure PCM audio container (`AudioFormat`, `AudioSampleFormat`, `AudioBuffer`),
+ * pluggable codec contract (`AudioCodec`, `AudioInfo`), and pure-Mar RIFF/WAVE
+ * codec (`WavCodec`, `WAV`) for Mar.
+ *
+ * Design principles:
+ * - `AudioBuffer` is strictly a format-agnostic interleaved PCM/float sample buffer
+ *   with zero coupling to container formats or OS audio playback/capture drivers;
+ * - Compressed audio codecs (MP3, Opus, Ogg/Vorbis, FLAC) and native audio device
+ *   I/O belong in external `.marlib` packages implementing `AudioCodec`.
+ *
+ * @since 0.1.7
+ */
+
+import bytes;
+import mario;
+import math;
+import mem;
+import time;
+
+import child audio.*;

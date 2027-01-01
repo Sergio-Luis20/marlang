@@ -10,18 +10,18 @@ internal class SnapshotSliceIterator<T> implements Iterator<T> {
   }
 
   @Override
-  public boolean hasNext() {
+  boolean hasNext() {
     return cursor < snapshot.length;
   }
 
   @UnsafeCall
   @Override
-  public boolean hasNext() {
+  boolean hasNext() {
     return cursor < snapshot.length;
   }
 
   @Override
-  public T next() {
+  T next() {
     if (cursor >= snapshot.length) {
       throw new NoSuchElementException("Iterator exhausted");
     }
@@ -32,7 +32,7 @@ internal class SnapshotSliceIterator<T> implements Iterator<T> {
 
   @UnsafeCall
   @Override
-  public T next() {
+  T next() {
     if (cursor >= snapshot.length) {
       throw new NoSuchElementException("Iterator exhausted");
     }
@@ -42,13 +42,13 @@ internal class SnapshotSliceIterator<T> implements Iterator<T> {
   }
 
   @Override
-  public void remove() {
+  void remove() {
     throw new UnsupportedOperationException("Snapshot iterator does not support remove()");
   }
 
   @UnsafeCall
   @Override
-  public void remove() {
+  void remove() {
     throw new UnsupportedOperationException("Snapshot iterator does not support remove()");
   }
 }
@@ -60,15 +60,15 @@ internal class SnapshotSliceIterator<T> implements Iterator<T> {
  * @see BlockingQueue
  * @since 0.1.6
  */
-public class ConcurrentQueue<T> implements Queue<T> {
+class ConcurrentQueue<T> implements Queue<T> {
   private ArrayDeque<T> inner;
 
-  public ulong length => size();
+  ulong length => size();
 
   /**
    * Constructs a new `ConcurrentQueue` instance.
    */
-  public ConcurrentQueue() {
+  ConcurrentQueue() {
     this.inner = new ArrayDeque<T>();
   }
 
@@ -77,81 +77,81 @@ public class ConcurrentQueue<T> implements Queue<T> {
    *
    * @param initialCapacity Initial backing capacity.
    */
-  public ConcurrentQueue(ulong initialCapacity) {
+  ConcurrentQueue(ulong initialCapacity) {
     this.inner = new ArrayDeque<T>(initialCapacity);
   }
 
   @Override
-  public ulong size() {
+  ulong size() {
     synchronized (this) {
       return inner.size();
     }
   }
 
   @Override
-  public boolean isEmpty() {
+  boolean isEmpty() {
     synchronized (this) {
       return inner.isEmpty();
     }
   }
 
   @Override
-  public void enqueue(T value) {
+  void enqueue(T value) {
     synchronized (this) {
       inner.addLast(value);
     }
   }
 
   @Override
-  public T dequeue() {
+  T dequeue() {
     synchronized (this) {
       return inner.removeFirst();
     }
   }
 
   @Override
-  public Maybe<T> poll() {
+  Maybe<T> poll() {
     synchronized (this) {
       return inner.pollFirst();
     }
   }
 
   @Override
-  public Maybe<T> peek() {
+  Maybe<T> peek() {
     synchronized (this) {
       return inner.peekFirst();
     }
   }
 
   @Override
-  public boolean add(T value) {
+  boolean add(T value) {
     enqueue(value);
     return true;
   }
 
   @Override
-  public boolean remove(T value) {
+  boolean remove(T value) {
     synchronized (this) {
       return inner.remove(value);
     }
   }
 
   @Override
-  public boolean contains(T value) {
+  boolean contains(T value) {
     synchronized (this) {
       return inner.contains(value);
     }
   }
 
   @Override
-  public void clear() {
+  void clear() {
     synchronized (this) {
       inner.clear();
     }
   }
 
   @Override
-  public T[] toArray() {
+  T[] toArray() {
     synchronized (this) {
       return inner.toArray();
     }
@@ -164,10 +164,10 @@ public class ConcurrentQueue<T> implements Queue<T> {
    * @return The resulting `ulong` value.
    * @throws NullPointerException If dest must not be null.
    */
-  public ulong drainTo(ArrayList<T> dest) {
+  ulong drainTo(ArrayList<T> dest) {
     if (dest == null) throw new NullPointerException("dest must not be null.");
     synchronized (this) {
-      ulong moved = 0ul;
+      ulong moved = 0;
       while (!inner.isEmpty()) {
         dest.add(inner.removeFirst());
         moved++;
@@ -184,10 +184,10 @@ public class ConcurrentQueue<T> implements Queue<T> {
    * @return The resulting `ulong` value.
    * @throws NullPointerException If dest must not be null.
    */
-  public ulong drainTo(ArrayList<T> dest, ulong maxElements) {
+  ulong drainTo(ArrayList<T> dest, ulong maxElements) {
     if (dest == null) throw new NullPointerException("dest must not be null.");
     synchronized (this) {
-      ulong moved = 0ul;
+      ulong moved = 0;
       while (moved < maxElements && !inner.isEmpty()) {
         dest.add(inner.removeFirst());
         moved++;
@@ -197,7 +197,7 @@ public class ConcurrentQueue<T> implements Queue<T> {
   }
 
   @Override
-  public Iterator<T> iterator() {
+  Iterator<T> iterator() {
     return new SnapshotSliceIterator<T>(toArray());
   }
 }
@@ -209,15 +209,15 @@ public class ConcurrentQueue<T> implements Queue<T> {
  * @see ConcurrentQueue
  * @since 0.1.6
  */
-public class ConcurrentDeque<T> implements Deque<T> {
+class ConcurrentDeque<T> implements Deque<T> {
   private ArrayDeque<T> inner;
 
-  public ulong length => size();
+  ulong length => size();
 
   /**
    * Constructs a new `ConcurrentDeque` instance.
    */
-  public ConcurrentDeque() {
+  ConcurrentDeque() {
     this.inner = new ArrayDeque<T>();
   }
 
@@ -226,146 +226,146 @@ public class ConcurrentDeque<T> implements Deque<T> {
    *
    * @param initialCapacity Initial backing capacity.
    */
-  public ConcurrentDeque(ulong initialCapacity) {
+  ConcurrentDeque(ulong initialCapacity) {
     this.inner = new ArrayDeque<T>(initialCapacity);
   }
 
   @Override
-  public ulong size() {
+  ulong size() {
     synchronized (this) {
       return inner.size();
     }
   }
 
   @Override
-  public boolean isEmpty() {
+  boolean isEmpty() {
     synchronized (this) {
       return inner.isEmpty();
     }
   }
 
   @Override
-  public void addFirst(T value) {
+  void addFirst(T value) {
     synchronized (this) {
       inner.addFirst(value);
     }
   }
 
   @Override
-  public void addLast(T value) {
+  void addLast(T value) {
     synchronized (this) {
       inner.addLast(value);
     }
   }
 
   @Override
-  public T removeFirst() {
+  T removeFirst() {
     synchronized (this) {
       return inner.removeFirst();
     }
   }
 
   @Override
-  public T removeLast() {
+  T removeLast() {
     synchronized (this) {
       return inner.removeLast();
     }
   }
 
   @Override
-  public Maybe<T> pollFirst() {
+  Maybe<T> pollFirst() {
     synchronized (this) {
       return inner.pollFirst();
     }
   }
 
   @Override
-  public Maybe<T> pollLast() {
+  Maybe<T> pollLast() {
     synchronized (this) {
       return inner.pollLast();
     }
   }
 
   @Override
-  public Maybe<T> peekFirst() {
+  Maybe<T> peekFirst() {
     synchronized (this) {
       return inner.peekFirst();
     }
   }
 
   @Override
-  public Maybe<T> peekLast() {
+  Maybe<T> peekLast() {
     synchronized (this) {
       return inner.peekLast();
     }
   }
 
   @Override
-  public void push(T value) {
+  void push(T value) {
     addFirst(value);
   }
 
   @Override
-  public T pop() {
+  T pop() {
     return removeFirst();
   }
 
   @Override
-  public void enqueue(T value) {
+  void enqueue(T value) {
     addLast(value);
   }
 
   @Override
-  public T dequeue() {
+  T dequeue() {
     return removeFirst();
   }
 
   @Override
-  public Maybe<T> poll() {
+  Maybe<T> poll() {
     return pollFirst();
   }
 
   @Override
-  public Maybe<T> peek() {
+  Maybe<T> peek() {
     return peekFirst();
   }
 
   @Override
-  public boolean add(T value) {
+  boolean add(T value) {
     addLast(value);
     return true;
   }
 
   @Override
-  public boolean remove(T value) {
+  boolean remove(T value) {
     synchronized (this) {
       return inner.remove(value);
     }
   }
 
   @Override
-  public boolean contains(T value) {
+  boolean contains(T value) {
     synchronized (this) {
       return inner.contains(value);
     }
   }
 
   @Override
-  public void clear() {
+  void clear() {
     synchronized (this) {
       inner.clear();
     }
   }
 
   @Override
-  public T[] toArray() {
+  T[] toArray() {
     synchronized (this) {
       return inner.toArray();
     }
   }
 
   @Override
-  public Iterator<T> iterator() {
+  Iterator<T> iterator() {
     return new SnapshotSliceIterator<T>(toArray());
   }
 }

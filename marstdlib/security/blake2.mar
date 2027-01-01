@@ -29,8 +29,8 @@ private const ubyte[160] BLAKE2B_SIGMA = {
  * @see blake2b_keyed
  * @since 0.1.6
  */
-public class Blake2b implements Hasher {
-  public static const ulong BLOCK_SIZE = 128;
+class Blake2b implements Hasher {
+  static const ulong BLOCK_SIZE = 128;
 
   private ulong outLen;
   private ubyte[] keyCopy;
@@ -41,7 +41,7 @@ public class Blake2b implements Hasher {
   private ulong t1;
 
   /** Creates an unkeyed `Blake2b` hasher with a 64-byte (512-bit) digest. */
-  public Blake2b() {
+  Blake2b() {
     this(64, new ubyte[0]);
   }
 
@@ -50,7 +50,7 @@ public class Blake2b implements Hasher {
    *
    * @param digestLen The digest len (`ulong`).
    */
-  public Blake2b(ulong digestLen) {
+  Blake2b(ulong digestLen) {
     this(digestLen, new ubyte[0]);
   }
 
@@ -61,7 +61,7 @@ public class Blake2b implements Hasher {
    * @param key Key to look up or associate.
    * @throws IllegalArgumentException If an argument is invalid or out of range.
    */
-  public Blake2b(ulong digestLen, Slice<const ubyte> key) {
+  Blake2b(ulong digestLen, Slice<const ubyte> key) {
     if (digestLen < 1 || digestLen > 64) {
       throw new IllegalArgumentException("BLAKE2b digest length must be in 1..64 (got \{digestLen})");
     }
@@ -77,13 +77,13 @@ public class Blake2b implements Hasher {
   }
 
   @Override
-  public ulong digestSize() { return outLen; }
+  ulong digestSize() { return outLen; }
 
   @Override
-  public ulong blockSize() { return BLOCK_SIZE; }
+  ulong blockSize() { return BLOCK_SIZE; }
 
   @Override
-  public void reset() {
+  void reset() {
     for (ulong i = 0; i < 8; i++) {
       h[i] = BLAKE2B_IV[i];
     }
@@ -152,7 +152,7 @@ public class Blake2b implements Hasher {
   }
 
   @Override
-  public void update(Slice<const ubyte> data) {
+  void update(Slice<const ubyte> data) {
     const ubyte* ptr = data.buffer;
     ulong len = data.length;
     ulong off = 0;
@@ -172,7 +172,7 @@ public class Blake2b implements Hasher {
   }
 
   @Override
-  public ubyte[] digest() {
+  ubyte[] digest() {
     addCounter(bufLen);
     for (ulong i = bufLen; i < 128; i++) {
       buf[i] = 0;
@@ -200,7 +200,7 @@ public class Blake2b implements Hasher {
  * @param outLen The out len (`ulong`).
  * @return The resulting `ubyte[]` value.
  */
-public ubyte[] blake2b(Slice<const ubyte> data, ulong outLen) {
+ubyte[] blake2b(Slice<const ubyte> data, ulong outLen) {
   Blake2b b = new Blake2b(outLen);
   b.update(data);
   return b.digest();
@@ -214,7 +214,7 @@ public ubyte[] blake2b(Slice<const ubyte> data, ulong outLen) {
  * @param outLen The out len (`ulong`).
  * @return The resulting `ubyte[]` value.
  */
-public ubyte[] blake2b_keyed(Slice<const ubyte> key, Slice<const ubyte> data, ulong outLen) {
+ubyte[] blake2b_keyed(Slice<const ubyte> key, Slice<const ubyte> data, ulong outLen) {
   Blake2b b = new Blake2b(outLen, key);
   b.update(data);
   return b.digest();
@@ -226,25 +226,25 @@ public ubyte[] blake2b_keyed(Slice<const ubyte> key, Slice<const ubyte> data, ul
  * @param data Input byte data.
  * @return The resulting `ubyte[]` value.
  */
-public ubyte[] blake2b_256(Slice<const ubyte> data) { return blake2b(data, 32); }
+ubyte[] blake2b_256(Slice<const ubyte> data) { return blake2b(data, 32); }
 /**
  * Computes the 32-byte BLAKE2b-256 digest of `text`.
  *
  * @param text Input text string.
  * @return The resulting `ubyte[]` value.
  */
-public ubyte[] blake2b_256(string text) { return blake2b(text.toBytes(), 32); }
+ubyte[] blake2b_256(string text) { return blake2b(text.toBytes(), 32); }
 /**
  * Computes the 64-byte BLAKE2b-512 digest of `data`.
  *
  * @param data Input byte data.
  * @return The resulting `ubyte[]` value.
  */
-public ubyte[] blake2b_512(Slice<const ubyte> data) { return blake2b(data, 64); }
+ubyte[] blake2b_512(Slice<const ubyte> data) { return blake2b(data, 64); }
 /**
  * Computes the 64-byte BLAKE2b-512 digest of `text`.
  *
  * @param text Input text string.
  * @return The resulting `ubyte[]` value.
  */
-public ubyte[] blake2b_512(string text) { return blake2b(text.toBytes(), 64); }
+ubyte[] blake2b_512(string text) { return blake2b(text.toBytes(), 64); }

@@ -7,8 +7,14 @@ public final class IrModuleBuilder {
     public record StringGlobal(String globalName, int arrayLength, int utf8ByteLength) {
     }
 
+    public record BytesGlobal(String globalName, int byteLength) {
+    }
+
     private final List<String> headerComments = new ArrayList<>();
     private final Map<String, StringGlobal> stringLiterals = new LinkedHashMap<>();
+    private final Map<String, BytesGlobal> rawBytesGlobals = new LinkedHashMap<>();
+    private final Map<String, StringGlobal> rawNullTermBytesGlobals = new LinkedHashMap<>();
+    private int embeddedDirCounter = 0;
     private final List<String> globalDefinitions = new ArrayList<>();
     private final Set<String> definedGlobals = new HashSet<>();
     private final Map<String, String> externDeclarations = new LinkedHashMap<>();
@@ -31,6 +37,56 @@ public final class IrModuleBuilder {
             );
             return new StringGlobal(name, encoded.arrayLength(), encoded.utf8ByteLength());
         });
+    }
+
+    public BytesGlobal internRawBytes(byte[] bytes) {
+        if (bytes == null || bytes.length == 0) {
+            return new BytesGlobal("null", 0);
+        }
+        String key = com.mar.compiler.driver.BuildCache.sha256Bytes(bytes);
+        return rawBytesGlobals.computeIfAbsent(key, _ -> {
+            int id = rawBytesGlobals.size();
+            String name = "@.emb." + id;
+            LlvmTypeMapper.EncodedBytes encoded = LlvmTypeMapper.encodeRawBytes(bytes);
+            globalDefinitions.add(
+                    name + " = private unnamed_addr constant ["
+                            + encoded.arrayLength() + " x i8] " + encoded.llvmLiteral() + ", align 1"
+            );
+            return new BytesGlobal(name, bytes.length);
+        });
+    }
+
+    public StringGlobal internBytesNullTerminated(byte[] bytes) {
+        byte[] safe = bytes != null ? bytes : new byte[0];
+        String key = com.mar.compiler.driver.BuildCache.sha256Bytes(safe);
+        return rawNullTermBytesGlobals.computeIfAbsent(key, _ -> {
+            int id = rawNullTermBytesGlobals.size();
+            String name = "@.embstr." + id;
+            LlvmTypeMapper.EncodedBytes encoded = LlvmTypeMapper.encodeBytesNullTerminated(safe);
+            globalDefinitions.add(
+                    name + " = private unnamed_addr constant ["
+                            + encoded.arrayLength() + " x i8] " + encoded.llvmLiteral() + ", align 1"
+            );
+            return new StringGlobal(name, encoded.arrayLength(), encoded.utf8ByteLength());
+        });
+    }
+
+    public String internEmbeddedEntryArray(String entryLlvmType, List<String> entryConstants) {
+        if (entryConstants == null || entryConstants.isEmpty()) {
+            return "null";
+        }
+        int id = embeddedDirCounter++;
+        String name = "@.embdir." + id;
+        StringBuilder sb = new StringBuilder();
+        sb.append(name).append(" = private unnamed_addr constant [")
+                .append(entryConstants.size()).append(" x ").append(entryLlvmType).append("] [");
+        for (int i = 0; i < entryConstants.size(); i++) {
+            if (i > 0) sb.append(", ");
+            sb.append(entryLlvmType).append(' ').append(entryConstants.get(i));
+        }
+        sb.append("], align 8");
+        globalDefinitions.add(sb.toString());
+        return name;
     }
 
     public void addGlobalDefinition(String irLine) {

@@ -7,11 +7,11 @@ import parent concurrent;
  * @see CyclicBarrier
  * @since 0.1.6
  */
-public class BrokenBarrierException extends Exception {
+class BrokenBarrierException extends Exception {
   /**
    * Constructs a new `BrokenBarrierException` instance.
    */
-  public BrokenBarrierException() {
+  BrokenBarrierException() {
     super("CyclicBarrier is broken");
   }
 
@@ -20,7 +20,7 @@ public class BrokenBarrierException extends Exception {
    *
    * @param message Human-readable error message.
    */
-  public BrokenBarrierException(string message) {
+  BrokenBarrierException(string message) {
     super(message);
   }
 }
@@ -32,11 +32,11 @@ public class BrokenBarrierException extends Exception {
  * @see CancelTokenSource
  * @since 0.1.6
  */
-public class CancellationException extends Exception {
+class CancellationException extends Exception {
   /**
    * Constructs a new `CancellationException` instance.
    */
-  public CancellationException() {
+  CancellationException() {
     super("Operation was cancelled");
   }
 
@@ -45,7 +45,7 @@ public class CancellationException extends Exception {
    *
    * @param message Human-readable error message.
    */
-  public CancellationException(string message) {
+  CancellationException(string message) {
     super(message);
   }
 }

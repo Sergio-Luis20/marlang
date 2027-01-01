@@ -2,19 +2,19 @@ import parent compression;
 
 // ==================== PKWARE ZIP Format Constants ====================
 
-private const uint ZIP_SIG_LFH = 0x04034B50u32;   // Local File Header
-private const uint ZIP_SIG_CDFH = 0x02014B50u32;  // Central Directory File Header
-private const uint ZIP_SIG_EOCD = 0x06054B50u32;  // End of Central Directory
-private const ushort ZIP_FLAG_ENCRYPTED = 0x0001u16;
-private const ushort ZIP_FLAG_UTF8 = 0x0800u16;
-private const ushort ZIP_VERSION_DEFAULT = 20u16; // 2.0 (DEFLATE + folders)
+private const uint ZIP_SIG_LFH = 0x04034B50;   // Local File Header
+private const uint ZIP_SIG_CDFH = 0x02014B50;  // Central Directory File Header
+private const uint ZIP_SIG_EOCD = 0x06054B50;  // End of Central Directory
+private const ushort ZIP_FLAG_ENCRYPTED = 0x0001;
+private const ushort ZIP_FLAG_UTF8 = 0x0800;
+private const ushort ZIP_VERSION_DEFAULT = 20; // 2.0 (DEFLATE + folders)
 
 /**
  * Compression method stored in a ZIP archive entry.
  *
  * @since 0.1.6
  */
-public enum ZipCompressionMethod : ushort {
+enum ZipCompressionMethod : ushort {
   /** Uncompressed raw storage (method 0). */
   STORED = 0,
   /** RFC 1951 DEFLATE compression (method 8). */
@@ -27,26 +27,26 @@ public enum ZipCompressionMethod : ushort {
  * @see ZipArchive
  * @since 0.1.6
  */
-public struct ZipEntry {
+struct ZipEntry {
   /** Normalized POSIX-style entry path inside the archive (trailing `/` for directories). */
-  public string name;
+  string name;
   /** Compression method used (`STORED` or `DEFLATE`). */
-  public ZipCompressionMethod method;
+  ZipCompressionMethod method;
   /** IEEE 802.3 CRC-32 of the uncompressed data (`0` for directories). */
-  public uint crc32;
+  uint crc32;
   /** Compressed payload size in bytes. */
-  public ulong compressedSize;
+  ulong compressedSize;
   /** Uncompressed payload size in bytes. */
-  public ulong uncompressedSize;
+  ulong uncompressedSize;
   /** Last modification timestamp (UTC, 2-second DOS resolution). */
-  public SystemTime modifiedAt;
+  SystemTime modifiedAt;
   /** Optional UTF-8 entry comment. */
-  public string comment;
+  string comment;
   /** Whether this entry represents a directory. */
-  public boolean isDirectory;
+  boolean isDirectory;
 
   /** Creates a default empty `ZipEntry`. */
-  public ZipEntry() {
+  ZipEntry() {
     this.name = "";
     this.method = ZipCompressionMethod.STORED;
     this.crc32 = 0u32;
@@ -69,7 +69,7 @@ public struct ZipEntry {
    * @param comment The comment (`string`).
    * @param isDirectory The is directory (`boolean`).
    */
-  public ZipEntry(
+  ZipEntry(
     string name,
     ZipCompressionMethod method,
     uint crc32,
@@ -90,7 +90,7 @@ public struct ZipEntry {
   }
 
   @Override
-  public string toString() {
+  string toString() {
     return "ZipEntry(\{name}, method=\{method.name()}, size=\{uncompressedSize}, compressed=\{compressedSize})";
   }
 }
@@ -165,7 +165,7 @@ private string normalize_zip_name(string rawName, boolean forceDir) {
     throw new CompressionException("ZIP entry name cannot be empty");
   }
   // Reject NUL bytes and normalize backslashes to forward slashes
-  for (ulong i = 0ul; i < rawName.length; i++) {
+  for (ulong i = 0; i < rawName.length; i++) {
     if (rawName.buffer[i] == 0u8) {
       throw new CompressionException("ZIP entry name contains NUL byte");
     }
@@ -174,7 +174,7 @@ private string normalize_zip_name(string rawName, boolean forceDir) {
   boolean trailingSlash = forceDir || ends_with(unified, "/");
 
   // Strip leading slashes
-  ulong start = 0ul;
+  ulong start = 0;
   while (start < unified.length && unified.buffer[start] == 47u8) {
     start++;
   }
@@ -188,7 +188,7 @@ private string normalize_zip_name(string rawName, boolean forceDir) {
   // Validate segments against path traversal ("..") and collapse "." / "//"
   string[] parts = split(unified, "/");
   ArrayList<string> clean = new ArrayList<string>();
-  for (ulong i = 0ul; i < parts.length; i++) {
+  for (ulong i = 0; i < parts.length; i++) {
     string seg = parts[i];
     if (seg.length == 0ul || seg == ".") {
       continue;
@@ -206,7 +206,7 @@ private string normalize_zip_name(string rawName, boolean forceDir) {
   }
 
   StringBuilder sb = new StringBuilder();
-  for (ulong i = 0ul; i < clean.size(); i++) {
+  for (ulong i = 0; i < clean.size(); i++) {
     if (i > 0ul) {
       sb.append('/');
     }
@@ -221,10 +221,10 @@ private string normalize_zip_name(string rawName, boolean forceDir) {
 // ==================== Internal ZIP Record ====================
 
 private class ZipRecord {
-  public ZipEntry meta;
-  public ubyte[] compressedBytes;
+  ZipEntry meta;
+  ubyte[] compressedBytes;
 
-  public ZipRecord(ZipEntry meta, ubyte[] compressedBytes) {
+  ZipRecord(ZipEntry meta, ubyte[] compressedBytes) {
     this.meta = meta;
     this.compressedBytes = compressedBytes;
   }
@@ -242,7 +242,7 @@ private class ZipRecord {
  * @see ZipFileSystem
  * @since 0.1.6
  */
-public class ZipArchive {
+class ZipArchive {
   private ArrayList<string> entryOrder;
   private HashMap<string, ZipRecord> records;
   private string archiveComment;
@@ -254,10 +254,10 @@ public class ZipArchive {
   }
 
   /** Number of entries currently in this archive. */
-  public ulong entryCount => entryOrder.size();
+  ulong entryCount => entryOrder.size();
 
   /** Archive-level UTF-8 comment stored in the End of Central Directory record. */
-  public string comment {
+  string comment {
     get => archiveComment;
     set => archiveComment = value;
   }
@@ -267,7 +267,7 @@ public class ZipArchive {
    *
    * @return The resulting `ZipArchive` value.
    */
-  public static ZipArchive create() {
+  static ZipArchive create() {
     return new ZipArchive();
   }
 
@@ -277,7 +277,7 @@ public class ZipArchive {
    * @param data Input byte data.
    * @return The resulting `ZipArchive` value.
    */
-  public static ZipArchive fromBytes(Slice<const ubyte> data) {
+  static ZipArchive fromBytes(Slice<const ubyte> data) {
     return fromBytes(data, 0ul);
   }
 
@@ -291,7 +291,7 @@ public class ZipArchive {
    * @throws CompressionException If the archive is malformed, truncated, or exceeds limits.
    * @return The resulting `ZipArchive` value.
    */
-  public static ZipArchive fromBytes(Slice<const ubyte> data, ulong maxTotalUncompressedBytes) {
+  static ZipArchive fromBytes(Slice<const ubyte> data, ulong maxTotalUncompressedBytes) {
     if (data.length < 22ul) {
       throw new CompressionException("Truncated ZIP archive (fewer than 22 bytes)");
     }
@@ -345,9 +345,9 @@ public class ZipArchive {
     // 2. Parse Central Directory entries
     ulong cdPos = (ulong) cdOffset;
     ulong cdEnd = (ulong) cdOffset + (ulong) cdSize;
-    ulong declaredTotalUncompressed = 0ul;
+    ulong declaredTotalUncompressed = 0;
 
-    for (ulong e = 0ul; e < (ulong) totalEntries; e++) {
+    for (ulong e = 0; e < (ulong) totalEntries; e++) {
       if (cdPos + 46ul > cdEnd) {
         throw new CompressionException("Truncated ZIP Central Directory entry");
       }
@@ -446,7 +446,7 @@ public class ZipArchive {
    * @param path Filesystem path.
    * @return The resulting `ZipArchive` value.
    */
-  public static ZipArchive open(Path path) {
+  static ZipArchive open(Path path) {
     return open(path, os_fs);
   }
 
@@ -458,7 +458,7 @@ public class ZipArchive {
    * @return The resulting `ZipArchive` value.
    * @throws IllegalArgumentException If fileSystem cannot be null.
    */
-  public static ZipArchive open(Path path, FileSystem fs) {
+  static ZipArchive open(Path path, FileSystem fs) {
     if (fs == null) {
       throw new IllegalArgumentException("FileSystem cannot be null");
     }
@@ -478,10 +478,10 @@ public class ZipArchive {
    *
    * @return The resulting `ZipEntry[]` value.
    */
-  public ZipEntry[] entries() {
+  ZipEntry[] entries() {
     ulong n = entryOrder.size();
     ZipEntry[] out = new ZipEntry[n];
-    for (ulong i = 0ul; i < n; i++) {
+    for (ulong i = 0; i < n; i++) {
       out[i] = records.get(entryOrder[i]).meta;
     }
     return out;
@@ -492,7 +492,7 @@ public class ZipArchive {
    *
    * @return The resulting `string[]` value.
    */
-  public string[] entryNames() {
+  string[] entryNames() {
     return entryOrder.toArray();
   }
 
@@ -502,7 +502,7 @@ public class ZipArchive {
    * @param name Identifier or name.
    * @return `true` if the operation succeeded or matched, `false` otherwise.
    */
-  public boolean contains(string name) {
+  boolean contains(string name) {
     if (name.length == 0ul) {
       return false;
     }
@@ -520,7 +520,7 @@ public class ZipArchive {
    * @param name Identifier or name.
    * @return A `Maybe<ZipEntry>` containing the result if present, or `Maybe.none()` otherwise.
    */
-  public Maybe<ZipEntry> getEntry(string name) {
+  Maybe<ZipEntry> getEntry(string name) {
     string norm = normalize_zip_name(name, false);
     Maybe<ZipRecord> found = records.tryGet(norm);
     if (!found.isPresent) {
@@ -536,7 +536,7 @@ public class ZipArchive {
    * @param name Identifier or name.
    * @return The resulting `ubyte[]` value.
    */
-  public ubyte[] readEntry(string name) {
+  ubyte[] readEntry(string name) {
     return readEntry(name, 0ul);
   }
 
@@ -549,7 +549,7 @@ public class ZipArchive {
    * @param maxOutputBytes The max output bytes (`ulong`).
    * @return The resulting `ubyte[]` value.
    */
-  public ubyte[] readEntry(string name, ulong maxOutputBytes) {
+  ubyte[] readEntry(string name, ulong maxOutputBytes) {
     string norm = normalize_zip_name(name, false);
     Maybe<ZipRecord> found = records.tryGet(norm);
     if (!found.isPresent) {
@@ -594,7 +594,7 @@ public class ZipArchive {
    * @param name Identifier or name.
    * @return The resulting `string` value.
    */
-  public string readEntryText(string name) {
+  string readEntryText(string name) {
     return Charset.UTF_8.decode(readEntry(name));
   }
 
@@ -604,7 +604,7 @@ public class ZipArchive {
    * @param name Identifier or name.
    * @return The resulting `InputStream` value.
    */
-  public InputStream openEntry(string name) {
+  InputStream openEntry(string name) {
     return new ByteArrayInputStream(readEntry(name));
   }
 
@@ -614,7 +614,7 @@ public class ZipArchive {
    * @param name Identifier or name.
    * @param data Input byte data.
    */
-  public void addEntry(string name, Slice<const ubyte> data) {
+  void addEntry(string name, Slice<const ubyte> data) {
     addEntry(name, data, ZipCompressionMethod.DEFLATE, CompressionLevel.DEFAULT, SystemTime.now(), "");
   }
 
@@ -626,7 +626,7 @@ public class ZipArchive {
    * @param method The method (`ZipCompressionMethod`).
    * @param level Compression level.
    */
-  public void addEntry(
+  void addEntry(
     string name,
     Slice<const ubyte> data,
     ZipCompressionMethod method,
@@ -646,7 +646,7 @@ public class ZipArchive {
    * @param entryComment The entry comment (`string`).
    * @throws IllegalArgumentException If an argument is invalid or out of range.
    */
-  public void addEntry(
+  void addEntry(
     string name,
     Slice<const ubyte> data,
     ZipCompressionMethod method,
@@ -690,7 +690,7 @@ public class ZipArchive {
    * @param name Identifier or name.
    * @param text Input text string.
    */
-  public void addTextEntry(string name, string text) {
+  void addTextEntry(string name, string text) {
     addEntry(name, text.toBytes(), ZipCompressionMethod.DEFLATE, CompressionLevel.DEFAULT, SystemTime.now(), "");
   }
 
@@ -699,7 +699,7 @@ public class ZipArchive {
    *
    * @param name Identifier or name.
    */
-  public void addDirectory(string name) {
+  void addDirectory(string name) {
     addDirectory(name, SystemTime.now(), "");
   }
 
@@ -710,7 +710,7 @@ public class ZipArchive {
    * @param modifiedAt The modified at (`SystemTime`).
    * @param entryComment The entry comment (`string`).
    */
-  public void addDirectory(string name, SystemTime modifiedAt, string entryComment) {
+  void addDirectory(string name, SystemTime modifiedAt, string entryComment) {
     string norm = normalize_zip_name(name, true);
     ZipEntry meta = ZipEntry(
       norm,
@@ -731,13 +731,13 @@ public class ZipArchive {
    * @param name Identifier or name.
    * @return `true` if the operation succeeded or matched, `false` otherwise.
    */
-  public boolean removeEntry(string name) {
+  boolean removeEntry(string name) {
     string norm = normalize_zip_name(name, false);
     if (!records.containsKey(norm)) {
       return false;
     }
     records.remove(norm);
-    for (ulong i = 0ul; i < entryOrder.size(); i++) {
+    for (ulong i = 0; i < entryOrder.size(); i++) {
       if (entryOrder[i] == norm) {
         entryOrder.removeAt(i);
         break;
@@ -752,7 +752,7 @@ public class ZipArchive {
    * @return The resulting `ubyte[]` value.
    * @throws CompressionException If standard ZIP archive supports at most 65534 entries.
    */
-  public ubyte[] toBytes() {
+  ubyte[] toBytes() {
     ulong n = entryOrder.size();
     if (n > 65534ul) {
       throw new CompressionException("Standard ZIP archive supports at most 65534 entries");
@@ -762,13 +762,13 @@ public class ZipArchive {
     ulong[] lfhOffsets = new ulong[n];
 
     // 1. Write Local File Headers + payloads
-    for (ulong i = 0ul; i < n; i++) {
+    for (ulong i = 0; i < n; i++) {
       ZipRecord rec = records.get(entryOrder[i]);
       ZipEntry meta = rec.meta;
       lfhOffsets[i] = out.length;
 
-      ushort dosDate = 0u16;
-      ushort dosTime = 0u16;
+      ushort dosDate = 0;
+      ushort dosTime = 0;
       system_time_to_dos(meta.modifiedAt, &dosDate, &dosTime);
 
       if (meta.name.length > 65535ul) {
@@ -801,12 +801,12 @@ public class ZipArchive {
       throw new CompressionException("Archive exceeds 4 GiB standard ZIP offset limit");
     }
 
-    for (ulong i = 0ul; i < n; i++) {
+    for (ulong i = 0; i < n; i++) {
       ZipRecord rec = records.get(entryOrder[i]);
       ZipEntry meta = rec.meta;
 
-      ushort dosDate = 0u16;
-      ushort dosTime = 0u16;
+      ushort dosDate = 0;
+      ushort dosTime = 0;
       system_time_to_dos(meta.modifiedAt, &dosDate, &dosTime);
 
       if (meta.comment.length > 65535ul) {
@@ -864,7 +864,7 @@ public class ZipArchive {
    *
    * @param path Filesystem path.
    */
-  public void save(Path path) {
+  void save(Path path) {
     save(path, os_fs);
   }
 
@@ -875,7 +875,7 @@ public class ZipArchive {
    * @param fs The fs (`WritableFileSystem`).
    * @throws IllegalArgumentException If writableFileSystem cannot be null.
    */
-  public void save(Path path, WritableFileSystem fs) {
+  void save(Path path, WritableFileSystem fs) {
     if (fs == null) {
       throw new IllegalArgumentException("WritableFileSystem cannot be null");
     }
@@ -887,7 +887,7 @@ public class ZipArchive {
    *
    * @param destDir The dest dir (`Path`).
    */
-  public void extractTo(Path destDir) {
+  void extractTo(Path destDir) {
     extractTo(os_fs, destDir);
   }
 
@@ -899,12 +899,12 @@ public class ZipArchive {
    * @param destDir The dest dir (`Path`).
    * @throws IllegalArgumentException If target WritableFileSystem cannot be null.
    */
-  public void extractTo(WritableFileSystem targetFs, Path destDir) {
+  void extractTo(WritableFileSystem targetFs, Path destDir) {
     if (targetFs == null) {
       throw new IllegalArgumentException("Target WritableFileSystem cannot be null");
     }
     targetFs.mkdirAll(destDir);
-    for (ulong i = 0ul; i < entryOrder.size(); i++) {
+    for (ulong i = 0; i < entryOrder.size(); i++) {
       ZipRecord rec = records.get(entryOrder[i]);
       ZipEntry meta = rec.meta;
       string cleanName = normalize_zip_name(meta.name, meta.isDirectory);
@@ -914,7 +914,7 @@ public class ZipArchive {
 
       string[] segs = split(trimmed, "/");
       Path cur = destDir;
-      for (ulong s = 0ul; s < segs.length; s++) {
+      for (ulong s = 0; s < segs.length; s++) {
         cur = cur.join(segs[s]);
       }
 
@@ -923,7 +923,7 @@ public class ZipArchive {
       } else {
         if (segs.length > 1ul) {
           Path parentDir = destDir;
-          for (ulong s = 0ul; s + 1ul < segs.length; s++) {
+          for (ulong s = 0; s + 1ul < segs.length; s++) {
             parentDir = parentDir.join(segs[s]);
           }
           targetFs.mkdirAll(parentDir);
@@ -938,13 +938,13 @@ public class ZipArchive {
 // ==================== ZipFileSystem (mario.WritableFileSystem) ====================
 
 private class ZipFsNode {
-  public boolean isDir;
-  public ubyte[] data;
-  public SystemTime modifiedAt;
-  public string comment;
-  public ZipCompressionMethod method;
+  boolean isDir;
+  ubyte[] data;
+  SystemTime modifiedAt;
+  string comment;
+  ZipCompressionMethod method;
 
-  public ZipFsNode(
+  ZipFsNode(
     boolean isDir,
     ubyte[] data,
     SystemTime modifiedAt,
@@ -964,7 +964,7 @@ private class ZipFileOutputStream extends ByteArrayOutputStream {
   private string key;
   private boolean appendMode;
 
-  public ZipFileOutputStream(ZipFileSystem zfs, string key, boolean appendMode) {
+  ZipFileOutputStream(ZipFileSystem zfs, string key, boolean appendMode) {
     super();
     this.zfs = zfs;
     this.key = key;
@@ -972,7 +972,7 @@ private class ZipFileOutputStream extends ByteArrayOutputStream {
   }
 
   @Override
-  public synchronized void flush() {
+  synchronized void flush() {
     ensureOpen();
     zfs.commitBytes(key, toByteArray(), appendMode);
     if (appendMode) {
@@ -981,7 +981,7 @@ private class ZipFileOutputStream extends ByteArrayOutputStream {
   }
 
   @Override
-  public synchronized void close() {
+  synchronized void close() {
     if (!isClosed) {
       zfs.commitBytes(key, toByteArray(), appendMode);
       super.close();
@@ -1003,7 +1003,7 @@ private class ZipFileOutputStream extends ByteArrayOutputStream {
  * @see mario.WritableFileSystem
  * @since 0.1.6
  */
-public class ZipFileSystem implements WritableFileSystem, Closeable {
+class ZipFileSystem implements WritableFileSystem, Closeable {
   private HashMap<string, ZipFsNode> nodes;
   private string archiveComment;
   private boolean readOnly;
@@ -1033,22 +1033,22 @@ public class ZipFileSystem implements WritableFileSystem, Closeable {
   }
 
   /** Whether this `ZipFileSystem` is mounted read-only. */
-  public boolean isReadOnly => readOnly;
+  boolean isReadOnly => readOnly;
 
   /** Whether modifications have been made since the last `save()`. */
-  public boolean isDirty => dirty;
+  boolean isDirty => dirty;
 
   /** Whether this `ZipFileSystem` has been closed. */
-  public boolean isClosed => closed;
+  boolean isClosed => closed;
 
   /** Compression level used when serializing modified or new entries. */
-  public CompressionLevel compressionLevel {
+  CompressionLevel compressionLevel {
     get => compLevel;
     set => compLevel = value;
   }
 
   /** Archive-level UTF-8 comment. */
-  public string comment {
+  string comment {
     get => archiveComment;
     set {
       ensureWritable();
@@ -1062,7 +1062,7 @@ public class ZipFileSystem implements WritableFileSystem, Closeable {
    *
    * @return The resulting `ZipFileSystem` value.
    */
-  public static ZipFileSystem inMemory() {
+  static ZipFileSystem inMemory() {
     return new ZipFileSystem(false, false, Path(), null);
   }
 
@@ -1072,7 +1072,7 @@ public class ZipFileSystem implements WritableFileSystem, Closeable {
    * @param data Input byte data.
    * @return The resulting `ZipFileSystem` value.
    */
-  public static ZipFileSystem fromBytes(Slice<const ubyte> data) {
+  static ZipFileSystem fromBytes(Slice<const ubyte> data) {
     ZipFileSystem zfs = new ZipFileSystem(false, false, Path(), null);
     zfs.loadFromArchive(ZipArchive.fromBytes(data));
     return zfs;
@@ -1084,7 +1084,7 @@ public class ZipFileSystem implements WritableFileSystem, Closeable {
    * @param data Input byte data.
    * @return The resulting `ZipFileSystem` value.
    */
-  public static ZipFileSystem fromBytesReadOnly(Slice<const ubyte> data) {
+  static ZipFileSystem fromBytesReadOnly(Slice<const ubyte> data) {
     ZipFileSystem zfs = new ZipFileSystem(true, false, Path(), null);
     zfs.loadFromArchive(ZipArchive.fromBytes(data));
     return zfs;
@@ -1096,7 +1096,7 @@ public class ZipFileSystem implements WritableFileSystem, Closeable {
    * @param path Filesystem path.
    * @return The resulting `ZipFileSystem` value.
    */
-  public static ZipFileSystem open(Path path) {
+  static ZipFileSystem open(Path path) {
     return open(path, os_fs);
   }
 
@@ -1108,7 +1108,7 @@ public class ZipFileSystem implements WritableFileSystem, Closeable {
    * @return The resulting `ZipFileSystem` value.
    * @throws IllegalArgumentException If writableFileSystem cannot be null.
    */
-  public static ZipFileSystem open(Path path, WritableFileSystem fs) {
+  static ZipFileSystem open(Path path, WritableFileSystem fs) {
     if (fs == null) {
       throw new IllegalArgumentException("WritableFileSystem cannot be null");
     }
@@ -1123,7 +1123,7 @@ public class ZipFileSystem implements WritableFileSystem, Closeable {
    * @param path Filesystem path.
    * @return The resulting `ZipFileSystem` value.
    */
-  public static ZipFileSystem openReadOnly(Path path) {
+  static ZipFileSystem openReadOnly(Path path) {
     return openReadOnly(path, os_fs);
   }
 
@@ -1135,7 +1135,7 @@ public class ZipFileSystem implements WritableFileSystem, Closeable {
    * @return The resulting `ZipFileSystem` value.
    * @throws IllegalArgumentException If fileSystem cannot be null.
    */
-  public static ZipFileSystem openReadOnly(Path path, FileSystem fs) {
+  static ZipFileSystem openReadOnly(Path path, FileSystem fs) {
     if (fs == null) {
       throw new IllegalArgumentException("FileSystem cannot be null");
     }
@@ -1150,7 +1150,7 @@ public class ZipFileSystem implements WritableFileSystem, Closeable {
    * @param path Filesystem path.
    * @return The resulting `ZipFileSystem` value.
    */
-  public static ZipFileSystem create(Path path) {
+  static ZipFileSystem create(Path path) {
     return create(path, os_fs);
   }
 
@@ -1162,7 +1162,7 @@ public class ZipFileSystem implements WritableFileSystem, Closeable {
    * @return The resulting `ZipFileSystem` value.
    * @throws IllegalArgumentException If writableFileSystem cannot be null.
    */
-  public static ZipFileSystem create(Path path, WritableFileSystem fs) {
+  static ZipFileSystem create(Path path, WritableFileSystem fs) {
     if (fs == null) {
       throw new IllegalArgumentException("WritableFileSystem cannot be null");
     }
@@ -1174,7 +1174,7 @@ public class ZipFileSystem implements WritableFileSystem, Closeable {
   private void loadFromArchive(ZipArchive archive) {
     archiveComment = archive.comment;
     ZipEntry[] list = archive.entries();
-    for (ulong i = 0ul; i < list.length; i++) {
+    for (ulong i = 0; i < list.length; i++) {
       ZipEntry e = list[i];
       string key = "/" + (ends_with(e.name, "/") ? slice_bytes(e.name, 0ul, e.name.length - 1ul) : e.name);
       ensureAncestorDirs(key, e.modifiedAt);
@@ -1195,7 +1195,7 @@ public class ZipFileSystem implements WritableFileSystem, Closeable {
     }
     string[] segs = Path(parent).parts();
     StringBuilder cur = new StringBuilder();
-    for (ulong i = 0ul; i < segs.length; i++) {
+    for (ulong i = 0; i < segs.length; i++) {
       cur.append('/');
       cur.append(segs[i]);
       string k = cur.toString();
@@ -1226,7 +1226,7 @@ public class ZipFileSystem implements WritableFileSystem, Closeable {
     string anchored = raw.buffer[0] == 47u8 ? raw : "/\{raw}";
     string[] segs = Path(anchored).parts();
     ArrayList<string> stack = new ArrayList<string>();
-    for (ulong i = 0ul; i < segs.length; i++) {
+    for (ulong i = 0; i < segs.length; i++) {
       string s = segs[i];
       if (s == "." || s.length == 0ul) continue;
       if (s == "..") {
@@ -1237,7 +1237,7 @@ public class ZipFileSystem implements WritableFileSystem, Closeable {
     }
     if (stack.isEmpty()) return "/";
     StringBuilder sb = new StringBuilder();
-    for (ulong i = 0ul; i < stack.size(); i++) {
+    for (ulong i = 0; i < stack.size(); i++) {
       sb.append('/');
       sb.append(stack[i]);
     }
@@ -1296,13 +1296,13 @@ public class ZipFileSystem implements WritableFileSystem, Closeable {
   }
 
   @Override
-  public synchronized boolean exists(Path path) {
+  synchronized boolean exists(Path path) {
     ensureOpen();
     return nodes.containsKey(canonicalKey(path));
   }
 
   @Override
-  public synchronized FileStat stat(Path path) {
+  synchronized FileStat stat(Path path) {
     ensureOpen();
     string key = canonicalKey(path);
     Maybe<ZipFsNode> found = nodes.tryGet(key);
@@ -1321,7 +1321,7 @@ public class ZipFileSystem implements WritableFileSystem, Closeable {
   }
 
   @Override
-  public synchronized DirEntry[] list(Path dir) {
+  synchronized DirEntry[] list(Path dir) {
     ensureOpen();
     string key = canonicalKey(dir);
     Maybe<ZipFsNode> found = nodes.tryGet(key);
@@ -1330,7 +1330,7 @@ public class ZipFileSystem implements WritableFileSystem, Closeable {
     }
     ArrayList<DirEntry> out = new ArrayList<DirEntry>();
     string[] keys = nodes.keys();
-    for (ulong i = 0ul; i < keys.length; i++) {
+    for (ulong i = 0; i < keys.length; i++) {
       string k = keys[i];
       if (k == "/") continue;
       if (parentKeyOf(k) == key) {
@@ -1342,7 +1342,7 @@ public class ZipFileSystem implements WritableFileSystem, Closeable {
   }
 
   @Override
-  public synchronized InputStream openRead(Path path) {
+  synchronized InputStream openRead(Path path) {
     ensureOpen();
     string key = canonicalKey(path);
     Maybe<ZipFsNode> found = nodes.tryGet(key);
@@ -1361,7 +1361,7 @@ public class ZipFileSystem implements WritableFileSystem, Closeable {
   }
 
   @Override
-  public synchronized OutputStream openWrite(Path path, FileOpenMode mode) {
+  synchronized OutputStream openWrite(Path path, FileOpenMode mode) {
     ensureWritable();
     string key = canonicalKey(path);
     if (key == "/") {
@@ -1396,7 +1396,7 @@ public class ZipFileSystem implements WritableFileSystem, Closeable {
   }
 
   @Override
-  public synchronized void mkdir(Path dir) {
+  synchronized void mkdir(Path dir) {
     ensureWritable();
     string key = canonicalKey(dir);
     if (nodes.containsKey(key)) {
@@ -1412,7 +1412,7 @@ public class ZipFileSystem implements WritableFileSystem, Closeable {
   }
 
   @Override
-  public synchronized void mkdirAll(Path dir) {
+  synchronized void mkdirAll(Path dir) {
     ensureWritable();
     string key = canonicalKey(dir);
     if (key == "/") return;
@@ -1424,7 +1424,7 @@ public class ZipFileSystem implements WritableFileSystem, Closeable {
     string[] segs = Path(key).parts();
     StringBuilder cur = new StringBuilder();
     SystemTime now = SystemTime.now();
-    for (ulong i = 0ul; i < segs.length; i++) {
+    for (ulong i = 0; i < segs.length; i++) {
       cur.append('/');
       cur.append(segs[i]);
       string k = cur.toString();
@@ -1441,7 +1441,7 @@ public class ZipFileSystem implements WritableFileSystem, Closeable {
   }
 
   @Override
-  public synchronized void delete(Path path) {
+  synchronized void delete(Path path) {
     ensureWritable();
     string key = canonicalKey(path);
     if (key == "/") {
@@ -1453,7 +1453,7 @@ public class ZipFileSystem implements WritableFileSystem, Closeable {
     }
     if (found.unwrap().isDir) {
       string[] keys = nodes.keys();
-      for (ulong i = 0ul; i < keys.length; i++) {
+      for (ulong i = 0; i < keys.length; i++) {
         if (keys[i] != "/" && parentKeyOf(keys[i]) == key) {
           throw new IOException("Directory is not empty: \{path}");
         }
@@ -1464,7 +1464,7 @@ public class ZipFileSystem implements WritableFileSystem, Closeable {
   }
 
   @Override
-  public synchronized void rename(Path from, Path to) {
+  synchronized void rename(Path from, Path to) {
     ensureWritable();
     string srcKey = canonicalKey(from);
     string dstKey = canonicalKey(to);
@@ -1492,18 +1492,18 @@ public class ZipFileSystem implements WritableFileSystem, Closeable {
     string prefix = "\{srcKey}/";
     string[] keys = nodes.keys();
     ArrayList<string> toMove = new ArrayList<string>();
-    for (ulong i = 0ul; i < keys.length; i++) {
+    for (ulong i = 0; i < keys.length; i++) {
       string k = keys[i];
       if (k == srcKey || starts_with(k, prefix)) {
         toMove.add(k);
       }
     }
     ArrayList<ZipFsNode> movedNodes = new ArrayList<ZipFsNode>();
-    for (ulong i = 0ul; i < toMove.size(); i++) {
+    for (ulong i = 0; i < toMove.size(); i++) {
       movedNodes.add(nodes.get(toMove[i]));
       nodes.remove(toMove[i]);
     }
-    for (ulong i = 0ul; i < toMove.size(); i++) {
+    for (ulong i = 0; i < toMove.size(); i++) {
       string oldK = toMove[i];
       string newK = oldK == srcKey ? dstKey : "\{dstKey}\{slice_bytes(oldK, srcKey.length, oldK.length)}";
       nodes.put(newK, movedNodes[i]);
@@ -1516,13 +1516,13 @@ public class ZipFileSystem implements WritableFileSystem, Closeable {
    *
    * @return The resulting `ZipArchive` value.
    */
-  public synchronized ZipArchive toArchive() {
+  synchronized ZipArchive toArchive() {
     ensureOpen();
     ZipArchive archive = ZipArchive.create();
     archive.comment = archiveComment;
     string[] keys = nodes.keys();
     // Emit directories first, then files (deterministic cleanly structured ZIP)
-    for (ulong i = 0ul; i < keys.length; i++) {
+    for (ulong i = 0; i < keys.length; i++) {
       string k = keys[i];
       if (k == "/") continue;
       ZipFsNode n = nodes.get(k);
@@ -1531,7 +1531,7 @@ public class ZipFileSystem implements WritableFileSystem, Closeable {
         archive.addDirectory(entryName, n.modifiedAt, n.comment);
       }
     }
-    for (ulong i = 0ul; i < keys.length; i++) {
+    for (ulong i = 0; i < keys.length; i++) {
       string k = keys[i];
       if (k == "/") continue;
       ZipFsNode n = nodes.get(k);
@@ -1548,7 +1548,7 @@ public class ZipFileSystem implements WritableFileSystem, Closeable {
    *
    * @return The resulting `ubyte[]` value.
    */
-  public synchronized ubyte[] toBytes() {
+  synchronized ubyte[] toBytes() {
     return toArchive().toBytes();
   }
 
@@ -1557,7 +1557,7 @@ public class ZipFileSystem implements WritableFileSystem, Closeable {
    *
    * @throws IOException If in-memory ZipFileSystem has no backing path; use save(Path) or toBytes().
    */
-  public synchronized void save() {
+  synchronized void save() {
     ensureWritable();
     if (!hasBackingPath || backingFs == null) {
       throw new IOException("In-memory ZipFileSystem has no backing path; use save(Path) or toBytes()");
@@ -1571,7 +1571,7 @@ public class ZipFileSystem implements WritableFileSystem, Closeable {
    *
    * @param path Filesystem path.
    */
-  public synchronized void save(Path path) {
+  synchronized void save(Path path) {
     save(path, os_fs);
   }
 
@@ -1582,7 +1582,7 @@ public class ZipFileSystem implements WritableFileSystem, Closeable {
    * @param fs The fs (`WritableFileSystem`).
    * @throws IllegalArgumentException If writableFileSystem cannot be null.
    */
-  public synchronized void save(Path path, WritableFileSystem fs) {
+  synchronized void save(Path path, WritableFileSystem fs) {
     ensureOpen();
     if (fs == null) {
       throw new IllegalArgumentException("WritableFileSystem cannot be null");
@@ -1598,7 +1598,7 @@ public class ZipFileSystem implements WritableFileSystem, Closeable {
    * modified (`isDirty`), automatically flushes changes via `save()` first.
    */
   @Override
-  public synchronized void close() {
+  synchronized void close() {
     if (closed) {
       return;
     }

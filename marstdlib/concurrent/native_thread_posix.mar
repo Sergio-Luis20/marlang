@@ -2,14 +2,14 @@
 import parent concurrent;
 
 internal struct PosixPollFdConc {
-  public int fd;
-  public short events;
-  public short revents;
+  int fd;
+  short events;
+  short revents;
 }
 
 private struct PosixPipeEvent {
-  public int readFd;
-  public int writeFd;
+  int readFd;
+  int writeFd;
 }
 
 private extern int pthread_create(ulong* thread, const void* attr, void*(void*) start_routine, void* arg);
@@ -38,7 +38,7 @@ private void* posix_thread_trampoline(void* rawArg) {
 }
 
 @Actual internal long native_thread_spawn(ulong slotId) {
-  ulong tid = 0ul;
+  ulong tid = 0;
   int rc = pthread_create(&tid, null, posix_thread_trampoline, (void*) slotId);
   if (rc != 0) {
     throw new AllocationException("Failed to create OS thread (pthread_create rc=\{rc})");

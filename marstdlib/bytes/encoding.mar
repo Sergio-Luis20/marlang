@@ -15,7 +15,7 @@ private string hex_encode_impl(Slice<const ubyte> data, string alphabet) {
   ubyte[] out = new ubyte[data.length * 2ul];
   const ubyte* src = data.buffer;
   const ubyte* digits = alphabet.buffer;
-  for (ulong i = 0ul; i < data.length; i++) {
+  for (ulong i = 0; i < data.length; i++) {
     uint b = (uint) src[i];
     out[i * 2ul] = digits[(ulong) (b >> 4u32)];
     out[i * 2ul + 1ul] = digits[(ulong) (b & 0x0Fu32)];
@@ -55,7 +55,7 @@ ubyte[] hex_decode(string hex) {
   ulong outLen = hex.length >> 1ul;
   ubyte[] out = new ubyte[outLen];
   const ubyte* src = hex.buffer;
-  for (ulong i = 0ul; i < outLen; i++) {
+  for (ulong i = 0; i < outLen; i++) {
     int hi = decode_hex_nibble(src[i * 2ul]);
     int lo = decode_hex_nibble(src[i * 2ul + 1ul]);
     if (hi < 0 || lo < 0) {
@@ -87,10 +87,10 @@ private string base64_encode_impl(Slice<const ubyte> data, string alphabet, bool
   ubyte[] out = new ubyte[outLen];
   const ubyte* src = data.buffer;
   const ubyte* tbl = alphabet.buffer;
-  ulong si = 0ul;
-  ulong di = 0ul;
+  ulong si = 0;
+  ulong di = 0;
 
-  for (ulong g = 0ul; g < fullGroups; g++) {
+  for (ulong g = 0; g < fullGroups; g++) {
     uint triple = (((uint) src[si]) << 16u32)
       | (((uint) src[si + 1ul]) << 8u32)
       | ((uint) src[si + 2ul]);
@@ -160,7 +160,7 @@ private ubyte[] base64_decode_impl(string encoded, boolean urlSafe, boolean requ
   const ubyte* src = encoded.buffer;
 
   // Strip trailing '=' padding while validating structure
-  ulong pad = 0ul;
+  ulong pad = 0;
   if (len >= 1ul && src[len - 1ul] == 61u8) {
     pad++;
     if (len >= 2ul && src[len - 2ul] == 61u8) {
@@ -189,10 +189,10 @@ private ubyte[] base64_decode_impl(string encoded, boolean urlSafe, boolean requ
   ulong fullQuads = dataChars >> 2ul;
   ulong outLen = fullQuads * 3ul + (remChars == 2ul ? 1ul : (remChars == 3ul ? 2ul : 0ul));
   ubyte[] out = new ubyte[outLen];
-  ulong si = 0ul;
-  ulong di = 0ul;
+  ulong si = 0;
+  ulong di = 0;
 
-  for (ulong q = 0ul; q < fullQuads; q++) {
+  for (ulong q = 0; q < fullQuads; q++) {
     int c0 = decode_base64_char(src[si], urlSafe);
     int c1 = decode_base64_char(src[si + 1ul], urlSafe);
     int c2 = decode_base64_char(src[si + 2ul], urlSafe);

@@ -1,0 +1,380 @@
+import parent audio;
+
+internal float audio_clamp_unit(float v) {
+  if (v != v) return 0.0f; // NaN -> silence
+  if (v < -1.0f) return -1.0f;
+  if (v > 1.0f) return 1.0f;
+  return v;
+}
+
+internal ulong audio_checked_byte_size(AudioFormat format, ulong frameCount) {
+  ulong fSize = format.frameSize;
+  if (frameCount > 0x7FFF_FFFF_FFFF_FFFFul / fSize) {
+    throw new AudioException("AudioBuffer byte size overflow for \{frameCount} frames");
+  }
+  return frameCount * fSize;
+}
+
+/**
+ * Pure, format-agnostic in-memory interleaved PCM/float audio buffer.
+ *
+ * `AudioBuffer` carries no knowledge of WAV, FLAC, Opus, or OS audio drivers —
+ * codecs implement `AudioCodec` to decode into or encode from `AudioBuffer`.
+ *
+ * @see AudioFormat
+ * @see AudioSampleFormat
+ * @see AudioCodec
+ * @since 0.1.7
+ */
+class AudioBuffer implements Cloneable {
+  private AudioFormat fmt;
+  private ubyte[] rawData;
+  private ulong frames;
+
+  /**
+   * Allocates an `AudioBuffer` containing `frameCount` frames of silence
+   * (`0x80` bytes for `PCM_U8`, `0x00` bytes for signed PCM and IEEE float).
+   */
+  AudioBuffer(AudioFormat format, ulong frameCount) {
+    ulong totalBytes = audio_checked_byte_size(format, frameCount);
+    this.fmt = format;
+    this.frames = frameCount;
+    ubyte[] buf = new ubyte[totalBytes];
+    ubyte silence = format.sampleFormat == AudioSampleFormat.PCM_U8 ? 128u8 : 0u8;
+    for (ulong i = 0; i < totalBytes; i++) {
+      buf[i] = silence;
+    }
+    this.rawData = buf;
+  }
+
+  private AudioBuffer(AudioFormat format, ulong frameCount, ubyte[] ownedBytes, boolean trusted) {
+    this.fmt = format;
+    this.frames = frameCount;
+    this.rawData = ownedBytes;
+  }
+
+  /**
+   * Wraps an existing interleaved raw byte buffer without copying.
+   *
+   * @throws AudioException If `rawBytes.length` is not an exact multiple of `format.frameSize`.
+   */
+  static AudioBuffer fromBytes(AudioFormat format, ubyte[] rawBytes) {
+    ulong fSize = format.frameSize;
+    if ((rawBytes.length % fSize) != 0ul) {
+      throw new AudioException("Audio byte buffer length (\{rawBytes.length}) is not aligned to frame size (\{fSize})");
+    }
+    return new AudioBuffer(format, rawBytes.length / fSize, rawBytes, true);
+  }
+
+  /** Creates a `FLOAT_32` `AudioBuffer` from interleaved floating-point samples. */
+  static AudioBuffer fromFloatSamples(uint sampleRate, ushort channels, float[] interleaved) {
+    AudioFormat format = AudioFormat(sampleRate, channels, AudioSampleFormat.FLOAT_32);
+    if ((interleaved.length % (ulong) channels) != 0ul) {
+      throw new AudioException("Interleaved sample count (\{interleaved.length}) is not a multiple of channels (\{channels})");
+    }
+    ulong frameCnt = interleaved.length / (ulong) channels;
+    ubyte[] raw = new ubyte[interleaved.length * 4ul];
+    for (var i, var s : interleaved) {
+      write_f32_le(raw.buffer + i * 4ul, s);
+    }
+    return new AudioBuffer(format, frameCnt, raw, true);
+  }
+
+  /** Creates a `PCM_I16` `AudioBuffer` from interleaved 16-bit signed PCM samples. */
+  static AudioBuffer fromInt16Samples(uint sampleRate, ushort channels, short[] interleaved) {
+    AudioFormat format = AudioFormat(sampleRate, channels, AudioSampleFormat.PCM_I16);
+    if ((interleaved.length % (ulong) channels) != 0ul) {
+      throw new AudioException("Interleaved sample count (\{interleaved.length}) is not a multiple of channels (\{channels})");
+    }
+    ulong frameCnt = interleaved.length / (ulong) channels;
+    ubyte[] raw = new ubyte[interleaved.length * 2ul];
+    for (var i, var s : interleaved) {
+      write_i16_le(raw.buffer + i * 2ul, s);
+    }
+    return new AudioBuffer(format, frameCnt, raw, true);
+  }
+
+  // -------------------- Properties --------------------
+
+  AudioFormat format => fmt;
+  uint sampleRate => fmt.sampleRate;
+  ushort channels => fmt.channels;
+  AudioSampleFormat sampleFormat => fmt.sampleFormat;
+
+  /** Number of multi-channel audio frames in this buffer. */
+  ulong frameCount => frames;
+
+  /** Total number of individual channel samples (`frameCount * channels`). */
+  ulong sampleCount => frames * (ulong) fmt.channels;
+
+  /** Total byte length of `data`. */
+  ulong byteLength => rawData.length;
+
+  /** Contiguous interleaved little-endian sample byte buffer (zero-copy via `.buffer`). */
+  ubyte[] data => rawData;
+
+  /** Playback duration in seconds. */
+  double durationSeconds => (double) frames / (double) fmt.sampleRate;
+
+  /** Playback duration as a `time.Duration`. */
+  Duration duration {
+    get {
+      long nanos = (long) (((double) frames * 1000000000.0) / (double) fmt.sampleRate + 0.5);
+      return Duration.ofNanos(nanos);
+    }
+  }
+
+  // -------------------- Normalized Sample Access --------------------
+
+  private ulong sampleByteOffset(ulong frame, ushort channel) {
+    if (frame >= frames) {
+      throw new IndexOutOfBoundsException("Audio frame \{frame} out of bounds (frameCount=\{frames})");
+    }
+    if (channel >= fmt.channels) {
+      throw new IndexOutOfBoundsException("Audio channel \{channel} out of bounds (channels=\{fmt.channels})");
+    }
+    return (frame * (ulong) fmt.channels + (ulong) channel) * fmt.sampleFormat.bytesPerSample;
+  }
+
+  /** Reads the sample at `(frame, channel)` normalized to `[-1.0, 1.0]`. */
+  float getSampleFloat(ulong frame, ushort channel) {
+    ulong off = sampleByteOffset(frame, channel);
+    switch (fmt.sampleFormat) {
+      case PCM_U8: {
+        int centered = (int) rawData[off] - 128;
+        return (float) ((double) centered / 128.0);
+      }
+      case PCM_I16: {
+        short s = read_i16_le(rawData.buffer + off);
+        return (float) ((double) s / 32768.0);
+      }
+      case PCM_I24: {
+        int v = (int) rawData[off]
+            | ((int) rawData[off + 1ul] << 8)
+            | ((int) rawData[off + 2ul] << 16);
+        if ((v & 0x0080_0000) != 0) {
+          v = v | (int) 0xFF00_0000u32; // sign-extend 24-bit to 32-bit
+        }
+        return (float) ((double) v / 8388608.0);
+      }
+      case PCM_I32: {
+        int v = read_i32_le(rawData.buffer + off);
+        return (float) ((double) v / 2147483648.0);
+      }
+      case FLOAT_32:
+        return read_f32_le(rawData.buffer + off);
+    }
+  }
+
+  /** Writes a normalized `[-1.0, 1.0]` sample at `(frame, channel)`, converting to `sampleFormat`. */
+  void setSampleFloat(ulong frame, ushort channel, float value) {
+    ulong off = sampleByteOffset(frame, channel);
+    switch (fmt.sampleFormat) {
+      case PCM_U8: {
+        float c = audio_clamp_unit(value);
+        int q = (int) ((double) c * 127.0 + 128.5);
+        if (q < 0) q = 0;
+        else if (q > 255) q = 255;
+        rawData[off] = (ubyte) q;
+        break;
+      }
+      case PCM_I16: {
+        float c = audio_clamp_unit(value);
+        double scaled = (double) c * 32767.0;
+        long q = (long) (scaled >= 0.0 ? (scaled + 0.5) : (scaled - 0.5));
+        if (q < -32768l) q = -32768l;
+        else if (q > 32767l) q = 32767l;
+        write_i16_le(rawData.buffer + off, (short) q);
+        break;
+      }
+      case PCM_I24: {
+        float c = audio_clamp_unit(value);
+        double scaled = (double) c * 8388607.0;
+        long q = (long) (scaled >= 0.0 ? (scaled + 0.5) : (scaled - 0.5));
+        if (q < -8388608l) q = -8388608l;
+        else if (q > 8388607l) q = 8388607l;
+        uint u = (uint) (int) q;
+        rawData[off]       = (ubyte) (u & 0xFFu32);
+        rawData[off + 1ul] = (ubyte) ((u >> 8u32) & 0xFFu32);
+        rawData[off + 2ul] = (ubyte) ((u >> 16u32) & 0xFFu32);
+        break;
+      }
+      case PCM_I32: {
+        float c = audio_clamp_unit(value);
+        double scaled = (double) c * 2147483647.0;
+        long q = (long) (scaled >= 0.0 ? (scaled + 0.5) : (scaled - 0.5));
+        if (q < -2147483648l) q = -2147483648l;
+        else if (q > 2147483647l) q = 2147483647l;
+        write_i32_le(rawData.buffer + off, (int) q);
+        break;
+      }
+      case FLOAT_32:
+        write_f32_le(rawData.buffer + off, value != value ? 0.0f : value);
+        break;
+    }
+  }
+
+  /** Exports all interleaved samples as normalized `float[]` (`[-1.0, 1.0]`). */
+  float[] toFloatSamples() {
+    ulong total = sampleCount;
+    float[] out = new float[total];
+    ulong idx = 0;
+    for (ulong f = 0; f < frames; f++) {
+      for (ushort ch = 0; ch < fmt.channels; ch++) {
+        out[idx] = getSampleFloat(f, ch);
+        idx++;
+      }
+    }
+    return out;
+  }
+
+  /** Exports all interleaved samples as signed 16-bit PCM (`short[]`). */
+  short[] toInt16Samples() {
+    ulong total = sampleCount;
+    short[] out = new short[total];
+    if (fmt.sampleFormat == AudioSampleFormat.PCM_I16) {
+      for (ulong i = 0; i < total; i++) {
+        out[i] = read_i16_le(rawData.buffer + i * 2ul);
+      }
+      return out;
+    }
+    ulong idx = 0;
+    for (ulong f = 0; f < frames; f++) {
+      for (ushort ch = 0; ch < fmt.channels; ch++) {
+        double scaled = (double) audio_clamp_unit(getSampleFloat(f, ch)) * 32767.0;
+        long q = (long) (scaled >= 0.0 ? (scaled + 0.5) : (scaled - 0.5));
+        if (q < -32768l) q = -32768l;
+        else if (q > 32767l) q = 32767l;
+        out[idx] = (short) q;
+        idx++;
+      }
+    }
+    return out;
+  }
+
+  // -------------------- Pure DSP / Buffer Utilities --------------------
+
+  /** Returns a new `AudioBuffer` converted to `targetFormat` (preserving sample rate and channels). */
+  AudioBuffer convertTo(AudioSampleFormat targetFormat) {
+    if (targetFormat == fmt.sampleFormat) {
+      return clone();
+    }
+    AudioBuffer out = new AudioBuffer(AudioFormat(fmt.sampleRate, fmt.channels, targetFormat), frames);
+    for (ulong f = 0; f < frames; f++) {
+      for (ushort ch = 0; ch < fmt.channels; ch++) {
+        out.setSampleFloat(f, ch, getSampleFloat(f, ch));
+      }
+    }
+    return out;
+  }
+
+  /** Downmixes all channels by averaging them into a 1-channel (mono) `AudioBuffer`. */
+  AudioBuffer toMono() {
+    if (fmt.channels == 1u16) {
+      return clone();
+    }
+    AudioBuffer out = new AudioBuffer(AudioFormat(fmt.sampleRate, 1u16, fmt.sampleFormat), frames);
+    double invCh = 1.0 / (double) fmt.channels;
+    for (ulong f = 0; f < frames; f++) {
+      double acc = 0.0;
+      for (ushort ch = 0; ch < fmt.channels; ch++) {
+        acc += (double) getSampleFloat(f, ch);
+      }
+      out.setSampleFloat(f, 0u16, (float) (acc * invCh));
+    }
+    return out;
+  }
+
+  /** Extracts `[startFrame, startFrame + count)` into a newly allocated `AudioBuffer`. */
+  AudioBuffer sliceFrames(ulong startFrame, ulong count) {
+    if (startFrame > frames || count > frames - startFrame) {
+      throw new IndexOutOfBoundsException("Frame slice [\{startFrame}, \{startFrame + count}) exceeds frameCount \{frames}");
+    }
+    ulong fSize = fmt.frameSize;
+    ulong byteLen = count * fSize;
+    ubyte[] out = new ubyte[byteLen];
+    if (byteLen > 0ul) {
+      mem.copy((void*) out.buffer, (const void*) (rawData.buffer + startFrame * fSize), byteLen);
+    }
+    return new AudioBuffer(fmt, count, out, true);
+  }
+
+  /** Computes the maximum absolute sample amplitude across the entire buffer. */
+  float peakAmplitude() {
+    float peak = 0.0f;
+    for (ulong f = 0; f < frames; f++) {
+      for (ushort ch = 0; ch < fmt.channels; ch++) {
+        float v = getSampleFloat(f, ch);
+        if (v < 0.0f) v = -v;
+        if (v > peak) peak = v;
+      }
+    }
+    return peak;
+  }
+
+  /** Computes the root-mean-square (RMS) amplitude across all samples. */
+  float rmsAmplitude() {
+    ulong total = sampleCount;
+    if (total == 0ul) return 0.0f;
+    double sumSq = 0.0;
+    for (ulong f = 0; f < frames; f++) {
+      for (ushort ch = 0; ch < fmt.channels; ch++) {
+        double v = (double) getSampleFloat(f, ch);
+        sumSq += v * v;
+      }
+    }
+    return (float) sqrt(sumSq / (double) total);
+  }
+
+  /** Multiplies all samples in-place by linear scalar `gain`. */
+  void applyGain(float gain) {
+    for (ulong f = 0; f < frames; f++) {
+      for (ushort ch = 0; ch < fmt.channels; ch++) {
+        setSampleFloat(f, ch, getSampleFloat(f, ch) * gain);
+      }
+    }
+  }
+
+  /** Mixes `other` (scaled by `gain`) additively into `this` starting at `dstStartFrame`. */
+  void mixIn(AudioBuffer other, ulong dstStartFrame, float gain) {
+    if (other == null) throw new NullPointerException("other AudioBuffer must not be null.");
+    if (other.fmt.sampleRate != fmt.sampleRate || other.fmt.channels != fmt.channels) {
+      throw new AudioException("Cannot mix incompatible audio formats (\{fmt} vs \{other.fmt})");
+    }
+    if (dstStartFrame >= frames) return;
+    ulong copyFrames = other.frames;
+    if (copyFrames > frames - dstStartFrame) {
+      copyFrames = frames - dstStartFrame;
+    }
+    for (ulong f = 0; f < copyFrames; f++) {
+      for (ushort ch = 0; ch < fmt.channels; ch++) {
+        float mixed = getSampleFloat(dstStartFrame + f, ch) + other.getSampleFloat(f, ch) * gain;
+        setSampleFloat(dstStartFrame + f, ch, mixed);
+      }
+    }
+  }
+
+  @Override
+  AudioBuffer clone() {
+    ubyte[] copy = new ubyte[rawData.length];
+    if (rawData.length > 0ul) {
+      mem.copy((void*) copy.buffer, (const void*) rawData.buffer, rawData.length);
+    }
+    return new AudioBuffer(fmt, frames, copy, true);
+  }
+
+  @Override
+  boolean equals(object other) {
+    if (this === other) return true;
+    if (!(other is AudioBuffer o)) return false;
+    if (!fmt.equals(o.fmt) || frames != o.frames || rawData.length != o.rawData.length) return false;
+    for (ulong i = 0; i < rawData.length; i++) {
+      if (rawData[i] != o.rawData[i]) return false;
+    }
+    return true;
+  }
+
+  string toString() {
+    return "AudioBuffer(\{frames} frames, \{fmt})";
+  }
+}

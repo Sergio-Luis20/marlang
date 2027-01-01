@@ -9,14 +9,14 @@ import parent mario;
  * @see StringReader
  * @since 0.1.2
  */
-public abstract class Reader implements Closeable, TextSource {
+abstract class Reader implements Closeable, TextSource {
   /** Unicode Replacement Character (`U+FFFD`) emitted for malformed byte sequences. */
-  public static const char REPLACEMENT_CHAR = Charset.REPLACEMENT_CHAR;
+  static const char REPLACEMENT_CHAR = Charset.REPLACEMENT_CHAR;
 
   protected boolean closed;
 
   /** Whether this reader has already been closed. */
-  public boolean isClosed => closed;
+  boolean isClosed => closed;
 
   protected void ensureOpen() {
     if (closed) {
@@ -30,7 +30,7 @@ public abstract class Reader implements Closeable, TextSource {
    * @return The next Unicode scalar value, or `null` on end-of-stream (EOF).
    * @throws IOException If the reader is closed or an I/O error occurs.
    */
-  public abstract char? read();
+  abstract char? read();
 
   /**
    * Reads up to `length` characters into the memory region starting at `ptr + offset`.
@@ -42,7 +42,7 @@ public abstract class Reader implements Closeable, TextSource {
    * @throws IllegalArgumentException If `ptr` is `null` and `length > 0`.
    * @throws IOException If the reader is closed or an I/O error occurs.
    */
-  public synchronized ulong read(char* ptr, ulong offset, ulong length) {
+  synchronized ulong read(char* ptr, ulong offset, ulong length) {
     ensureOpen();
     if (length == 0) {
       return 0;
@@ -69,7 +69,7 @@ public abstract class Reader implements Closeable, TextSource {
    * @param length Number of elements or bytes.
    * @return The resulting `ulong` value.
    */
-  public synchronized ulong read(char* ptr, ulong length) {
+  synchronized ulong read(char* ptr, ulong length) {
     return read(ptr, 0, length);
   }
 
@@ -79,7 +79,7 @@ public abstract class Reader implements Closeable, TextSource {
    * @param buffer Target buffer.
    * @return The resulting `ulong` value.
    */
-  public synchronized ulong read(char[] buffer) {
+  synchronized ulong read(char[] buffer) {
     return read((char*) buffer.buffer, 0, buffer.length);
   }
 
@@ -89,7 +89,7 @@ public abstract class Reader implements Closeable, TextSource {
    * @param buffer Target buffer.
    * @return The resulting `ulong` value.
    */
-  public synchronized ulong read(Slice<char> buffer) {
+  synchronized ulong read(Slice<char> buffer) {
     return read((char*) buffer.buffer, 0, buffer.length);
   }
 
@@ -99,7 +99,7 @@ public abstract class Reader implements Closeable, TextSource {
    * @return The line content without line terminator, or `null` if EOF was reached before any character.
    * @throws IOException If the reader is closed or an I/O error occurs.
    */
-  public synchronized string? readLine() {
+  synchronized string? readLine() {
     ensureOpen();
     char? first = read();
     if (first == null) {
@@ -126,7 +126,7 @@ public abstract class Reader implements Closeable, TextSource {
    * @return Remaining text (empty string if already at EOF).
    * @throws IOException If the reader is closed or an I/O error occurs.
    */
-  public synchronized string readAll() {
+  synchronized string readAll() {
     ensureOpen();
     StringWriter acc = new StringWriter(256ul);
     transferTo(acc);
@@ -140,7 +140,7 @@ public abstract class Reader implements Closeable, TextSource {
    * @return Actual number of characters skipped.
    * @throws IOException If the reader is closed or an I/O error occurs.
    */
-  public synchronized ulong skip(ulong count) {
+  synchronized ulong skip(ulong count) {
     ensureOpen();
     ulong skipped = 0;
     while (skipped < count) {
@@ -162,10 +162,10 @@ public abstract class Reader implements Closeable, TextSource {
    * @throws NullPointerException If `out` is `null`.
    * @throws IOException If either stream is closed or an I/O error occurs.
    */
-  public synchronized ulong transferTo(Writer out) {
+  synchronized ulong transferTo(Writer out) {
     ensureOpen();
     not_null(out, "out");
-    char[] chunk = new char[2048ul];
+    char[] chunk = new char[2048];
     ulong transferred = 0;
     while (true) {
       ulong n = read(chunk);
@@ -186,7 +186,7 @@ public abstract class Reader implements Closeable, TextSource {
    * @throws IOException If closing fails.
    */
   @Override
-  public abstract void close();
+  abstract void close();
 }
 
 /**
@@ -199,14 +199,14 @@ public abstract class Reader implements Closeable, TextSource {
  * @see InputStream
  * @since 0.1.2
  */
-public class InputStreamReader extends Reader {
+class InputStreamReader extends Reader {
   protected InputStream in;
   protected Charset cs;
   private ByteReader byteReader;
   private char? pushedChar;
 
   /** Character encoding used by this reader. */
-  public Charset charset => cs;
+  Charset charset => cs;
 
   /**
    * Creates a UTF-8 reader wrapping the given `InputStream`.
@@ -214,7 +214,7 @@ public class InputStreamReader extends Reader {
    * @param in Source byte stream.
    * @throws NullPointerException If `in` is `null`.
    */
-  public InputStreamReader(InputStream in) {
+  InputStreamReader(InputStream in) {
     this(in, Charset.UTF_8);
   }
 
@@ -225,7 +225,7 @@ public class InputStreamReader extends Reader {
    * @param charset Character encoding to decode bytes with.
    * @throws NullPointerException If `in` or `charset` is `null`.
    */
-  public InputStreamReader(InputStream in, Charset charset) {
+  InputStreamReader(InputStream in, Charset charset) {
     this.in = not_null(in, "in");
     this.cs = not_null(charset, "charset");
     this.byteReader = new ByteReader(this.in);
@@ -234,7 +234,7 @@ public class InputStreamReader extends Reader {
   }
 
   @Override
-  public synchronized char? read() {
+  synchronized char? read() {
     ensureOpen();
     if (pushedChar != null) {
       char c = pushedChar!;
@@ -259,7 +259,7 @@ public class InputStreamReader extends Reader {
    * @throws IllegalArgumentException If destination character pointer cannot be null.
    */
   @Override
-  public synchronized ulong read(char* ptr, ulong offset, ulong length) {
+  synchronized ulong read(char* ptr, ulong offset, ulong length) {
     ensureOpen();
     if (length == 0) {
       return 0;
@@ -285,7 +285,7 @@ public class InputStreamReader extends Reader {
   }
 
   @Override
-  public synchronized string? readLine() {
+  synchronized string? readLine() {
     ensureOpen();
     char? first = read();
     if (first == null) {
@@ -314,7 +314,7 @@ public class InputStreamReader extends Reader {
   }
 
   @Override
-  public synchronized void close() {
+  synchronized void close() {
     if (closed) {
       return;
     }
@@ -333,9 +333,9 @@ public class InputStreamReader extends Reader {
  * @see InputStreamReader
  * @since 0.1.2
  */
-public class BufferedReader extends Reader {
+class BufferedReader extends Reader {
   /** Default internal buffer capacity in characters (8192 chars). */
-  public static const ulong DEFAULT_BUFFER_SIZE = 8192ul;
+  static const ulong DEFAULT_BUFFER_SIZE = 8192;
 
   private Reader in;
   private char[] buffer;
@@ -343,17 +343,17 @@ public class BufferedReader extends Reader {
   private ulong count;
 
   /** Number of unread characters currently buffered in memory. */
-  public ulong bufferedChars => count - pos;
+  ulong bufferedChars => count - pos;
 
   /** Total capacity of the internal character buffer. */
-  public ulong bufferCapacity => buffer.length;
+  ulong bufferCapacity => buffer.length;
 
   /**
    * Creates a buffered reader wrapping `in` with the default buffer size (8192 chars).
    *
    * @param in The in (`Reader`).
    */
-  public BufferedReader(Reader in) {
+  BufferedReader(Reader in) {
     this(in, DEFAULT_BUFFER_SIZE);
   }
 
@@ -363,7 +363,7 @@ public class BufferedReader extends Reader {
    * @param in Underlying reader to wrap.
    * @param bufferSize Internal buffer size in characters (must be greater than 0).
    */
-  public BufferedReader(Reader in, ulong bufferSize) {
+  BufferedReader(Reader in, ulong bufferSize) {
     this.in = not_null(in, "in");
     this.buffer = new char[gt(bufferSize, 0ul, "Buffer size must be greater than 0.")];
     this.pos = 0;
@@ -376,7 +376,7 @@ public class BufferedReader extends Reader {
    *
    * @param in The in (`InputStream`).
    */
-  public BufferedReader(InputStream in) {
+  BufferedReader(InputStream in) {
     this(in, Charset.UTF_8, DEFAULT_BUFFER_SIZE);
   }
 
@@ -386,7 +386,7 @@ public class BufferedReader extends Reader {
    * @param in The in (`InputStream`).
    * @param bufferSize The buffer size (`ulong`).
    */
-  public BufferedReader(InputStream in, ulong bufferSize) {
+  BufferedReader(InputStream in, ulong bufferSize) {
     this(in, Charset.UTF_8, bufferSize);
   }
 
@@ -396,7 +396,7 @@ public class BufferedReader extends Reader {
    * @param in The in (`InputStream`).
    * @param charset Character encoding (`Charset`).
    */
-  public BufferedReader(InputStream in, Charset charset) {
+  BufferedReader(InputStream in, Charset charset) {
     this(in, charset, DEFAULT_BUFFER_SIZE);
   }
 
@@ -407,7 +407,7 @@ public class BufferedReader extends Reader {
    * @param charset Character encoding (`Charset`).
    * @param bufferSize The buffer size (`ulong`).
    */
-  public BufferedReader(InputStream in, Charset charset, ulong bufferSize) {
+  BufferedReader(InputStream in, Charset charset, ulong bufferSize) {
     ulong sz = gt(bufferSize, 0ul, "Buffer size must be greater than 0.");
     this(new InputStreamReader(new BufferedInputStream(not_null(in, "in"), sz), not_null(charset, "charset")), sz);
   }
@@ -418,7 +418,7 @@ public class BufferedReader extends Reader {
   }
 
   @Override
-  public synchronized char? read() {
+  synchronized char? read() {
     ensureOpen();
     if (pos >= count) {
       fill();
@@ -432,7 +432,7 @@ public class BufferedReader extends Reader {
   }
 
   @Override
-  public synchronized ulong read(char* ptr, ulong offset, ulong length) {
+  synchronized ulong read(char* ptr, ulong offset, ulong length) {
     ensureOpen();
     if (length == 0) {
       return 0;
@@ -461,7 +461,7 @@ public class BufferedReader extends Reader {
   }
 
   @Override
-  public synchronized string? readLine() {
+  synchronized string? readLine() {
     ensureOpen();
     if (pos >= count) {
       fill();
@@ -498,7 +498,7 @@ public class BufferedReader extends Reader {
   }
 
   @Override
-  public synchronized void close() {
+  synchronized void close() {
     if (closed) {
       return;
     }
@@ -521,18 +521,18 @@ public class BufferedReader extends Reader {
  * @see Path
  * @since 0.1.2
  */
-public class FileReader extends InputStreamReader {
+class FileReader extends InputStreamReader {
   private string filePath;
 
   /** Filesystem path used to open this reader. */
-  public string path => filePath;
+  string path => filePath;
 
   /**
    * Opens an existing file for UTF-8 text reading.
    *
    * @param path Filesystem path.
    */
-  public FileReader(string path) {
+  FileReader(string path) {
     this(path, Charset.UTF_8);
   }
 
@@ -542,7 +542,7 @@ public class FileReader extends InputStreamReader {
    * @param path Filesystem path.
    * @param charset Character encoding (`Charset`).
    */
-  public FileReader(string path, Charset charset) {
+  FileReader(string path, Charset charset) {
     not_null(charset, "charset");
     this.filePath = path;
     super(new BufferedInputStream(new FileInputStream(path)), charset);
@@ -553,7 +553,7 @@ public class FileReader extends InputStreamReader {
    *
    * @param path Filesystem path.
    */
-  public FileReader(Path path) {
+  FileReader(Path path) {
     this(path, Charset.UTF_8);
   }
 
@@ -563,7 +563,7 @@ public class FileReader extends InputStreamReader {
    * @param path Filesystem path.
    * @param charset Character encoding (`Charset`).
    */
-  public FileReader(Path path, Charset charset) {
+  FileReader(Path path, Charset charset) {
     this(path.raw, charset);
   }
 }
@@ -575,29 +575,29 @@ public class FileReader extends InputStreamReader {
  * @see StringWriter
  * @since 0.1.2
  */
-public class StringReader extends Reader {
+class StringReader extends Reader {
   private string text;
   private ulong pos;
 
   /** Current byte cursor position inside the source string. */
-  public ulong bytePosition => pos;
+  ulong bytePosition => pos;
 
   /** Remaining unread bytes in the source string. */
-  public ulong remainingBytes => pos < text.length ? text.length - pos : 0ul;
+  ulong remainingBytes => pos < text.length ? text.length - pos : 0ul;
 
   /**
    * Creates an in-memory UTF-8 reader over `text`.
    *
    * @param text Input text string.
    */
-  public StringReader(string text) {
+  StringReader(string text) {
     this.text = text;
     this.pos = 0;
     this.closed = false;
   }
 
   @Override
-  public synchronized char? read() {
+  synchronized char? read() {
     ensureOpen();
     ulong len = text.length;
     if (pos >= len) {
@@ -610,7 +610,7 @@ public class StringReader extends Reader {
   }
 
   @Override
-  public synchronized string? readLine() {
+  synchronized string? readLine() {
     ensureOpen();
     ulong len = text.length;
     if (pos >= len) {
@@ -639,7 +639,7 @@ public class StringReader extends Reader {
   }
 
   @Override
-  public synchronized string readAll() {
+  synchronized string readAll() {
     ensureOpen();
     if (pos >= text.length) {
       return "";
@@ -650,13 +650,13 @@ public class StringReader extends Reader {
   }
 
   /** Resets the cursor back to the beginning of the string. */
-  public synchronized void reset() {
+  synchronized void reset() {
     ensureOpen();
     pos = 0;
   }
 
   @Override
-  public synchronized void close() {
+  synchronized void close() {
     closed = true;
   }
 }

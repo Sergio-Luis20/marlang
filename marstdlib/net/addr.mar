@@ -10,21 +10,21 @@ import parent net;
  * @see SocketAddr
  * @since 0.1.6
  */
-public struct Ipv4Addr implements Comparable<Ipv4Addr> {
+struct Ipv4Addr implements Comparable<Ipv4Addr> {
   /** Loopback address `127.0.0.1`. */
-  public static const Ipv4Addr LOCALHOST = Ipv4Addr(127, 0, 0, 1);
+  static const Ipv4Addr LOCALHOST = Ipv4Addr(127, 0, 0, 1);
   /** Unspecified / wildcard bind address `0.0.0.0`. */
-  public static const Ipv4Addr UNSPECIFIED = Ipv4Addr(0, 0, 0, 0);
+  static const Ipv4Addr UNSPECIFIED = Ipv4Addr(0, 0, 0, 0);
   /** Limited broadcast address `255.255.255.255`. */
-  public static const Ipv4Addr BROADCAST = Ipv4Addr(255, 255, 255, 255);
+  static const Ipv4Addr BROADCAST = Ipv4Addr(255, 255, 255, 255);
 
-  public ubyte a;
-  public ubyte b;
-  public ubyte c;
-  public ubyte d;
+  ubyte a;
+  ubyte b;
+  ubyte c;
+  ubyte d;
 
   /** Creates the unspecified IPv4 address `0.0.0.0`. */
-  public Ipv4Addr() {
+  Ipv4Addr() {
     this.a = 0;
     this.b = 0;
     this.c = 0;
@@ -39,7 +39,7 @@ public struct Ipv4Addr implements Comparable<Ipv4Addr> {
    * @param c Character or byte value.
    * @param d The d (`ubyte`).
    */
-  public Ipv4Addr(ubyte a, ubyte b, ubyte c, ubyte d) {
+  Ipv4Addr(ubyte a, ubyte b, ubyte c, ubyte d) {
     this.a = a;
     this.b = b;
     this.c = c;
@@ -55,7 +55,7 @@ public struct Ipv4Addr implements Comparable<Ipv4Addr> {
    * @param d The d (`ubyte`).
    * @return The resulting `Ipv4Addr` value.
    */
-  public static Ipv4Addr of(ubyte a, ubyte b, ubyte c, ubyte d) {
+  static Ipv4Addr of(ubyte a, ubyte b, ubyte c, ubyte d) {
     return Ipv4Addr(a, b, c, d);
   }
 
@@ -65,7 +65,7 @@ public struct Ipv4Addr implements Comparable<Ipv4Addr> {
    * @param bits The bits (`uint`).
    * @return The resulting `Ipv4Addr` value.
    */
-  public static Ipv4Addr fromUInt(uint bits) {
+  static Ipv4Addr fromUInt(uint bits) {
     return Ipv4Addr(
       (ubyte) ((bits >> 24) & 0xFF),
       (ubyte) ((bits >> 16) & 0xFF),
@@ -80,7 +80,7 @@ public struct Ipv4Addr implements Comparable<Ipv4Addr> {
    * @param text Input text string.
    * @return A `Maybe<Ipv4Addr>` containing the result if present, or `Maybe.none()` otherwise.
    */
-  public static Maybe<Ipv4Addr> tryParse(string text) {
+  static Maybe<Ipv4Addr> tryParse(string text) {
     if (text.length < 7 || text.length > 15) {
       return Maybe<Ipv4Addr>.none();
     }
@@ -135,7 +135,7 @@ public struct Ipv4Addr implements Comparable<Ipv4Addr> {
    * @return The resulting `Ipv4Addr` value.
    * @throws IllegalArgumentException If an argument is invalid or out of range.
    */
-  public static Ipv4Addr parse(string text) {
+  static Ipv4Addr parse(string text) {
     Maybe<Ipv4Addr> parsed = tryParse(text);
     if (!parsed.isPresent) {
       throw new IllegalArgumentException("Invalid IPv4 address: '\{text}'");
@@ -148,7 +148,7 @@ public struct Ipv4Addr implements Comparable<Ipv4Addr> {
    *
    * @return The resulting `ubyte[]` value.
    */
-  public ubyte[] octets() {
+  ubyte[] octets() {
     return (ubyte[]) { a, b, c, d };
   }
 
@@ -157,46 +157,46 @@ public struct Ipv4Addr implements Comparable<Ipv4Addr> {
    *
    * @return The resulting `uint` value.
    */
-  public uint toUInt() {
+  uint toUInt() {
     return (((uint) a) << 24) | (((uint) b) << 16) | (((uint) c) << 8) | ((uint) d);
   }
 
   /** Whether this address is `0.0.0.0`. */
-  public boolean isUnspecified => a == 0 && b == 0 && c == 0 && d == 0;
+  boolean isUnspecified => a == 0 && b == 0 && c == 0 && d == 0;
 
   /** Whether this address is in the loopback range `127.0.0.0/8`. */
-  public boolean isLoopback => a == 127;
+  boolean isLoopback => a == 127;
 
   /** Whether this address is in an RFC 1918 private range (`10/8`, `172.16/12`, `192.168/16`). */
-  public boolean isPrivate => a == 10 || (a == 172 && b >= 16 && b <= 31) || (a == 192 && b == 168);
+  boolean isPrivate => a == 10 || (a == 172 && b >= 16 && b <= 31) || (a == 192 && b == 168);
 
   /** Whether this address is in the link-local range `169.254.0.0/16`. */
-  public boolean isLinkLocal => a == 169 && b == 254;
+  boolean isLinkLocal => a == 169 && b == 254;
 
   /** Whether this address is in the multicast range `224.0.0.0/4`. */
-  public boolean isMulticast => a >= 224 && a <= 239;
+  boolean isMulticast => a >= 224 && a <= 239;
 
   /** Whether this address is `255.255.255.255`. */
-  public boolean isBroadcast => a == 255 && b == 255 && c == 255 && d == 255;
+  boolean isBroadcast => a == 255 && b == 255 && c == 255 && d == 255;
 
   /**
    * Converts this IPv4 address into an IPv4-mapped IPv6 address (`::ffff:a.b.c.d`).
    *
    * @return The resulting `Ipv6Addr` value.
    */
-  public Ipv6Addr toIpv6Mapped() {
+  Ipv6Addr toIpv6Mapped() {
     ushort hi = (((ushort) a) << 8) | ((ushort) b);
     ushort lo = (((ushort) c) << 8) | ((ushort) d);
     return Ipv6Addr(0, 0, 0, 0, 0, 0xFFFF, hi, lo);
   }
 
   @Override
-  public int compareTo(Ipv4Addr other) {
+  int compareTo(Ipv4Addr other) {
     return toUInt().compareTo(other.toUInt());
   }
 
   @Override
-  public string toString() {
+  string toString() {
     return "\{a}.\{b}.\{c}.\{d}";
   }
 }
@@ -250,23 +250,23 @@ private void append_hex_u16_lower(StringBuilder sb, ushort val) {
  * @see SocketAddr
  * @since 0.1.6
  */
-public struct Ipv6Addr implements Comparable<Ipv6Addr> {
+struct Ipv6Addr implements Comparable<Ipv6Addr> {
   /** Loopback address `::1`. */
-  public static const Ipv6Addr LOCALHOST = Ipv6Addr(0, 0, 0, 0, 0, 0, 0, 1);
+  static const Ipv6Addr LOCALHOST = Ipv6Addr(0, 0, 0, 0, 0, 0, 0, 1);
   /** Unspecified / wildcard bind address `::`. */
-  public static const Ipv6Addr UNSPECIFIED = Ipv6Addr(0, 0, 0, 0, 0, 0, 0, 0);
+  static const Ipv6Addr UNSPECIFIED = Ipv6Addr(0, 0, 0, 0, 0, 0, 0, 0);
 
-  public ushort s0;
-  public ushort s1;
-  public ushort s2;
-  public ushort s3;
-  public ushort s4;
-  public ushort s5;
-  public ushort s6;
-  public ushort s7;
+  ushort s0;
+  ushort s1;
+  ushort s2;
+  ushort s3;
+  ushort s4;
+  ushort s5;
+  ushort s6;
+  ushort s7;
 
   /** Creates the unspecified IPv6 address `::`. */
-  public Ipv6Addr() {
+  Ipv6Addr() {
     this.s0 = 0; this.s1 = 0; this.s2 = 0; this.s3 = 0;
     this.s4 = 0; this.s5 = 0; this.s6 = 0; this.s7 = 0;
   }
@@ -283,7 +283,7 @@ public struct Ipv6Addr implements Comparable<Ipv6Addr> {
    * @param s6 The s6 (`ushort`).
    * @param s7 The s7 (`ushort`).
    */
-  public Ipv6Addr(
+  Ipv6Addr(
       ushort s0, ushort s1, ushort s2, ushort s3,
       ushort s4, ushort s5, ushort s6, ushort s7
   ) {
@@ -298,7 +298,7 @@ public struct Ipv6Addr implements Comparable<Ipv6Addr> {
    * @return The resulting `Ipv6Addr` value.
    * @throws IllegalArgumentException If an argument is invalid or out of range.
    */
-  public static Ipv6Addr fromBytes(Slice<const ubyte> raw) {
+  static Ipv6Addr fromBytes(Slice<const ubyte> raw) {
     if (raw.length != 16) {
       throw new IllegalArgumentException("IPv6 address requires exactly 16 bytes (got \{raw.length})");
     }
@@ -321,7 +321,7 @@ public struct Ipv6Addr implements Comparable<Ipv6Addr> {
    * @param text Input text string.
    * @return A `Maybe<Ipv6Addr>` containing the result if present, or `Maybe.none()` otherwise.
    */
-  public static Maybe<Ipv6Addr> tryParse(string text) {
+  static Maybe<Ipv6Addr> tryParse(string text) {
     if (text.length < 2 || text.length > 45) {
       return Maybe<Ipv6Addr>.none();
     }
@@ -447,7 +447,7 @@ public struct Ipv6Addr implements Comparable<Ipv6Addr> {
    * @return The resulting `Ipv6Addr` value.
    * @throws IllegalArgumentException If an argument is invalid or out of range.
    */
-  public static Ipv6Addr parse(string text) {
+  static Ipv6Addr parse(string text) {
     Maybe<Ipv6Addr> parsed = tryParse(text);
     if (!parsed.isPresent) {
       throw new IllegalArgumentException("Invalid IPv6 address: '\{text}'");
@@ -460,7 +460,7 @@ public struct Ipv6Addr implements Comparable<Ipv6Addr> {
    *
    * @return The resulting `ushort[]` value.
    */
-  public ushort[] segments() {
+  ushort[] segments() {
     return (ushort[]) { s0, s1, s2, s3, s4, s5, s6, s7 };
   }
 
@@ -469,7 +469,7 @@ public struct Ipv6Addr implements Comparable<Ipv6Addr> {
    *
    * @return The resulting `ubyte[]` value.
    */
-  public ubyte[] toBytes() {
+  ubyte[] toBytes() {
     ubyte[] out = new ubyte[16];
     bytes.write_u16_be(out.buffer, s0);
     bytes.write_u16_be(out.buffer + 2, s1);
@@ -483,26 +483,26 @@ public struct Ipv6Addr implements Comparable<Ipv6Addr> {
   }
 
   /** Whether this address is `::`. */
-  public boolean isUnspecified => s0 == 0 && s1 == 0 && s2 == 0 && s3 == 0 && s4 == 0 && s5 == 0 && s6 == 0 && s7 == 0;
+  boolean isUnspecified => s0 == 0 && s1 == 0 && s2 == 0 && s3 == 0 && s4 == 0 && s5 == 0 && s6 == 0 && s7 == 0;
 
   /** Whether this address is `::1`. */
-  public boolean isLoopback => s0 == 0 && s1 == 0 && s2 == 0 && s3 == 0 && s4 == 0 && s5 == 0 && s6 == 0 && s7 == 1;
+  boolean isLoopback => s0 == 0 && s1 == 0 && s2 == 0 && s3 == 0 && s4 == 0 && s5 == 0 && s6 == 0 && s7 == 1;
 
   /** Whether this address is multicast (`ff00::/8`). */
-  public boolean isMulticast => (s0 & 0xFF00) == 0xFF00;
+  boolean isMulticast => (s0 & 0xFF00) == 0xFF00;
 
   /** Whether this address is unicast link-local (`fe80::/10`). */
-  public boolean isLinkLocal => (s0 & 0xFFC0) == 0xFE80;
+  boolean isLinkLocal => (s0 & 0xFFC0) == 0xFE80;
 
   /** Whether this address is unique-local (`fc00::/7`). */
-  public boolean isUniqueLocal => (s0 & 0xFE00) == 0xFC00;
+  boolean isUniqueLocal => (s0 & 0xFE00) == 0xFC00;
 
   /**
    * If this address is IPv4-mapped (`::ffff:a.b.c.d`), returns `some(Ipv4Addr)`.
    *
    * @return A `Maybe<Ipv4Addr>` containing the result if present, or `Maybe.none()` otherwise.
    */
-  public Maybe<Ipv4Addr> toIpv4Mapped() {
+  Maybe<Ipv4Addr> toIpv4Mapped() {
     if (s0 == 0 && s1 == 0 && s2 == 0 && s3 == 0 && s4 == 0 && s5 == 0xFFFF) {
       return some(Ipv4Addr(
         (ubyte) ((s6 >> 8) & 0xFF),
@@ -515,7 +515,7 @@ public struct Ipv6Addr implements Comparable<Ipv6Addr> {
   }
 
   @Override
-  public int compareTo(Ipv6Addr other) {
+  int compareTo(Ipv6Addr other) {
     ushort[8] a = { s0, s1, s2, s3, s4, s5, s6, s7 };
     ushort[8] b = { other.s0, other.s1, other.s2, other.s3, other.s4, other.s5, other.s6, other.s7 };
     for (ulong i = 0; i < 8; i++) {
@@ -533,7 +533,7 @@ public struct Ipv6Addr implements Comparable<Ipv6Addr> {
    * @return The resulting `string` value.
    */
   @Override
-  public string toString() {
+  string toString() {
     Maybe<Ipv4Addr> mapped = toIpv4Mapped();
     if (mapped.isPresent) {
       return "::ffff:\{mapped.unwrap()}";
@@ -585,7 +585,7 @@ public struct Ipv6Addr implements Comparable<Ipv6Addr> {
 // ==================== IpVersion & IpAddr ====================
 
 /** IP address protocol version (`V4` or `V6`). */
-public enum IpVersion : ubyte {
+enum IpVersion : ubyte {
   V4 = 4,
   V6 = 6
 }
@@ -598,15 +598,15 @@ public enum IpVersion : ubyte {
  * @see SocketAddr
  * @since 0.1.6
  */
-public struct IpAddr implements Comparable<IpAddr> {
+struct IpAddr implements Comparable<IpAddr> {
   /** IPv4 loopback `127.0.0.1`. */
-  public static const IpAddr LOCALHOST_V4 = IpAddr(IpVersion.V4, Ipv4Addr.LOCALHOST, Ipv6Addr.UNSPECIFIED);
+  static const IpAddr LOCALHOST_V4 = IpAddr(IpVersion.V4, Ipv4Addr.LOCALHOST, Ipv6Addr.UNSPECIFIED);
   /** IPv6 loopback `::1`. */
-  public static const IpAddr LOCALHOST_V6 = IpAddr(IpVersion.V6, Ipv4Addr.UNSPECIFIED, Ipv6Addr.LOCALHOST);
+  static const IpAddr LOCALHOST_V6 = IpAddr(IpVersion.V6, Ipv4Addr.UNSPECIFIED, Ipv6Addr.LOCALHOST);
   /** IPv4 unspecified `0.0.0.0`. */
-  public static const IpAddr UNSPECIFIED_V4 = IpAddr(IpVersion.V4, Ipv4Addr.UNSPECIFIED, Ipv6Addr.UNSPECIFIED);
+  static const IpAddr UNSPECIFIED_V4 = IpAddr(IpVersion.V4, Ipv4Addr.UNSPECIFIED, Ipv6Addr.UNSPECIFIED);
   /** IPv6 unspecified `::`. */
-  public static const IpAddr UNSPECIFIED_V6 = IpAddr(IpVersion.V6, Ipv4Addr.UNSPECIFIED, Ipv6Addr.UNSPECIFIED);
+  static const IpAddr UNSPECIFIED_V6 = IpAddr(IpVersion.V6, Ipv4Addr.UNSPECIFIED, Ipv6Addr.UNSPECIFIED);
 
   private IpVersion ver;
   private Ipv4Addr v4Val;
@@ -615,7 +615,7 @@ public struct IpAddr implements Comparable<IpAddr> {
   /**
    * Constructs a new `IpAddr` instance.
    */
-  public IpAddr() {
+  IpAddr() {
     this.ver = IpVersion.V4;
     this.v4Val = Ipv4Addr.UNSPECIFIED;
     this.v6Val = Ipv6Addr.UNSPECIFIED;
@@ -628,7 +628,7 @@ public struct IpAddr implements Comparable<IpAddr> {
    * @param v4Val The v4 val (`Ipv4Addr`).
    * @param v6Val The v6 val (`Ipv6Addr`).
    */
-  public IpAddr(IpVersion ver, Ipv4Addr v4Val, Ipv6Addr v6Val) {
+  IpAddr(IpVersion ver, Ipv4Addr v4Val, Ipv6Addr v6Val) {
     this.ver = ver;
     this.v4Val = v4Val;
     this.v6Val = v6Val;
@@ -640,7 +640,7 @@ public struct IpAddr implements Comparable<IpAddr> {
    * @param addr Socket or network address.
    * @return The resulting `IpAddr` value.
    */
-  public static IpAddr of(Ipv4Addr addr) {
+  static IpAddr of(Ipv4Addr addr) {
     return IpAddr(IpVersion.V4, addr, Ipv6Addr.UNSPECIFIED);
   }
 
@@ -650,7 +650,7 @@ public struct IpAddr implements Comparable<IpAddr> {
    * @param addr Socket or network address.
    * @return The resulting `IpAddr` value.
    */
-  public static IpAddr of(Ipv6Addr addr) {
+  static IpAddr of(Ipv6Addr addr) {
     return IpAddr(IpVersion.V6, Ipv4Addr.UNSPECIFIED, addr);
   }
 
@@ -663,7 +663,7 @@ public struct IpAddr implements Comparable<IpAddr> {
    * @param d The d (`ubyte`).
    * @return The resulting `IpAddr` value.
    */
-  public static IpAddr v4(ubyte a, ubyte b, ubyte c, ubyte d) {
+  static IpAddr v4(ubyte a, ubyte b, ubyte c, ubyte d) {
     return of(Ipv4Addr(a, b, c, d));
   }
 
@@ -673,7 +673,7 @@ public struct IpAddr implements Comparable<IpAddr> {
    * @param text Input text string.
    * @return A `Maybe<IpAddr>` containing the result if present, or `Maybe.none()` otherwise.
    */
-  public static Maybe<IpAddr> tryParse(string text) {
+  static Maybe<IpAddr> tryParse(string text) {
     Maybe<Ipv4Addr> p4 = Ipv4Addr.tryParse(text);
     if (p4.isPresent) {
       return some(of(p4.unwrap()));
@@ -692,7 +692,7 @@ public struct IpAddr implements Comparable<IpAddr> {
    * @return The resulting `IpAddr` value.
    * @throws IllegalArgumentException If an argument is invalid or out of range.
    */
-  public static IpAddr parse(string text) {
+  static IpAddr parse(string text) {
     Maybe<IpAddr> parsed = tryParse(text);
     if (!parsed.isPresent) {
       throw new IllegalArgumentException("Invalid IP address: '\{text}'");
@@ -701,11 +701,11 @@ public struct IpAddr implements Comparable<IpAddr> {
   }
 
   /** IP version (`V4` or `V6`). */
-  public IpVersion version => ver;
+  IpVersion version => ver;
   /** Whether this is an IPv4 address. */
-  public boolean isV4 => ver == IpVersion.V4;
+  boolean isV4 => ver == IpVersion.V4;
   /** Whether this is an IPv6 address. */
-  public boolean isV6 => ver == IpVersion.V6;
+  boolean isV6 => ver == IpVersion.V6;
 
   /**
    * Returns the underlying `Ipv4Addr`, or throws `IllegalStateException` if IPv6.
@@ -713,7 +713,7 @@ public struct IpAddr implements Comparable<IpAddr> {
    * @return The resulting `Ipv4Addr` value.
    * @throws IllegalStateException If ipAddr is IPv6, not IPv4.
    */
-  public Ipv4Addr asV4() {
+  Ipv4Addr asV4() {
     if (ver != IpVersion.V4) {
       throw new IllegalStateException("IpAddr is IPv6, not IPv4");
     }
@@ -726,7 +726,7 @@ public struct IpAddr implements Comparable<IpAddr> {
    * @return The resulting `Ipv6Addr` value.
    * @throws IllegalStateException If ipAddr is IPv4, not IPv6.
    */
-  public Ipv6Addr asV6() {
+  Ipv6Addr asV6() {
     if (ver != IpVersion.V6) {
       throw new IllegalStateException("IpAddr is IPv4, not IPv6");
     }
@@ -734,14 +734,14 @@ public struct IpAddr implements Comparable<IpAddr> {
   }
 
   /** Whether this address is loopback (`127.0.0.0/8` or `::1`). */
-  public boolean isLoopback => ver == IpVersion.V4 ? v4Val.isLoopback : v6Val.isLoopback;
+  boolean isLoopback => ver == IpVersion.V4 ? v4Val.isLoopback : v6Val.isLoopback;
   /** Whether this address is unspecified (`0.0.0.0` or `::`). */
-  public boolean isUnspecified => ver == IpVersion.V4 ? v4Val.isUnspecified : v6Val.isUnspecified;
+  boolean isUnspecified => ver == IpVersion.V4 ? v4Val.isUnspecified : v6Val.isUnspecified;
   /** Whether this address is multicast. */
-  public boolean isMulticast => ver == IpVersion.V4 ? v4Val.isMulticast : v6Val.isMulticast;
+  boolean isMulticast => ver == IpVersion.V4 ? v4Val.isMulticast : v6Val.isMulticast;
 
   @Override
-  public int compareTo(IpAddr other) {
+  int compareTo(IpAddr other) {
     if (ver != other.ver) {
       return ver == IpVersion.V4 ? -1 : 1;
     }
@@ -749,7 +749,7 @@ public struct IpAddr implements Comparable<IpAddr> {
   }
 
   @Override
-  public string toString() {
+  string toString() {
     return ver == IpVersion.V4 ? v4Val.toString() : v6Val.toString();
   }
 }
@@ -765,14 +765,14 @@ public struct IpAddr implements Comparable<IpAddr> {
  * @see UdpSocket
  * @since 0.1.6
  */
-public struct SocketAddr implements Comparable<SocketAddr> {
-  public IpAddr ip;
-  public ushort port;
+struct SocketAddr implements Comparable<SocketAddr> {
+  IpAddr ip;
+  ushort port;
 
   /**
    * Constructs a new `SocketAddr` instance.
    */
-  public SocketAddr() {
+  SocketAddr() {
     this.ip = IpAddr.UNSPECIFIED_V4;
     this.port = 0;
   }
@@ -783,7 +783,7 @@ public struct SocketAddr implements Comparable<SocketAddr> {
    * @param ip The ip (`IpAddr`).
    * @param port TCP/UDP port number.
    */
-  public SocketAddr(IpAddr ip, ushort port) {
+  SocketAddr(IpAddr ip, ushort port) {
     this.ip = ip;
     this.port = port;
   }
@@ -795,7 +795,7 @@ public struct SocketAddr implements Comparable<SocketAddr> {
    * @param port TCP/UDP port number.
    * @return The resulting `SocketAddr` value.
    */
-  public static SocketAddr of(IpAddr ip, ushort port) {
+  static SocketAddr of(IpAddr ip, ushort port) {
     return SocketAddr(ip, port);
   }
 
@@ -806,7 +806,7 @@ public struct SocketAddr implements Comparable<SocketAddr> {
    * @param port TCP/UDP port number.
    * @return The resulting `SocketAddr` value.
    */
-  public static SocketAddr of(Ipv4Addr ip, ushort port) {
+  static SocketAddr of(Ipv4Addr ip, ushort port) {
     return SocketAddr(IpAddr.of(ip), port);
   }
 
@@ -817,7 +817,7 @@ public struct SocketAddr implements Comparable<SocketAddr> {
    * @param port TCP/UDP port number.
    * @return The resulting `SocketAddr` value.
    */
-  public static SocketAddr of(Ipv6Addr ip, ushort port) {
+  static SocketAddr of(Ipv6Addr ip, ushort port) {
     return SocketAddr(IpAddr.of(ip), port);
   }
 
@@ -831,7 +831,7 @@ public struct SocketAddr implements Comparable<SocketAddr> {
    * @param port TCP/UDP port number.
    * @return The resulting `SocketAddr` value.
    */
-  public static SocketAddr v4(ubyte a, ubyte b, ubyte c, ubyte d, ushort port) {
+  static SocketAddr v4(ubyte a, ubyte b, ubyte c, ubyte d, ushort port) {
     return SocketAddr(IpAddr.v4(a, b, c, d), port);
   }
 
@@ -859,7 +859,7 @@ public struct SocketAddr implements Comparable<SocketAddr> {
    * @param text Input text string.
    * @return A `Maybe<SocketAddr>` containing the result if present, or `Maybe.none()` otherwise.
    */
-  public static Maybe<SocketAddr> tryParse(string text) {
+  static Maybe<SocketAddr> tryParse(string text) {
     if (text.length < 3) {
       return Maybe<SocketAddr>.none();
     }
@@ -902,7 +902,7 @@ public struct SocketAddr implements Comparable<SocketAddr> {
    * @return The resulting `SocketAddr` value.
    * @throws IllegalArgumentException If an argument is invalid or out of range.
    */
-  public static SocketAddr parse(string text) {
+  static SocketAddr parse(string text) {
     Maybe<SocketAddr> parsed = tryParse(text);
     if (!parsed.isPresent) {
       throw new IllegalArgumentException("Invalid SocketAddr: '\{text}'");
@@ -911,13 +911,13 @@ public struct SocketAddr implements Comparable<SocketAddr> {
   }
 
   @Override
-  public int compareTo(SocketAddr other) {
+  int compareTo(SocketAddr other) {
     int cmp = ip.compareTo(other.ip);
     return cmp != 0 ? cmp : port.compareTo(other.port);
   }
 
   @Override
-  public string toString() {
+  string toString() {
     if (ip.isV6) {
       return "[\{ip}]:\{port}";
     }

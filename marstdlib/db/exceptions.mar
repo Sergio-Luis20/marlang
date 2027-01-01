@@ -5,29 +5,29 @@ import parent db;
  *
  * @since 0.1.7
  */
-public class SqlException extends Exception {
+class SqlException extends Exception {
   private string sqlStateVal;
   private int vendorCodeVal;
 
   /** Five-character SQLSTATE code (ISO/IEC 9075), or empty string if unavailable. */
-  public string sqlState => sqlStateVal;
+  string sqlState => sqlStateVal;
 
   /** Database-vendor-specific numeric error code (`0` if unavailable). */
-  public int vendorCode => vendorCodeVal;
+  int vendorCode => vendorCodeVal;
 
-  public SqlException(string message) {
+  SqlException(string message) {
     super(message);
     this.sqlStateVal = "";
     this.vendorCodeVal = 0;
   }
 
-  public SqlException(string message, string sqlState) {
+  SqlException(string message, string sqlState) {
     super(message);
     this.sqlStateVal = sqlState;
     this.vendorCodeVal = 0;
   }
 
-  public SqlException(string message, string sqlState, int vendorCode) {
+  SqlException(string message, string sqlState, int vendorCode) {
     super(message);
     this.sqlStateVal = sqlState;
     this.vendorCodeVal = vendorCode;

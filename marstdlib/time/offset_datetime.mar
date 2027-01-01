@@ -14,7 +14,7 @@ struct OffsetDateTime implements Comparable<OffsetDateTime> {
   private UtcOffset off;
 
   /** Creates an `OffsetDateTime` at `1970-01-01T00:00:00Z`. */
-  public OffsetDateTime() {
+  OffsetDateTime() {
     this.dt = DateTime();
     this.off = UtcOffset.UTC;
   }
@@ -26,66 +26,66 @@ struct OffsetDateTime implements Comparable<OffsetDateTime> {
 
   /** Creates an `OffsetDateTime` from a civil `DateTime` and `UtcOffset`. */
   @Inline(InlineMode.ALWAYS)
-  public static OffsetDateTime of(DateTime dateTime, UtcOffset offset) {
+  static OffsetDateTime of(DateTime dateTime, UtcOffset offset) {
     return OffsetDateTime(dateTime, offset);
   }
 
   /** Creates an `OffsetDateTime` from `date`, `time`, and `offset`. */
   @Inline(InlineMode.ALWAYS)
-  public static OffsetDateTime of(Date date, LocalTime time, UtcOffset offset) {
+  static OffsetDateTime of(Date date, LocalTime time, UtcOffset offset) {
     return OffsetDateTime(DateTime.of(date, time), offset);
   }
 
   /** Creates an `OffsetDateTime` representing `systemTime` viewed at `offset`. */
-  public static OffsetDateTime fromSystemTime(SystemTime systemTime, UtcOffset offset) {
+  static OffsetDateTime fromSystemTime(SystemTime systemTime, UtcOffset offset) {
     DateTime localDt = DateTime.ofEpochSeconds(systemTime.epochSeconds, systemTime.subsecNanos, offset);
     return OffsetDateTime(localDt, offset);
   }
 
   /** Returns the current UTC timestamp as an `OffsetDateTime` (`+00:00` / `Z`). */
-  public static OffsetDateTime nowUtc() {
+  static OffsetDateTime nowUtc() {
     return fromSystemTime(SystemTime.now(), UtcOffset.UTC);
   }
 
   /** Returns the current wall-clock timestamp at the OS's current local UTC offset. */
-  public static OffsetDateTime nowLocal() {
+  static OffsetDateTime nowLocal() {
     return fromSystemTime(SystemTime.now(), UtcOffset.local());
   }
 
   /** Civil `DateTime` component in this offset. */
-  public DateTime dateTime => dt;
+  DateTime dateTime => dt;
   /** Calendar `Date` component in this offset. */
-  public Date date => dt.date;
+  Date date => dt.date;
   /** Wall-clock `LocalTime` component in this offset. */
-  public LocalTime time => dt.time;
+  LocalTime time => dt.time;
   /** Fixed `UtcOffset` component. */
-  public UtcOffset offset => off;
+  UtcOffset offset => off;
   /** Year in this offset. */
-  public int year => dt.year;
+  int year => dt.year;
   /** Numeric month (`1..12`) in this offset. */
-  public int monthValue => dt.monthValue;
+  int monthValue => dt.monthValue;
   /** `Month` enum in this offset. */
-  public Month month => dt.month;
+  Month month => dt.month;
   /** Day of month (`1..31`) in this offset. */
-  public int day => dt.day;
+  int day => dt.day;
   /** Hour (`0..23`) in this offset. */
-  public int hour => dt.hour;
+  int hour => dt.hour;
   /** Minute (`0..59`) in this offset. */
-  public int minute => dt.minute;
+  int minute => dt.minute;
   /** Second (`0..59`) in this offset. */
-  public int second => dt.second;
+  int second => dt.second;
   /** Nanosecond (`0..999_999_999`). */
-  public int nano => dt.nano;
+  int nano => dt.nano;
 
   /** Returns whole Unix epoch seconds for this instant. */
   @Inline
-  public long toEpochSeconds() {
+  long toEpochSeconds() {
     return dt.toEpochSeconds(off);
   }
 
   /** Converts this `OffsetDateTime` to its UTC `SystemTime`. */
   @Inline
-  public SystemTime toSystemTime() {
+  SystemTime toSystemTime() {
     return dt.toSystemTime(off);
   }
 
@@ -93,7 +93,7 @@ struct OffsetDateTime implements Comparable<OffsetDateTime> {
    * Returns a copy representing the exact same instant on the UTC timeline
    * converted to `targetOffset`.
    */
-  public OffsetDateTime withOffsetSameInstant(UtcOffset targetOffset) {
+  OffsetDateTime withOffsetSameInstant(UtcOffset targetOffset) {
     if (off.totalSeconds == targetOffset.totalSeconds) {
       return *this;
     }
@@ -102,79 +102,79 @@ struct OffsetDateTime implements Comparable<OffsetDateTime> {
 
   /** Returns a copy keeping the same local `DateTime` while changing only the `UtcOffset`. */
   @Inline(InlineMode.ALWAYS)
-  public OffsetDateTime withOffsetSameLocal(UtcOffset targetOffset) {
+  OffsetDateTime withOffsetSameLocal(UtcOffset targetOffset) {
     return OffsetDateTime(dt, targetOffset);
   }
 
   /** Returns a copy representing the same instant in `UtcOffset.UTC`. */
   @Inline
-  public OffsetDateTime toUtc() {
+  OffsetDateTime toUtc() {
     return withOffsetSameInstant(UtcOffset.UTC);
   }
 
   /** Returns a copy shifted forward by `delta`, keeping the same `UtcOffset`. */
   @Inline
-  public OffsetDateTime plus(Duration delta) {
+  OffsetDateTime plus(Duration delta) {
     return OffsetDateTime(dt.plus(delta), off);
   }
 
   /** Returns a copy shifted backward by `delta`, keeping the same `UtcOffset`. */
   @Inline
-  public OffsetDateTime minus(Duration delta) {
+  OffsetDateTime minus(Duration delta) {
     return OffsetDateTime(dt.minus(delta), off);
   }
 
   /** Returns a copy shifted by `days`, keeping the same `UtcOffset`. */
   @Inline
-  public OffsetDateTime plusDays(long days) {
+  OffsetDateTime plusDays(long days) {
     return OffsetDateTime(dt.plusDays(days), off);
   }
 
   /** Returns a copy shifted by `months`, keeping the same `UtcOffset`. */
   @Inline
-  public OffsetDateTime plusMonths(long months) {
+  OffsetDateTime plusMonths(long months) {
     return OffsetDateTime(dt.plusMonths(months), off);
   }
 
   /** Returns a copy shifted by `years`, keeping the same `UtcOffset`. */
   @Inline
-  public OffsetDateTime plusYears(long years) {
+  OffsetDateTime plusYears(long years) {
     return OffsetDateTime(dt.plusYears(years), off);
   }
 
   /** Returns the signed duration on the UTC timeline from `this` until `other`. */
   @Inline
-  public Duration durationUntil(OffsetDateTime other) {
+  Duration durationUntil(OffsetDateTime other) {
     return other.toSystemTime().durationSince(toSystemTime());
   }
 
   /** Returns `true` if `this` represents an earlier instant on the UTC timeline than `other`. */
   @Inline
-  public boolean isBefore(OffsetDateTime other) {
+  boolean isBefore(OffsetDateTime other) {
     return toSystemTime().isBefore(other.toSystemTime());
   }
 
   /** Returns `true` if `this` represents a later instant on the UTC timeline than `other`. */
   @Inline
-  public boolean isAfter(OffsetDateTime other) {
+  boolean isAfter(OffsetDateTime other) {
     return toSystemTime().isAfter(other.toSystemTime());
   }
 
   /** Returns `true` if `this` and `other` denote the exact same UTC instant (even at different offsets). */
   @Inline
-  public boolean isEqualInstant(OffsetDateTime other) {
+  boolean isEqualInstant(OffsetDateTime other) {
     return toSystemTime().compareTo(other.toSystemTime()) == 0;
   }
 
   @Override
-  public int compareTo(OffsetDateTime other) {
+  int compareTo(OffsetDateTime other) {
     int cmp = toSystemTime().compareTo(other.toSystemTime());
     if (cmp != 0) return cmp;
     return dt.compareTo(other.dt);
   }
 
   /** Formats this timestamp in ISO-8601 / RFC-3339 format (e.g. `"2026-12-28T19:30:00-03:00"`). */
-  public string toISO8601String() {
+  string toISO8601String() {
     StringBuilder sb = new StringBuilder(35ul);
     sb.append(dt.toISO8601String());
     sb.append(off.toISO8601String());
@@ -182,7 +182,7 @@ struct OffsetDateTime implements Comparable<OffsetDateTime> {
   }
 
   @Override
-  public string toString() {
+  string toString() {
     return toISO8601String();
   }
 }

@@ -117,6 +117,47 @@ public final class IntrinsicRegistry {
                 }
                 yield Optional.empty();
             }
+            case "mar.embed_bytes" -> {
+                if (params.size() != 1 || QualifiedSemanticType.unwrap(params.getFirst()) != StringSemanticType.INSTANCE) {
+                    yield Optional.of("Intrinsic 'mar.embed_bytes' requires signature '(string) -> Slice<const ubyte>'.");
+                }
+                if (!(ret instanceof SliceViewSemanticType(SemanticType elem))
+                        || !QualifiedSemanticType.isConst(elem)
+                        || QualifiedSemanticType.unwrap(elem) != PrimitiveType.UBYTE) {
+                    yield Optional.of("Intrinsic 'mar.embed_bytes' requires return type 'Slice<const ubyte>'.");
+                }
+                yield Optional.empty();
+            }
+            case "mar.embed_string" -> {
+                if (params.size() != 1
+                        || QualifiedSemanticType.unwrap(params.getFirst()) != StringSemanticType.INSTANCE
+                        || ret != StringSemanticType.INSTANCE) {
+                    yield Optional.of("Intrinsic 'mar.embed_string' requires signature '(string) -> string'.");
+                }
+                yield Optional.empty();
+            }
+            case "mar.embed_dir" -> {
+                if (params.size() != 1 || QualifiedSemanticType.unwrap(params.getFirst()) != StringSemanticType.INSTANCE) {
+                    yield Optional.of("Intrinsic 'mar.embed_dir' requires signature '(string) -> Slice<const EmbeddedEntry>'.");
+                }
+                if (!(ret instanceof SliceViewSemanticType(SemanticType elem))
+                        || !QualifiedSemanticType.isConst(elem)
+                        || !(QualifiedSemanticType.unwrap(elem) instanceof CompositeSemanticType comp)
+                        || !comp.isStruct()
+                        || !"EmbeddedEntry".equals(comp.name())) {
+                    yield Optional.of("Intrinsic 'mar.embed_dir' requires return type 'Slice<const EmbeddedEntry>'.");
+                }
+                yield Optional.empty();
+            }
+            case "mar.embed_fs" -> {
+                if (params.size() != 1 || QualifiedSemanticType.unwrap(params.getFirst()) != StringSemanticType.INSTANCE) {
+                    yield Optional.of("Intrinsic 'mar.embed_fs' requires signature '(string) -> EmbeddedFileSystem'.");
+                }
+                if (!(ret instanceof CompositeSemanticType cls) || !cls.isClass()) {
+                    yield Optional.of("Intrinsic 'mar.embed_fs' must return a class type (such as 'EmbeddedFileSystem').");
+                }
+                yield Optional.empty();
+            }
             case "llvm.bswap" -> {
                 if (params.size() != 1) {
                     yield Optional.of("Intrinsic 'llvm.bswap' expects 1 parameter.");

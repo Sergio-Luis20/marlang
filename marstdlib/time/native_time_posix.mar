@@ -2,22 +2,22 @@
 import parent time;
 
 private struct PosixTimespec {
-  public long tv_sec;
-  public long tv_nsec;
+  long tv_sec;
+  long tv_nsec;
 }
 
 private struct PosixTm {
-  public int tm_sec;
-  public int tm_min;
-  public int tm_hour;
-  public int tm_mday;
-  public int tm_mon;
-  public int tm_year;
-  public int tm_wday;
-  public int tm_yday;
-  public int tm_isdst;
-  public long tm_gmtoff;
-  public const byte* tm_zone;
+  int tm_sec;
+  int tm_min;
+  int tm_hour;
+  int tm_mday;
+  int tm_mon;
+  int tm_year;
+  int tm_wday;
+  int tm_yday;
+  int tm_isdst;
+  long tm_gmtoff;
+  const byte* tm_zone;
 }
 
 private extern int clock_gettime(int clk_id, PosixTimespec* tp);

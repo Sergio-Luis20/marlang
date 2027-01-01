@@ -32,19 +32,19 @@ internal class LinkedListIterator<T> implements Iterator<T> {
   }
 
   @Override
-  public boolean hasNext() {
+  boolean hasNext() {
     checkForComodification();
     return cursor != null;
   }
 
   @UnsafeCall
   @Override
-  public boolean hasNext() {
+  boolean hasNext() {
     return cursor != null;
   }
 
   @Override
-  public T next() {
+  T next() {
     checkForComodification();
     if (cursor == null) {
       throw new NoSuchElementException("LinkedList iterator exhausted");
@@ -57,7 +57,7 @@ internal class LinkedListIterator<T> implements Iterator<T> {
 
   @UnsafeCall
   @Override
-  public T next() {
+  T next() {
     if (cursor == null) {
       throw new NoSuchElementException("LinkedList iterator exhausted");
     }
@@ -68,7 +68,7 @@ internal class LinkedListIterator<T> implements Iterator<T> {
   }
 
   @Override
-  public void remove() {
+  void remove() {
     checkForComodification();
     if (lastReturned == null) {
       throw new IllegalStateException("Cannot call remove() before next() or twice for the same element");
@@ -81,7 +81,7 @@ internal class LinkedListIterator<T> implements Iterator<T> {
 
   @UnsafeCall
   @Override
-  public void remove() {
+  void remove() {
     if (lastReturned == null) {
       throw new IllegalStateException("Cannot call remove() before next() or twice for the same element");
     }
@@ -112,10 +112,10 @@ class LinkedList<T> implements List<T>, Deque<T>, Cloneable {
   internal ulong modCount;
 
   /** Number of elements currently stored in this list. */
-  public ulong length => count;
+  ulong length => count;
 
   /** Creates an empty `LinkedList<T>`. */
-  public LinkedList() {
+  LinkedList() {
     this.head = null;
     this.tail = null;
     this.count = 0ul;
@@ -123,15 +123,15 @@ class LinkedList<T> implements List<T>, Deque<T>, Cloneable {
   }
 
   /** Creates a `LinkedList<T>` initialized with all elements of `items`. */
-  public LinkedList(T[] items) {
+  LinkedList(T[] items) {
     this();
-    for (ulong i = 0ul; i < items.length; i++) {
+    for (ulong i = 0; i < items.length; i++) {
       addLast(items[i]);
     }
   }
 
   /** Creates a `LinkedList<T>` initialized with all elements yielded by `other`. */
-  public LinkedList(ReadOnlyIterable<T> other) {
+  LinkedList(ReadOnlyIterable<T> other) {
     this();
     if (other == null) {
       throw new NullPointerException("other must not be null.");
@@ -145,7 +145,7 @@ class LinkedList<T> implements List<T>, Deque<T>, Cloneable {
   private LinkedNode<T> nodeAt(ulong index) {
     if (index <= (count >> 1ul)) {
       LinkedNode<T> cur = head;
-      for (ulong i = 0ul; i < index; i++) {
+      for (ulong i = 0; i < index; i++) {
         cur = cur.next;
       }
       return cur;
@@ -180,17 +180,17 @@ class LinkedList<T> implements List<T>, Deque<T>, Cloneable {
   }
 
   @Override
-  public ulong size() {
+  ulong size() {
     return count;
   }
 
   @Override
-  public boolean isEmpty() {
+  boolean isEmpty() {
     return count == 0ul;
   }
 
   @Override
-  public T get(ulong index) {
+  T get(ulong index) {
     if (index >= count) {
       throw new IndexOutOfBoundsException("Index \{index} out of bounds for LinkedList of size \{count}");
     }
@@ -199,12 +199,12 @@ class LinkedList<T> implements List<T>, Deque<T>, Cloneable {
 
   @UnsafeCall
   @Override
-  public T get(ulong index) {
+  T get(ulong index) {
     return nodeAt(index).item;
   }
 
   @Override
-  public void set(ulong index, T value) {
+  void set(ulong index, T value) {
     if (index >= count) {
       throw new IndexOutOfBoundsException("Index \{index} out of bounds for LinkedList of size \{count}");
     }
@@ -213,12 +213,12 @@ class LinkedList<T> implements List<T>, Deque<T>, Cloneable {
 
   @UnsafeCall
   @Override
-  public void set(ulong index, T value) {
+  void set(ulong index, T value) {
     nodeAt(index).item = value;
   }
 
   /** Returns the first element, or throws `NoSuchElementException` if empty. */
-  public T first() {
+  T first() {
     if (head == null) {
       throw new NoSuchElementException("LinkedList is empty");
     }
@@ -226,7 +226,7 @@ class LinkedList<T> implements List<T>, Deque<T>, Cloneable {
   }
 
   /** Returns the last element, or throws `NoSuchElementException` if empty. */
-  public T last() {
+  T last() {
     if (tail == null) {
       throw new NoSuchElementException("LinkedList is empty");
     }
@@ -234,7 +234,7 @@ class LinkedList<T> implements List<T>, Deque<T>, Cloneable {
   }
 
   @Override
-  public void addFirst(T value) {
+  void addFirst(T value) {
     LinkedNode<T> oldHead = head;
     LinkedNode<T> node = new LinkedNode<T>(value, null, oldHead);
     head = node;
@@ -248,7 +248,7 @@ class LinkedList<T> implements List<T>, Deque<T>, Cloneable {
   }
 
   @Override
-  public void addLast(T value) {
+  void addLast(T value) {
     LinkedNode<T> oldTail = tail;
     LinkedNode<T> node = new LinkedNode<T>(value, oldTail, null);
     tail = node;
@@ -262,13 +262,13 @@ class LinkedList<T> implements List<T>, Deque<T>, Cloneable {
   }
 
   @Override
-  public boolean add(T value) {
+  boolean add(T value) {
     addLast(value);
     return true;
   }
 
   @Override
-  public void insert(ulong index, T value) {
+  void insert(ulong index, T value) {
     if (index > count) {
       throw new IndexOutOfBoundsException("Insert index \{index} out of bounds for LinkedList of size \{count}");
     }
@@ -294,7 +294,7 @@ class LinkedList<T> implements List<T>, Deque<T>, Cloneable {
   }
 
   @Override
-  public T removeAt(ulong index) {
+  T removeAt(ulong index) {
     if (index >= count) {
       throw new IndexOutOfBoundsException("Index \{index} out of bounds for LinkedList of size \{count}");
     }
@@ -302,7 +302,7 @@ class LinkedList<T> implements List<T>, Deque<T>, Cloneable {
   }
 
   @Override
-  public T removeFirst() {
+  T removeFirst() {
     if (head == null) {
       throw new NoSuchElementException("LinkedList is empty");
     }
@@ -310,7 +310,7 @@ class LinkedList<T> implements List<T>, Deque<T>, Cloneable {
   }
 
   @Override
-  public T removeLast() {
+  T removeLast() {
     if (tail == null) {
       throw new NoSuchElementException("LinkedList is empty");
     }
@@ -318,7 +318,7 @@ class LinkedList<T> implements List<T>, Deque<T>, Cloneable {
   }
 
   @Override
-  public Maybe<T> pollFirst() {
+  Maybe<T> pollFirst() {
     if (head == null) {
       return Maybe<T>();
     }
@@ -326,7 +326,7 @@ class LinkedList<T> implements List<T>, Deque<T>, Cloneable {
   }
 
   @Override
-  public Maybe<T> pollLast() {
+  Maybe<T> pollLast() {
     if (tail == null) {
       return Maybe<T>();
     }
@@ -334,7 +334,7 @@ class LinkedList<T> implements List<T>, Deque<T>, Cloneable {
   }
 
   @Override
-  public Maybe<T> peekFirst() {
+  Maybe<T> peekFirst() {
     if (head == null) {
       return Maybe<T>();
     }
@@ -342,7 +342,7 @@ class LinkedList<T> implements List<T>, Deque<T>, Cloneable {
   }
 
   @Override
-  public Maybe<T> peekLast() {
+  Maybe<T> peekLast() {
     if (tail == null) {
       return Maybe<T>();
     }
@@ -350,37 +350,37 @@ class LinkedList<T> implements List<T>, Deque<T>, Cloneable {
   }
 
   @Override
-  public void enqueue(T value) {
+  void enqueue(T value) {
     addLast(value);
   }
 
   @Override
-  public T dequeue() {
+  T dequeue() {
     return removeFirst();
   }
 
   @Override
-  public Maybe<T> poll() {
+  Maybe<T> poll() {
     return pollFirst();
   }
 
   @Override
-  public Maybe<T> peek() {
+  Maybe<T> peek() {
     return peekFirst();
   }
 
   @Override
-  public void push(T value) {
+  void push(T value) {
     addLast(value);
   }
 
   @Override
-  public T pop() {
+  T pop() {
     return removeLast();
   }
 
   @Override
-  public boolean remove(T value) {
+  boolean remove(T value) {
     LinkedNode<T> cur = head;
     while (cur != null) {
       if (cur.item == value) {
@@ -393,13 +393,13 @@ class LinkedList<T> implements List<T>, Deque<T>, Cloneable {
   }
 
   @Override
-  public boolean contains(T value) {
+  boolean contains(T value) {
     return indexOf(value) != null;
   }
 
   @Override
-  public ulong? indexOf(T value) {
-    ulong idx = 0ul;
+  ulong? indexOf(T value) {
+    ulong idx = 0;
     LinkedNode<T> cur = head;
     while (cur != null) {
       if (cur.item == value) {
@@ -412,7 +412,7 @@ class LinkedList<T> implements List<T>, Deque<T>, Cloneable {
   }
 
   @Override
-  public ulong? lastIndexOf(T value) {
+  ulong? lastIndexOf(T value) {
     if (count == 0ul) {
       return null;
     }
@@ -429,7 +429,7 @@ class LinkedList<T> implements List<T>, Deque<T>, Cloneable {
   }
 
   @Override
-  public void clear() {
+  void clear() {
     LinkedNode<T> cur = head;
     head = null;
     tail = null;
@@ -444,9 +444,9 @@ class LinkedList<T> implements List<T>, Deque<T>, Cloneable {
   }
 
   @Override
-  public T[] toArray() {
+  T[] toArray() {
     T[] out = new T[count];
-    ulong i = 0ul;
+    ulong i = 0;
     LinkedNode<T> cur = head;
     while (cur != null) {
       out[i] = cur.item;
@@ -457,7 +457,7 @@ class LinkedList<T> implements List<T>, Deque<T>, Cloneable {
   }
 
   @Override
-  public LinkedList<T> slice(ulong start, ulong end) {
+  LinkedList<T> slice(ulong start, ulong end) {
     if (start > end || end > count) {
       throw new IndexOutOfBoundsException("Slice range [\{start}, \{end}) out of bounds for LinkedList of size \{count}");
     }
@@ -467,7 +467,7 @@ class LinkedList<T> implements List<T>, Deque<T>, Cloneable {
     }
     LinkedNode<T> cur = nodeAt(start);
     ulong n = end - start;
-    for (ulong i = 0ul; i < n; i++) {
+    for (ulong i = 0; i < n; i++) {
       sub.addLast(cur.item);
       cur = cur.next;
     }
@@ -475,12 +475,12 @@ class LinkedList<T> implements List<T>, Deque<T>, Cloneable {
   }
 
   @Override
-  public Iterator<T> iterator() {
+  Iterator<T> iterator() {
     return new LinkedListIterator<T>(this, head);
   }
 
   @Override
-  public LinkedList<T> clone() {
+  LinkedList<T> clone() {
     LinkedList<T> copy = new LinkedList<T>();
     LinkedNode<T> cur = head;
     while (cur != null) {

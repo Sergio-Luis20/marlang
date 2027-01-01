@@ -49,7 +49,7 @@ import parent collections;
 
 // ==================== Stable Hybrid Merge/Insertion Sort ====================
 
-private const ulong INSERTION_SORT_THRESHOLD = 24ul;
+private const ulong INSERTION_SORT_THRESHOLD = 24;
 
 private <T> void insertion_sort_range(T[] arr, ulong lo, ulong hi, Comparator<T> cmp) {
   for (ulong i = lo + 1ul; i < hi; i++) {
@@ -115,7 +115,7 @@ private <T> void stable_sort_array(T[] arr, Comparator<T> cmp) {
     return;
   }
   T[] aux = new T[arr.length];
-  for (ulong i = 0ul; i < arr.length; i++) {
+  for (ulong i = 0; i < arr.length; i++) {
     aux[i] = arr[i];
   }
   merge_sort_range<T>(aux, arr, 0ul, arr.length, cmp);
@@ -130,11 +130,11 @@ private <T> void stable_sort_array(T[] arr, Comparator<T> cmp) {
     return;
   }
   T[] buf = new T[items.length];
-  for (ulong i = 0ul; i < items.length; i++) {
+  for (ulong i = 0; i < items.length; i++) {
     buf[i] = items[i];
   }
   stable_sort_array<T>(buf, comparator);
-  for (ulong i = 0ul; i < items.length; i++) {
+  for (ulong i = 0; i < items.length; i++) {
     items[i] = buf[i];
   }
 }
@@ -158,7 +158,7 @@ private <T> void stable_sort_array(T[] arr, Comparator<T> cmp) {
   }
   T[] buf = list.toArray();
   stable_sort_array<T>(buf, comparator);
-  for (ulong i = 0ul; i < n; i++) {
+  for (ulong i = 0; i < n; i++) {
     list[i] = buf[i];
   }
 }
@@ -175,7 +175,7 @@ private <T> void stable_sort_array(T[] arr, Comparator<T> cmp) {
   if (comparator == null) {
     throw new NullPointerException("comparator must not be null.");
   }
-  for (ulong i = 1ul; i < items.length; i++) {
+  for (ulong i = 1; i < items.length; i++) {
     if (comparator.compare(items[i - 1ul], items[i]) > 0) {
       return false;
     }
@@ -194,7 +194,7 @@ private <T> void stable_sort_array(T[] arr, Comparator<T> cmp) {
     throw new NullPointerException("list and comparator must not be null.");
   }
   ulong n = list.size();
-  for (ulong i = 1ul; i < n; i++) {
+  for (ulong i = 1; i < n; i++) {
     if (comparator.compare(list[i - 1ul], list[i]) > 0) {
       return false;
     }
@@ -216,7 +216,7 @@ private <T> void stable_sort_array(T[] arr, Comparator<T> cmp) {
   if (comparator == null) {
     throw new NullPointerException("comparator must not be null.");
   }
-  ulong lo = 0ul;
+  ulong lo = 0;
   ulong hi = items.length;
   while (lo < hi) {
     ulong mid = lo + ((hi - lo) >> 1ul);
@@ -242,7 +242,7 @@ private <T> void stable_sort_array(T[] arr, Comparator<T> cmp) {
   if (list == null || comparator == null) {
     throw new NullPointerException("list and comparator must not be null.");
   }
-  ulong lo = 0ul;
+  ulong lo = 0;
   ulong hi = list.size();
   while (lo < hi) {
     ulong mid = lo + ((hi - lo) >> 1ul);
@@ -268,7 +268,7 @@ private <T> void stable_sort_array(T[] arr, Comparator<T> cmp) {
   if (comparator == null) {
     throw new NullPointerException("comparator must not be null.");
   }
-  ulong lo = 0ul;
+  ulong lo = 0;
   ulong hi = items.length;
   while (lo < hi) {
     ulong mid = lo + ((hi - lo) >> 1ul);
@@ -291,7 +291,7 @@ private <T> void stable_sort_array(T[] arr, Comparator<T> cmp) {
   if (comparator == null) {
     throw new NullPointerException("comparator must not be null.");
   }
-  ulong lo = 0ul;
+  ulong lo = 0;
   ulong hi = items.length;
   while (lo < hi) {
     ulong mid = lo + ((hi - lo) >> 1ul);
@@ -424,7 +424,7 @@ private <T> void reverse_list_range(List<T> list, ulong start, ulong end) {
 
 /** Replaces every element in `items` with `value`. */
 <T> void fill(Slice<T> items, T value) {
-  for (ulong i = 0ul; i < items.length; i++) {
+  for (ulong i = 0; i < items.length; i++) {
     items[i] = value;
   }
 }
@@ -435,7 +435,7 @@ private <T> void reverse_list_range(List<T> list, ulong start, ulong end) {
     throw new NullPointerException("list must not be null.");
   }
   ulong n = list.size();
-  for (ulong i = 0ul; i < n; i++) {
+  for (ulong i = 0; i < n; i++) {
     list[i] = value;
   }
 }
@@ -449,7 +449,7 @@ private <T> void reverse_list_range(List<T> list, ulong start, ulong end) {
     return Maybe<T>();
   }
   T best = items[0];
-  for (ulong i = 1ul; i < items.length; i++) {
+  for (ulong i = 1; i < items.length; i++) {
     if (comparator.compare(items[i], best) < 0) {
       best = items[i];
     }
@@ -495,7 +495,7 @@ private <T> void reverse_list_range(List<T> list, ulong start, ulong end) {
     return Maybe<T>();
   }
   T best = items[0];
-  for (ulong i = 1ul; i < items.length; i++) {
+  for (ulong i = 1; i < items.length; i++) {
     if (comparator.compare(items[i], best) > 0) {
       best = items[i];
     }
@@ -534,8 +534,8 @@ private <T> void reverse_list_range(List<T> list, ulong start, ulong end) {
 
 /** Counts how many elements in `items` are equal (`==`) to `value`. */
 <T> ulong frequency(Slice<const T> items, T value) {
-  ulong cnt = 0ul;
-  for (ulong i = 0ul; i < items.length; i++) {
+  ulong cnt = 0;
+  for (ulong i = 0; i < items.length; i++) {
     if (items[i] == value) {
       cnt++;
     }
@@ -548,7 +548,7 @@ private <T> void reverse_list_range(List<T> list, ulong start, ulong end) {
   if (iterable == null) {
     throw new NullPointerException("iterable must not be null.");
   }
-  ulong cnt = 0ul;
+  ulong cnt = 0;
   ReadOnlyIterator<T> it = iterable.iterator();
   while (it.hasNext()) {
     if (it.next() == value) {
@@ -567,7 +567,7 @@ private <T> void reverse_list_range(List<T> list, ulong start, ulong end) {
   if (dest.size() < n) {
     throw new IndexOutOfBoundsException("Destination list size \{dest.size()} is smaller than source size \{n}");
   }
-  for (ulong i = 0ul; i < n; i++) {
+  for (ulong i = 0; i < n; i++) {
     dest[i] = src[i];
   }
 }

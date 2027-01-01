@@ -1,0 +1,107 @@
+import parent audio;
+
+internal ubyte[] audio_read_stream_all(InputStream in, ulong maxBytes) {
+  if (in == null) {
+    throw new NullPointerException("InputStream must not be null.");
+  }
+  ulong cap = 4096;
+  ubyte[] out = new ubyte[cap];
+  ulong total = 0;
+  ubyte[] chunk = new ubyte[8192];
+
+  while (true) {
+    ulong got = in.read(chunk);
+    if (got == 0ul) {
+      break;
+    }
+    if (total + got > maxBytes) {
+      throw new AudioException("Audio stream exceeds maximum allowed size (\{maxBytes} bytes)");
+    }
+    if (total + got > cap) {
+      ulong newCap = cap;
+      while (newCap < total + got) {
+        newCap = newCap * 2ul;
+      }
+      ubyte[] grown = new ubyte[newCap];
+      if (total > 0ul) {
+        mem.copy((void*) grown.buffer, (const void*) out.buffer, total);
+      }
+      out = grown;
+      cap = newCap;
+    }
+    mem.copy((void*) (out.buffer + total), (const void*) chunk.buffer, got);
+    total += got;
+  }
+
+  if (total == cap) {
+    return out;
+  }
+  ubyte[] exact = new ubyte[total];
+  if (total > 0ul) {
+    mem.copy((void*) exact.buffer, (const void*) out.buffer, total);
+  }
+  return exact;
+}
+
+/**
+ * Lightweight header metadata returned by `AudioCodec.inspect(...)` without
+ * allocating or copying sample payloads.
+ *
+ * @since 0.1.7
+ */
+struct AudioInfo {
+  AudioFormat format;
+  ulong frameCount;
+  double durationSeconds;
+  string codecName;
+
+  AudioInfo(AudioFormat format, ulong frameCount, string codecName) {
+    this.format = format;
+    this.frameCount = frameCount;
+    this.durationSeconds = (double) frameCount / (double) format.sampleRate;
+    this.codecName = codecName;
+  }
+}
+
+/**
+ * Pluggable audio encoding/decoding contract implemented by `WavCodec` in
+ * `marstdlib` and by external `.marlib` codecs (FLAC, Opus, MP3, Ogg, etc.).
+ *
+ * @see AudioBuffer
+ * @see WavCodec
+ * @since 0.1.7
+ */
+interface AudioCodec {
+  /** Short lowercase format identifier (e.g. `"wav"`, `"flac"`, `"opus"`). */
+  string formatName();
+
+  /** Standard file extensions without leading dot (e.g. `["wav", "wave"]`). */
+  string[] extensions();
+
+  /** Returns `true` if `header` starts with this format's magic signature bytes. */
+  boolean matchesMagic(Slice<const ubyte> header);
+
+  /** Reads format and frame count metadata from container headers. */
+  AudioInfo inspect(Slice<const ubyte> data);
+
+  /** Decodes encoded audio bytes into a pure PCM `AudioBuffer`. */
+  AudioBuffer decode(Slice<const ubyte> data);
+
+  /** Encodes `buffer` into this codec's binary format. */
+  ubyte[] encode(AudioBuffer buffer);
+
+  /** Decodes audio directly from a `mario.InputStream`. */
+  default AudioBuffer decode(InputStream in) {
+    ubyte[] all = audio_read_stream_all(in, 512ul * 1024ul * 1024ul);
+    return decode(all);
+  }
+
+  /** Encodes `buffer` and writes the encoded bytes to a `mario.OutputStream`. */
+  default void encode(AudioBuffer buffer, OutputStream out) {
+    if (out == null) {
+      throw new NullPointerException("OutputStream must not be null.");
+    }
+    ubyte[] encoded = encode(buffer);
+    out.write(encoded);
+  }
+}

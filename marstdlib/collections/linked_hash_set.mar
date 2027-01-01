@@ -12,28 +12,28 @@ class LinkedHashSet<T> implements Set<T>, Cloneable {
   private LinkedHashMap<T, boolean> map;
 
   /** Number of unique elements currently stored in this set. */
-  public ulong length => map.size();
+  ulong length => map.size();
 
   /** Creates an empty `LinkedHashSet<T>`. */
-  public LinkedHashSet() {
+  LinkedHashSet() {
     this.map = new LinkedHashMap<T, boolean>();
   }
 
   /** Creates an empty `LinkedHashSet<T>` sized for `expectedElements`. */
-  public LinkedHashSet(ulong expectedElements) {
+  LinkedHashSet(ulong expectedElements) {
     this.map = new LinkedHashMap<T, boolean>(expectedElements);
   }
 
   /** Creates a `LinkedHashSet<T>` containing all unique elements from `items` in order. */
-  public LinkedHashSet(T[] items) {
+  LinkedHashSet(T[] items) {
     this.map = new LinkedHashMap<T, boolean>(items.length);
-    for (ulong i = 0ul; i < items.length; i++) {
+    for (ulong i = 0; i < items.length; i++) {
       map.put(items[i], true);
     }
   }
 
   /** Creates a `LinkedHashSet<T>` containing all unique elements yielded by `other` in order. */
-  public LinkedHashSet(ReadOnlyIterable<T> other) {
+  LinkedHashSet(ReadOnlyIterable<T> other) {
     this.map = new LinkedHashMap<T, boolean>();
     if (other == null) {
       throw new NullPointerException("other must not be null.");
@@ -45,42 +45,42 @@ class LinkedHashSet<T> implements Set<T>, Cloneable {
   }
 
   @Override
-  public ulong size() {
+  ulong size() {
     return map.size();
   }
 
   @Override
-  public boolean isEmpty() {
+  boolean isEmpty() {
     return map.isEmpty();
   }
 
   @Override
-  public boolean contains(T value) {
+  boolean contains(T value) {
     return map.containsKey(value);
   }
 
   @Override
-  public boolean add(T value) {
+  boolean add(T value) {
     return map.putIfAbsent(value, true);
   }
 
   @Override
-  public boolean remove(T value) {
+  boolean remove(T value) {
     return map.remove(value).isPresent;
   }
 
   @Override
-  public void clear() {
+  void clear() {
     map.clear();
   }
 
   @Override
-  public T[] toArray() {
+  T[] toArray() {
     return map.keys();
   }
 
   /** Returns the first inserted element, or throws `NoSuchElementException` if empty. */
-  public T first() {
+  T first() {
     Maybe<MapEntry<T, boolean>> e = map.firstEntry();
     if (!e.isPresent) {
       throw new NoSuchElementException("LinkedHashSet is empty");
@@ -89,7 +89,7 @@ class LinkedHashSet<T> implements Set<T>, Cloneable {
   }
 
   /** Returns the last inserted element, or throws `NoSuchElementException` if empty. */
-  public T last() {
+  T last() {
     Maybe<MapEntry<T, boolean>> e = map.lastEntry();
     if (!e.isPresent) {
       throw new NoSuchElementException("LinkedHashSet is empty");
@@ -98,24 +98,24 @@ class LinkedHashSet<T> implements Set<T>, Cloneable {
   }
 
   /** Removes and returns the oldest element, or `Maybe.none()` if empty. */
-  public Maybe<T> pollFirst() {
+  Maybe<T> pollFirst() {
     Maybe<MapEntry<T, boolean>> e = map.pollFirstEntry();
     return e.isPresent ? Maybe<T>(e.unwrap().key) : Maybe<T>();
   }
 
   /** Removes and returns the newest element, or `Maybe.none()` if empty. */
-  public Maybe<T> pollLast() {
+  Maybe<T> pollLast() {
     Maybe<MapEntry<T, boolean>> e = map.pollLastEntry();
     return e.isPresent ? Maybe<T>(e.unwrap().key) : Maybe<T>();
   }
 
   @Override
-  public Iterator<T> iterator() {
+  Iterator<T> iterator() {
     return new HashSetIterator<T>(map.iterator());
   }
 
   @Override
-  public LinkedHashSet<T> clone() {
+  LinkedHashSet<T> clone() {
     LinkedHashSet<T> copy = new LinkedHashSet<T>(map.size());
     Iterator<T> it = iterator();
     while (it.hasNext()) {

@@ -5,19 +5,19 @@ import parent args;
  *
  * @since 0.1.7
  */
-public class ArgOptionSpec {
-  public const string name;
-  public const char shortName;
-  public const string longName;
-  public const string valueName;
-  public const string description;
-  public const boolean isFlag;
-  public const boolean required;
-  public const boolean repeatable;
-  public const string? defaultValue;
-  public string[] allowedValues;
+class ArgOptionSpec {
+  const string name;
+  const char shortName;
+  const string longName;
+  const string valueName;
+  const string description;
+  const boolean isFlag;
+  const boolean required;
+  const boolean repeatable;
+  const string? defaultValue;
+  string[] allowedValues;
 
-  public ArgOptionSpec(
+  ArgOptionSpec(
       string name,
       char shortName,
       string longName,
@@ -41,8 +41,8 @@ public class ArgOptionSpec {
     this.allowedValues = allowedValues;
   }
 
-  public boolean hasShort => shortName != '\0';
-  public boolean hasLong => longName.length > 0ul;
+  boolean hasShort => shortName != '\0';
+  boolean hasLong => longName.length > 0ul;
 }
 
 /**
@@ -50,14 +50,14 @@ public class ArgOptionSpec {
  *
  * @since 0.1.7
  */
-public class ArgPositionalSpec {
-  public const string name;
-  public const string description;
-  public const boolean required;
-  public const boolean variadic;
-  public const string? defaultValue;
+class ArgPositionalSpec {
+  const string name;
+  const string description;
+  const boolean required;
+  const boolean variadic;
+  const string? defaultValue;
 
-  public ArgPositionalSpec(
+  ArgPositionalSpec(
       string name,
       string description,
       boolean required,

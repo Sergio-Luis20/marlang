@@ -7,19 +7,19 @@ import parent mario;
  * @see OutputStream
  * @since 0.1.2
  */
-public class BufferedOutputStream extends OutputStream {
+class BufferedOutputStream extends OutputStream {
   /** Default internal buffer capacity in bytes (8 KiB). */
-  public static const ulong DEFAULT_BUFFER_SIZE = 8192ul;
+  static const ulong DEFAULT_BUFFER_SIZE = 8192;
 
   private OutputStream out;
   private ubyte[] buffer;
   private ulong count;
 
   /** Number of buffered bytes currently waiting to be flushed. */
-  public ulong bufferedBytes => count;
+  ulong bufferedBytes => count;
 
   /** Total capacity of the internal buffer in bytes. */
-  public ulong bufferCapacity => buffer.length;
+  ulong bufferCapacity => buffer.length;
 
   /**
    * Creates a buffered output stream with the default 8 KiB buffer size.
@@ -27,7 +27,7 @@ public class BufferedOutputStream extends OutputStream {
    * @param out Underlying output stream to wrap.
    * @throws IllegalArgumentException If `out` is `null`.
    */
-  public BufferedOutputStream(OutputStream out) {
+  BufferedOutputStream(OutputStream out) {
     this(out, DEFAULT_BUFFER_SIZE);
   }
 
@@ -38,7 +38,7 @@ public class BufferedOutputStream extends OutputStream {
    * @param bufferSize Size of the internal buffer in bytes (must be greater than 0).
    * @throws IllegalArgumentException If `out` is `null` or `bufferSize == 0`.
    */
-  public BufferedOutputStream(OutputStream out, ulong bufferSize) {
+  BufferedOutputStream(OutputStream out, ulong bufferSize) {
     super(not_null(out, "out").fileDescriptor, false);
     this.buffer = new ubyte[gt(bufferSize, 0, "Buffer size must be greater than 0.")];
     this.out = out;
@@ -77,7 +77,7 @@ public class BufferedOutputStream extends OutputStream {
    * @throws IOException If the stream is closed or writing fails.
    */
   @Override
-  public synchronized ulong write(const byte* ptr, ulong offset, ulong length) {
+  synchronized ulong write(const byte* ptr, ulong offset, ulong length) {
     ensureOpen();
     if (length == 0) {
       return 0;
@@ -106,7 +106,7 @@ public class BufferedOutputStream extends OutputStream {
    * @throws IOException If the stream is closed or flushing fails.
    */
   @Override
-  public synchronized void writeByte(ubyte value) {
+  synchronized void writeByte(ubyte value) {
     ensureOpen();
     if (count >= buffer.length) {
       flushBuffer();
@@ -121,7 +121,7 @@ public class BufferedOutputStream extends OutputStream {
    * @throws IOException If the stream is closed or flushing fails.
    */
   @Override
-  public synchronized void flush() {
+  synchronized void flush() {
     ensureOpen();
     flushBuffer();
     out.flush();
@@ -133,7 +133,7 @@ public class BufferedOutputStream extends OutputStream {
    * @throws IOException If flushing or closing fails.
    */
   @Override
-  public synchronized void close() {
+  synchronized void close() {
     if (closed) {
       return;
     }
@@ -154,9 +154,9 @@ public class BufferedOutputStream extends OutputStream {
  * @see InputStream
  * @since 0.1.2
  */
-public class BufferedInputStream extends InputStream {
+class BufferedInputStream extends InputStream {
   /** Default internal buffer capacity in bytes (8 KiB). */
-  public static const ulong DEFAULT_BUFFER_SIZE = 8192ul;
+  static const ulong DEFAULT_BUFFER_SIZE = 8192;
 
   private InputStream in;
   private ubyte[] buffer;
@@ -164,11 +164,11 @@ public class BufferedInputStream extends InputStream {
   private ulong count;
 
   /** Total capacity of the internal buffer in bytes. */
-  public ulong bufferCapacity => buffer.length;
+  ulong bufferCapacity => buffer.length;
 
   /** Number of unread bytes currently available in the internal buffer. */
   @Override
-  public ulong available {
+  ulong available {
     get {
       ensureOpen();
       return (count - pos) + in.available;
@@ -181,7 +181,7 @@ public class BufferedInputStream extends InputStream {
    * @param in Underlying input stream to wrap.
    * @throws IllegalArgumentException If `in` is `null`.
    */
-  public BufferedInputStream(InputStream in) {
+  BufferedInputStream(InputStream in) {
     this(in, DEFAULT_BUFFER_SIZE);
   }
 
@@ -192,7 +192,7 @@ public class BufferedInputStream extends InputStream {
    * @param bufferSize Size of the internal buffer in bytes (must be greater than 0).
    * @throws IllegalArgumentException If `in` is `null` or `bufferSize == 0`.
    */
-  public BufferedInputStream(InputStream in, ulong bufferSize) {
+  BufferedInputStream(InputStream in, ulong bufferSize) {
     super(not_null(in, "in").fileDescriptor, false);
     this.buffer = new ubyte[gt(bufferSize, 0, "Buffer size must be greater than 0.")];
     this.in = in;
@@ -229,7 +229,7 @@ public class BufferedInputStream extends InputStream {
    * @throws IOException If the stream is closed or reading fails.
    */
   @Override
-  public synchronized ulong read(byte* ptr, ulong offset, ulong length) {
+  synchronized ulong read(byte* ptr, ulong offset, ulong length) {
     ensureOpen();
     if (length == 0) {
       return 0;
@@ -264,7 +264,7 @@ public class BufferedInputStream extends InputStream {
    * @throws IOException If the stream is closed or reading fails.
    */
   @Override
-  public synchronized ubyte? readByte() {
+  synchronized ubyte? readByte() {
     ensureOpen();
     if (pos >= count) {
       fill();
@@ -278,7 +278,7 @@ public class BufferedInputStream extends InputStream {
   }
 
   @Override
-  public synchronized ulong transferTo(OutputStream out) {
+  synchronized ulong transferTo(OutputStream out) {
     ensureOpen();
     if (out == null) {
       throw new IllegalArgumentException("Target OutputStream cannot be null");
@@ -300,7 +300,7 @@ public class BufferedInputStream extends InputStream {
    * @throws IOException If closing the underlying stream fails.
    */
   @Override
-  public synchronized void close() {
+  synchronized void close() {
     if (closed) {
       return;
     }

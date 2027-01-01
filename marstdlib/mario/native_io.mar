@@ -28,18 +28,18 @@ import parent mario;
 @Expect internal const int NATIVE_SEEK_END;
 
 internal struct NativeStatResult {
-  public boolean ok;
-  public ubyte fileType; // 0=FILE, 1=DIRECTORY, 2=SYMLINK, 3=OTHER
-  public ulong size;
-  public long modifiedSecs;
-  public int modifiedNanos;
-  public long createdSecs;
-  public int createdNanos;
-  public long accessedSecs;
-  public int accessedNanos;
-  public boolean readOnly;
+  boolean ok;
+  ubyte fileType; // 0=FILE, 1=DIRECTORY, 2=SYMLINK, 3=OTHER
+  ulong size;
+  long modifiedSecs;
+  int modifiedNanos;
+  long createdSecs;
+  int createdNanos;
+  long accessedSecs;
+  int accessedNanos;
+  boolean readOnly;
 
-  public NativeStatResult() {
+  NativeStatResult() {
     this.ok = false;
     this.fileType = 3u8;
     this.size = 0ul;

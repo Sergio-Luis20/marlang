@@ -63,6 +63,8 @@ public final class BuildCache {
     private final Path exeDir;
     private final Path irDir;
     private final Path manifestDir;
+    private final Path marlibsDir;
+    private final Path stdlibDir;
 
     private BuildCache(Path rootDir) {
         this.rootDir = rootDir.toAbsolutePath().normalize();
@@ -70,6 +72,8 @@ public final class BuildCache {
         this.exeDir = this.rootDir.resolve("exe");
         this.irDir = this.rootDir.resolve("ir");
         this.manifestDir = this.rootDir.resolve("manifest");
+        this.marlibsDir = this.rootDir.resolve("marlibs");
+        this.stdlibDir = this.rootDir.resolve("stdlib");
     }
 
     public static Path resolveDefaultCacheRoot() {
@@ -103,6 +107,8 @@ public final class BuildCache {
             Files.createDirectories(cache.exeDir);
             Files.createDirectories(cache.irDir);
             Files.createDirectories(cache.manifestDir);
+            Files.createDirectories(cache.marlibsDir);
+            Files.createDirectories(cache.stdlibDir);
             return Optional.of(cache);
         } catch (Exception e) {
             return Optional.empty();
@@ -224,6 +230,14 @@ public final class BuildCache {
         return manifestDir;
     }
 
+    public Path marlibsDir() {
+        return marlibsDir;
+    }
+
+    public Path stdlibDir() {
+        return stdlibDir;
+    }
+
     public String computeObjectKey(
             String targetTriple,
             String hostCpu,
@@ -244,12 +258,27 @@ public final class BuildCache {
             String linkerLabel,
             List<String> orderedObjectKeys
     ) {
+        return computeExecutableKey(targetTriple, linkerLabel, orderedObjectKeys, List.of());
+    }
+
+    public String computeExecutableKey(
+            String targetTriple,
+            String linkerLabel,
+            List<String> orderedObjectKeys,
+            List<String> extraLinks
+    ) {
         MessageDigest md = newSha256();
         updatePart(md, EXECUTABLE_CACHE_SCHEMA);
         updatePart(md, targetTriple != null ? targetTriple : "");
         updatePart(md, linkerLabel != null ? linkerLabel : "");
         for (String key : orderedObjectKeys) {
             updatePart(md, key);
+        }
+        if (extraLinks != null && !extraLinks.isEmpty()) {
+            updatePart(md, "links:" + extraLinks.size());
+            for (String link : extraLinks) {
+                updatePart(md, link != null ? link : "");
+            }
         }
         return toHex(md.digest());
     }
@@ -291,6 +320,26 @@ public final class BuildCache {
             String linkerLabel,
             String compilerFingerprint
     ) {
+        return computeManifestKey(
+                entryFile, sourceRoot, stdlibRoot, entryModuleName,
+                targetTriple, hostCpu, optLevel, linkerLabel, compilerFingerprint,
+                List.of(), List.of()
+        );
+    }
+
+    public String computeManifestKey(
+            Path entryFile,
+            Path sourceRoot,
+            Path stdlibRoot,
+            String entryModuleName,
+            String targetTriple,
+            String hostCpu,
+            LlvmNativeBackend.OptLevel optLevel,
+            String linkerLabel,
+            String compilerFingerprint,
+            List<String> libraryHashes,
+            List<String> extraLinks
+    ) {
         MessageDigest md = newSha256();
         updatePart(md, MANIFEST_CACHE_SCHEMA);
         updatePart(md, entryFile.toAbsolutePath().normalize().toString());
@@ -302,6 +351,18 @@ public final class BuildCache {
         updatePart(md, optLevel.name());
         updatePart(md, linkerLabel != null ? linkerLabel : "");
         updatePart(md, compilerFingerprint != null ? compilerFingerprint : "");
+        if (libraryHashes != null && !libraryHashes.isEmpty()) {
+            updatePart(md, "libs:" + libraryHashes.size());
+            for (String h : libraryHashes) {
+                updatePart(md, h != null ? h : "");
+            }
+        }
+        if (extraLinks != null && !extraLinks.isEmpty()) {
+            updatePart(md, "links:" + extraLinks.size());
+            for (String link : extraLinks) {
+                updatePart(md, link != null ? link : "");
+            }
+        }
         return toHex(md.digest());
     }
 
@@ -420,13 +481,16 @@ public final class BuildCache {
                     String expectedHash = line.substring(5, tab2);
                     Path p = Paths.get(line.substring(tab2 + 1)).toAbsolutePath().normalize();
                     String content = overlays != null ? overlays.get(p) : null;
-                    if (content == null) {
+                    String actualHash;
+                    if (content != null) {
+                        actualHash = sha256Hex(content);
+                    } else {
                         if (!Files.isRegularFile(p)) {
                             return Optional.empty();
                         }
-                        content = Files.readString(p, StandardCharsets.UTF_8);
+                        actualHash = sha256Bytes(Files.readAllBytes(p));
                     }
-                    if (!expectedHash.equals(sha256Hex(content))) {
+                    if (!expectedHash.equals(actualHash)) {
                         return Optional.empty();
                     }
                     verifiedFiles++;

@@ -60,7 +60,7 @@ private void chacha20_block_raw(const ubyte* key32, uint counter, const ubyte* n
  * @throws IllegalArgumentException If an argument is invalid or out of range.
  * @since 0.1.6
  */
-public ubyte[] chacha20_xor(Slice<const ubyte> key, Slice<const ubyte> nonce, uint counter, Slice<const ubyte> data) {
+ubyte[] chacha20_xor(Slice<const ubyte> key, Slice<const ubyte> nonce, uint counter, Slice<const ubyte> data) {
   if (key.length != 32) {
     throw new IllegalArgumentException("ChaCha20 key must be 32 bytes (got \{key.length})");
   }
@@ -97,9 +97,9 @@ public ubyte[] chacha20_xor(Slice<const ubyte> key, Slice<const ubyte> nonce, ui
  * @see ChaCha20Poly1305
  * @since 0.1.6
  */
-public class Poly1305 {
-  public static const ulong KEY_SIZE = 32;
-  public static const ulong TAG_SIZE = 16;
+class Poly1305 {
+  static const ulong KEY_SIZE = 32;
+  static const ulong TAG_SIZE = 16;
 
   private ulong r0, r1, r2, r3, r4;
   private ulong s1, s2, s3, s4;
@@ -114,7 +114,7 @@ public class Poly1305 {
    * @param key32 The key32 (`Slice<const ubyte>`).
    * @throws IllegalArgumentException If an argument is invalid or out of range.
    */
-  public Poly1305(Slice<const ubyte> key32) {
+  Poly1305(Slice<const ubyte> key32) {
     if (key32.length != KEY_SIZE) {
       throw new IllegalArgumentException("Poly1305 key must be 32 bytes (got \{key32.length})");
     }
@@ -163,7 +163,7 @@ public class Poly1305 {
    *
    * @param data Input byte data.
    */
-  public void update(Slice<const ubyte> data) {
+  void update(Slice<const ubyte> data) {
     const ubyte* ptr = data.buffer;
     ulong len = data.length;
     ulong off = 0;
@@ -204,7 +204,7 @@ public class Poly1305 {
    *
    * @return The resulting `ubyte[]` value.
    */
-  public ubyte[] finish() {
+  ubyte[] finish() {
     if (bufLen > 0) {
       buf[bufLen] = 1;
       for (ulong i = bufLen + 1; i < 16; i++) {
@@ -262,7 +262,7 @@ public class Poly1305 {
   }
 
   /** Securely wipes internal Poly1305 key material. */
-  public void wipe() {
+  void wipe() {
     r0 = 0; r1 = 0; r2 = 0; r3 = 0; r4 = 0;
     s1 = 0; s2 = 0; s3 = 0; s4 = 0;
     h0 = 0; h1 = 0; h2 = 0; h3 = 0; h4 = 0;
@@ -278,7 +278,7 @@ public class Poly1305 {
  * @param data Input byte data.
  * @return The resulting `ubyte[]` value.
  */
-public ubyte[] poly1305_mac(Slice<const ubyte> key32, Slice<const ubyte> data) {
+ubyte[] poly1305_mac(Slice<const ubyte> key32, Slice<const ubyte> data) {
   Poly1305 p = new Poly1305(key32);
   p.update(data);
   return p.finish();
@@ -294,10 +294,10 @@ public ubyte[] poly1305_mac(Slice<const ubyte> key32, Slice<const ubyte> data) {
  * @see chacha20_poly1305_open
  * @since 0.1.6
  */
-public class ChaCha20Poly1305 {
-  public static const ulong KEY_SIZE   = 32;
-  public static const ulong NONCE_SIZE = 12;
-  public static const ulong TAG_SIZE   = 16;
+class ChaCha20Poly1305 {
+  static const ulong KEY_SIZE   = 32;
+  static const ulong NONCE_SIZE = 12;
+  static const ulong TAG_SIZE   = 16;
 
   private ubyte[] keyCopy;
 
@@ -307,7 +307,7 @@ public class ChaCha20Poly1305 {
    * @param key32 The key32 (`Slice<const ubyte>`).
    * @throws IllegalArgumentException If an argument is invalid or out of range.
    */
-  public ChaCha20Poly1305(Slice<const ubyte> key32) {
+  ChaCha20Poly1305(Slice<const ubyte> key32) {
     if (key32.length != KEY_SIZE) {
       throw new IllegalArgumentException("ChaCha20-Poly1305 key must be 32 bytes (got \{key32.length})");
     }
@@ -348,7 +348,7 @@ public class ChaCha20Poly1305 {
    * @return The resulting `AeadSealed` value.
    * @throws IllegalArgumentException If an argument is invalid or out of range.
    */
-  public AeadSealed seal(Slice<const ubyte> nonce, Slice<const ubyte> plaintext, Slice<const ubyte> aad) {
+  AeadSealed seal(Slice<const ubyte> nonce, Slice<const ubyte> plaintext, Slice<const ubyte> aad) {
     if (nonce.length != NONCE_SIZE) {
       throw new IllegalArgumentException("ChaCha20-Poly1305 nonce must be 12 bytes (got \{nonce.length})");
     }
@@ -368,7 +368,7 @@ public class ChaCha20Poly1305 {
    * @return The resulting `ubyte[]` value.
    * @throws IllegalArgumentException If an argument is invalid or out of range.
    */
-  public ubyte[] open(
+  ubyte[] open(
       Slice<const ubyte> nonce,
       Slice<const ubyte> ciphertext,
       Slice<const ubyte> tag,
@@ -397,7 +397,7 @@ public class ChaCha20Poly1305 {
    * @param aad Additional authenticated data bytes.
    * @return The resulting `ubyte[]` value.
    */
-  public ubyte[] encryptCombined(Slice<const ubyte> nonce, Slice<const ubyte> plaintext, Slice<const ubyte> aad) {
+  ubyte[] encryptCombined(Slice<const ubyte> nonce, Slice<const ubyte> plaintext, Slice<const ubyte> aad) {
     AeadSealed enc = seal(nonce, plaintext, aad);
     return bytes.bytes_concat(enc.ciphertext, enc.tag);
   }
@@ -411,7 +411,7 @@ public class ChaCha20Poly1305 {
    * @return The resulting `ubyte[]` value.
    * @throws AuthenticationException If chaCha20-Poly1305 combined payload shorter than 16-byte tag.
    */
-  public ubyte[] decryptCombined(Slice<const ubyte> nonce, Slice<const ubyte> combined, Slice<const ubyte> aad) {
+  ubyte[] decryptCombined(Slice<const ubyte> nonce, Slice<const ubyte> combined, Slice<const ubyte> aad) {
     if (combined.length < TAG_SIZE) {
       throw new AuthenticationException("ChaCha20-Poly1305 combined payload shorter than 16-byte tag");
     }
@@ -420,7 +420,7 @@ public class ChaCha20Poly1305 {
   }
 
   /** Securely wipes the stored 32-byte key. */
-  public void wipe() {
+  void wipe() {
     secure_zero(keyCopy);
   }
 }
@@ -434,7 +434,7 @@ public class ChaCha20Poly1305 {
  * @param aad Additional authenticated data bytes.
  * @return The resulting `AeadSealed` value.
  */
-public AeadSealed chacha20_poly1305_seal(
+AeadSealed chacha20_poly1305_seal(
     Slice<const ubyte> key,
     Slice<const ubyte> nonce,
     Slice<const ubyte> plaintext,
@@ -456,7 +456,7 @@ public AeadSealed chacha20_poly1305_seal(
  * @param aad Additional authenticated data bytes.
  * @return The resulting `ubyte[]` value.
  */
-public ubyte[] chacha20_poly1305_open(
+ubyte[] chacha20_poly1305_open(
     Slice<const ubyte> key,
     Slice<const ubyte> nonce,
     Slice<const ubyte> ciphertext,
@@ -480,7 +480,7 @@ public ubyte[] chacha20_poly1305_open(
  * @param aad Additional authenticated data bytes.
  * @return The resulting `ubyte[]` value.
  */
-public ubyte[] chacha20_poly1305_encrypt_combined(
+ubyte[] chacha20_poly1305_encrypt_combined(
     Slice<const ubyte> key,
     Slice<const ubyte> nonce,
     Slice<const ubyte> plaintext,
@@ -501,7 +501,7 @@ public ubyte[] chacha20_poly1305_encrypt_combined(
  * @param aad Additional authenticated data bytes.
  * @return The resulting `ubyte[]` value.
  */
-public ubyte[] chacha20_poly1305_decrypt_combined(
+ubyte[] chacha20_poly1305_decrypt_combined(
     Slice<const ubyte> key,
     Slice<const ubyte> nonce,
     Slice<const ubyte> combined,

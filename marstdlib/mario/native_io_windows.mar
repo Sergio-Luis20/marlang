@@ -10,11 +10,11 @@ import parent mario;
  * @param s Input string.
  * @return The resulting `ushort[]` value.
  */
-public ushort[] win_utf8_to_utf16z(string s) {
+ushort[] win_utf8_to_utf16z(string s) {
   ulong len = s.length;
   const ubyte* src = (const ubyte*) s.buffer;
-  ulong units = 0ul;
-  ulong i = 0ul;
+  ulong units = 0;
+  ulong i = 0;
   while (i < len) {
     ubyte b0 = src[i];
     if (b0 < 0x80u8) {
@@ -36,7 +36,7 @@ public ushort[] win_utf8_to_utf16z(string s) {
   }
 
   ushort[] out = new ushort[units + 1ul];
-  ulong w = 0ul;
+  ulong w = 0;
   i = 0ul;
   while (i < len) {
     ubyte b0 = src[i];
@@ -88,12 +88,12 @@ public ushort[] win_utf8_to_utf16z(string s) {
  * @param wlen The wlen (`ulong`).
  * @return The resulting `string` value.
  */
-public string win_utf16_to_utf8(const ushort* wptr, ulong wlen) {
+string win_utf16_to_utf8(const ushort* wptr, ulong wlen) {
   if (wptr == null || wlen == 0ul) {
     return "";
   }
   StringBuilder sb = new StringBuilder(wlen);
-  ulong i = 0ul;
+  ulong i = 0;
   while (i < wlen) {
     uint u = (uint) wptr[i];
     if (u >= 0xD800u32 && u <= 0xDBFFu32 && i + 1ul < wlen) {
@@ -125,11 +125,11 @@ public string win_utf16_to_utf8(const ushort* wptr, ulong wlen) {
  * @param wptr The wptr (`const ushort*`).
  * @return The resulting `string` value.
  */
-public string win_utf16z_to_utf8(const ushort* wptr) {
+string win_utf16z_to_utf8(const ushort* wptr) {
   if (wptr == null) {
     return "";
   }
-  ulong len = 0ul;
+  ulong len = 0;
   while (wptr[len] != 0u16) {
     len++;
   }
@@ -142,7 +142,7 @@ private extern int _read(int fd, void* buffer, uint count);
 private extern long _get_osfhandle(int fd);
 private extern uint GetFileType(void* hFile);
 private extern int PeekNamedPipe(void* hNamedPipe, void* lpBuffer, uint nBufferSize, uint* lpBytesRead, uint* lpTotalBytesAvail, uint* lpBytesLeftThisMessage);
-private const uint WIN_IO_FILE_TYPE_PIPE = 0x0003u32;
+private const uint WIN_IO_FILE_TYPE_PIPE = 0x0003;
 private extern int _write(int fd, const void* buffer, uint count);
 private extern int _close(int fd);
 private extern int _wsopen_s(int* pfh, const ushort* filename, int oflag, int shflag, int pmode);
@@ -153,31 +153,31 @@ private extern int _wunlink(const ushort* filename);
 private extern int _waccess(const ushort* path, int mode);
 
 private struct WinFileAttrData {
-  public uint dwFileAttributes;
-  public uint ftCreationLow;
-  public uint ftCreationHigh;
-  public uint ftLastAccessLow;
-  public uint ftLastAccessHigh;
-  public uint ftLastWriteLow;
-  public uint ftLastWriteHigh;
-  public uint nFileSizeHigh;
-  public uint nFileSizeLow;
+  uint dwFileAttributes;
+  uint ftCreationLow;
+  uint ftCreationHigh;
+  uint ftLastAccessLow;
+  uint ftLastAccessHigh;
+  uint ftLastWriteLow;
+  uint ftLastWriteHigh;
+  uint nFileSizeHigh;
+  uint nFileSizeLow;
 }
 
 private struct WinFindDataW {
-  public uint dwFileAttributes;
-  public uint ftCreationLow;
-  public uint ftCreationHigh;
-  public uint ftLastAccessLow;
-  public uint ftLastAccessHigh;
-  public uint ftLastWriteLow;
-  public uint ftLastWriteHigh;
-  public uint nFileSizeHigh;
-  public uint nFileSizeLow;
-  public uint dwReserved0;
-  public uint dwReserved1;
-  public ushort[260] cFileName;
-  public ushort[14] cAlternateFileName;
+  uint dwFileAttributes;
+  uint ftCreationLow;
+  uint ftCreationHigh;
+  uint ftLastAccessLow;
+  uint ftLastAccessHigh;
+  uint ftLastWriteLow;
+  uint ftLastWriteHigh;
+  uint nFileSizeHigh;
+  uint nFileSizeLow;
+  uint dwReserved0;
+  uint dwReserved1;
+  ushort[260] cFileName;
+  ushort[14] cAlternateFileName;
 }
 
 private extern int GetFileAttributesExW(const ushort* lpFileName, int fInfoLevelId, WinFileAttrData* lpFileInformation);
@@ -196,12 +196,12 @@ private extern uint GetTempPathW(uint nBufferLength, ushort* lpBuffer);
 private const int NATIVE_SH_DENYNO = 0x40;
 private const int NATIVE_F_OK      = 0;
 
-private const uint WIN_ATTR_READONLY      = 0x00000001u32;
-private const uint WIN_ATTR_DIRECTORY     = 0x00000010u32;
-private const uint WIN_ATTR_REPARSE_POINT = 0x00000400u32;
-private const uint WIN_MOVEFILE_FLAGS     = 0x00000003u32; // REPLACE_EXISTING | COPY_ALLOWED
+private const uint WIN_ATTR_READONLY      = 0x00000001;
+private const uint WIN_ATTR_DIRECTORY     = 0x00000010;
+private const uint WIN_ATTR_REPARSE_POINT = 0x00000400;
+private const uint WIN_MOVEFILE_FLAGS     = 0x00000003; // REPLACE_EXISTING | COPY_ALLOWED
 private const long WIN_EPOCH_DIFF_TICKS   = 116444736000000000l;
-private const long WIN_TICKS_PER_SEC      = 10000000l;
+private const long WIN_TICKS_PER_SEC      = 10000000;
 
 @Actual const char PATH_SEPARATOR      = '\\';
 @Actual const char PATH_LIST_SEPARATOR = ';';
@@ -252,7 +252,7 @@ private void win_filetime_to_unix(uint lo, uint hi, long* outSecs, int* outNanos
       if (GetFileType(h) == WIN_IO_FILE_TYPE_PIPE) {
         while (true) {
           check_interrupted();
-          uint avail = 0u32;
+          uint avail = 0;
           int ok = PeekNamedPipe(h, null, 0u32, null, &avail, null);
           if (ok == 0 || avail > 0u32) {
             break; // Broken pipe / EOF or bytes ready -> let _read return immediately

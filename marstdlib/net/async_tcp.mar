@@ -14,7 +14,7 @@ internal class AsyncTcpConnectPromise implements Promise<AsyncTcpStream> {
   }
 
   @Override
-  public Poll<AsyncTcpStream> poll(TaskContext cx) {
+  Poll<AsyncTcpStream> poll(TaskContext cx) {
     if (raw == null) {
       raw = TcpStream.connectNonBlocking(addr);
       if (raw.finishConnect()) {
@@ -50,7 +50,7 @@ internal class AsyncTcpAcceptPromise implements Promise<AsyncTcpStream> {
   }
 
   @Override
-  public Poll<AsyncTcpStream> poll(TaskContext cx) {
+  Poll<AsyncTcpStream> poll(TaskContext cx) {
     while (true) {
       Maybe<TcpStream> acc = listener.tryAccept();
       if (acc.isPresent) {
@@ -83,7 +83,7 @@ internal class AsyncTcpReadPromise implements Promise<ulong> {
   }
 
   @Override
-  public Poll<ulong> poll(TaskContext cx) {
+  Poll<ulong> poll(TaskContext cx) {
     while (true) {
       Maybe<ulong> n = raw.tryRead(buf);
       if (n.isPresent) {
@@ -114,7 +114,7 @@ internal class AsyncTcpWritePromise implements Promise<ulong> {
   }
 
   @Override
-  public Poll<ulong> poll(TaskContext cx) {
+  Poll<ulong> poll(TaskContext cx) {
     while (true) {
       Maybe<ulong> n = raw.tryWrite(data);
       if (n.isPresent) {
@@ -147,7 +147,7 @@ internal class AsyncTcpWriteAllPromise implements Promise<ulong> {
   }
 
   @Override
-  public Poll<ulong> poll(TaskContext cx) {
+  Poll<ulong> poll(TaskContext cx) {
     while (offset < data.length) {
       Maybe<ulong> n = raw.tryWrite(data[offset..data.length]);
       if (n.isPresent) {
@@ -184,7 +184,7 @@ internal class AsyncTcpWriteAllPromise implements Promise<ulong> {
  * @see AsyncRuntime
  * @since 0.1.6
  */
-public class AsyncTcpStream implements Closeable {
+class AsyncTcpStream implements Closeable {
   private TcpStream raw;
 
   internal AsyncTcpStream(TcpStream raw) {
@@ -197,13 +197,13 @@ public class AsyncTcpStream implements Closeable {
    * @param addr Socket or network address.
    * @return A lazy `Promise<AsyncTcpStream>` resolving to the asynchronous result.
    */
-  public static Promise<AsyncTcpStream> connect(SocketAddr addr) {
+  static Promise<AsyncTcpStream> connect(SocketAddr addr) {
     return new AsyncTcpConnectPromise(addr);
   }
 
-  public SocketAddr localAddr => raw.localAddr;
-  public SocketAddr peerAddr => raw.peerAddr;
-  public boolean isClosed => raw.isClosed;
+  SocketAddr localAddr => raw.localAddr;
+  SocketAddr peerAddr => raw.peerAddr;
+  boolean isClosed => raw.isClosed;
 
   /**
    * Returns a stackless `Promise<ulong>` reading up to `buffer.length` bytes (`0` on EOF).
@@ -211,7 +211,7 @@ public class AsyncTcpStream implements Closeable {
    * @param buffer Target buffer.
    * @return A lazy `Promise<ulong>` resolving to the asynchronous result.
    */
-  public Promise<ulong> read(Slice<ubyte> buffer) {
+  Promise<ulong> read(Slice<ubyte> buffer) {
     return new AsyncTcpReadPromise(raw, buffer);
   }
 
@@ -221,7 +221,7 @@ public class AsyncTcpStream implements Closeable {
    * @param data Input byte data.
    * @return A lazy `Promise<ulong>` resolving to the asynchronous result.
    */
-  public Promise<ulong> write(Slice<const ubyte> data) {
+  Promise<ulong> write(Slice<const ubyte> data) {
     return new AsyncTcpWritePromise(raw, data);
   }
 
@@ -231,12 +231,12 @@ public class AsyncTcpStream implements Closeable {
    * @param data Input byte data.
    * @return A lazy `Promise<ulong>` resolving to the asynchronous result.
    */
-  public Promise<ulong> writeAll(Slice<const ubyte> data) {
+  Promise<ulong> writeAll(Slice<const ubyte> data) {
     return new AsyncTcpWriteAllPromise(raw, data);
   }
 
   @Override
-  public void close() {
+  void close() {
     raw.close();
   }
 }
@@ -248,7 +248,7 @@ public class AsyncTcpStream implements Closeable {
  * @see AsyncRuntime
  * @since 0.1.6
  */
-public class AsyncTcpListener implements Closeable {
+class AsyncTcpListener implements Closeable {
   private TcpListener raw;
 
   private AsyncTcpListener(TcpListener raw) {
@@ -261,7 +261,7 @@ public class AsyncTcpListener implements Closeable {
    * @param addr Socket or network address.
    * @return The resulting `AsyncTcpListener` value.
    */
-  public static AsyncTcpListener bind(SocketAddr addr) {
+  static AsyncTcpListener bind(SocketAddr addr) {
     TcpListener l = TcpListener.bind(addr);
     l.setNonBlocking(true);
     return new AsyncTcpListener(l);
@@ -274,7 +274,7 @@ public class AsyncTcpListener implements Closeable {
    * @param port TCP/UDP port number.
    * @return The resulting `AsyncTcpListener` value.
    */
-  public static AsyncTcpListener bind(string host, ushort port) {
+  static AsyncTcpListener bind(string host, ushort port) {
     TcpListener l = TcpListener.bind(host, port);
     l.setNonBlocking(true);
     return new AsyncTcpListener(l);
@@ -286,26 +286,26 @@ public class AsyncTcpListener implements Closeable {
    * @param addrText The addr text (`string`).
    * @return The resulting `AsyncTcpListener` value.
    */
-  public static AsyncTcpListener bind(string addrText) {
+  static AsyncTcpListener bind(string addrText) {
     TcpListener l = TcpListener.bind(addrText);
     l.setNonBlocking(true);
     return new AsyncTcpListener(l);
   }
 
-  public SocketAddr localAddr => raw.localAddr;
-  public boolean isClosed => raw.isClosed;
+  SocketAddr localAddr => raw.localAddr;
+  boolean isClosed => raw.isClosed;
 
   /**
    * Returns a stackless `Promise<AsyncTcpStream>` accepting the next incoming connection.
    *
    * @return A lazy `Promise<AsyncTcpStream>` resolving to the asynchronous result.
    */
-  public Promise<AsyncTcpStream> accept() {
+  Promise<AsyncTcpStream> accept() {
     return new AsyncTcpAcceptPromise(raw);
   }
 
   @Override
-  public void close() {
+  void close() {
     raw.close();
   }
 }

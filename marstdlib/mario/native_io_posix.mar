@@ -27,9 +27,9 @@ private int io_posix_errno() {
 private const int IO_POSIX_EINTR = 4;
 
 private struct PosixIoPollFd {
-  public int fd;
-  public short events;
-  public short revents;
+  int fd;
+  short events;
+  short revents;
 }
 private extern int fstat(int fd, PosixStatBuf* buf);
 private extern int poll(PosixIoPollFd* fds, ulong nfds, int timeout);
@@ -56,50 +56,50 @@ private extern int closedir(void* dirp);
 
 @Platform(os = "linux")
 private struct PosixStatBuf {
-  public ulong st_dev;
-  public ulong st_ino;
-  public ulong st_nlink;
-  public uint st_mode;
-  public uint st_uid;
-  public uint st_gid;
-  public uint __pad0;
-  public ulong st_rdev;
-  public long st_size;
-  public long st_blksize;
-  public long st_blocks;
-  public long st_atime_sec;
-  public long st_atime_nsec;
-  public long st_mtime_sec;
-  public long st_mtime_nsec;
-  public long st_ctime_sec;
-  public long st_ctime_nsec;
-  public long[3] __reserved;
+  ulong st_dev;
+  ulong st_ino;
+  ulong st_nlink;
+  uint st_mode;
+  uint st_uid;
+  uint st_gid;
+  uint __pad0;
+  ulong st_rdev;
+  long st_size;
+  long st_blksize;
+  long st_blocks;
+  long st_atime_sec;
+  long st_atime_nsec;
+  long st_mtime_sec;
+  long st_mtime_nsec;
+  long st_ctime_sec;
+  long st_ctime_nsec;
+  long[3] __reserved;
 }
 
 @Platform(os = "macos")
 private struct PosixStatBuf {
-  public int st_dev;
-  public ushort st_mode;
-  public ushort st_nlink;
-  public ulong st_ino;
-  public uint st_uid;
-  public uint st_gid;
-  public int st_rdev;
-  public long st_atime_sec;
-  public long st_atime_nsec;
-  public long st_mtime_sec;
-  public long st_mtime_nsec;
-  public long st_ctime_sec;
-  public long st_ctime_nsec;
-  public long st_birthtime_sec;
-  public long st_birthtime_nsec;
-  public long st_size;
-  public long st_blocks;
-  public int st_blksize;
-  public uint st_flags;
-  public uint st_gen;
-  public int st_lspare;
-  public long[2] st_qspare;
+  int st_dev;
+  ushort st_mode;
+  ushort st_nlink;
+  ulong st_ino;
+  uint st_uid;
+  uint st_gid;
+  int st_rdev;
+  long st_atime_sec;
+  long st_atime_nsec;
+  long st_mtime_sec;
+  long st_mtime_nsec;
+  long st_ctime_sec;
+  long st_ctime_nsec;
+  long st_birthtime_sec;
+  long st_birthtime_nsec;
+  long st_size;
+  long st_blocks;
+  int st_blksize;
+  uint st_flags;
+  uint st_gen;
+  int st_lspare;
+  long[2] st_qspare;
 }
 
 private extern int stat(const byte* path, PosixStatBuf* buf);
@@ -107,21 +107,21 @@ private extern int lstat(const byte* path, PosixStatBuf* buf);
 
 @Platform(os = "linux")
 private struct PosixDirent {
-  public ulong d_ino;
-  public long d_off;
-  public ushort d_reclen;
-  public ubyte d_type;
-  public byte[256] d_name;
+  ulong d_ino;
+  long d_off;
+  ushort d_reclen;
+  ubyte d_type;
+  byte[256] d_name;
 }
 
 @Platform(os = "macos")
 private struct PosixDirent {
-  public ulong d_ino;
-  public ulong d_seekoff;
-  public ushort d_reclen;
-  public ushort d_namlen;
-  public ubyte d_type;
-  public byte[1024] d_name;
+  ulong d_ino;
+  ulong d_seekoff;
+  ushort d_reclen;
+  ushort d_namlen;
+  ubyte d_type;
+  byte[1024] d_name;
 }
 
 private const int NATIVE_F_OK = 0;
@@ -325,7 +325,7 @@ private const int NATIVE_W_OK = 2;
     if (n == 0l) {
       break;
     }
-    long written = 0l;
+    long written = 0;
     while (written < n) {
       long w = write(outFd, (const void*) (&buf[0] + (ulong) written), (ulong) (n - written));
       if (w < 0l) {

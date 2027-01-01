@@ -45,58 +45,58 @@ private const int WIN_FD_ACCEPT  = 0x08;
 private const int WIN_FD_CONNECT = 0x10;
 private const int WIN_FD_CLOSE   = 0x20;
 private const uint WIN_NET_INFINITE      = 0xFFFF_FFFFu32;
-private const uint WIN_NET_WAIT_OBJECT_0 = 0x0000_0000u32;
-private const uint WIN_NET_WAIT_TIMEOUT  = 0x0000_0102u32;
+private const uint WIN_NET_WAIT_OBJECT_0 = 0x0000_0000;
+private const uint WIN_NET_WAIT_TIMEOUT  = 0x0000_0102;
 
 private struct WinAddrInfo {
-  public int ai_flags;
-  public int ai_family;
-  public int ai_socktype;
-  public int ai_protocol;
-  public ulong ai_addrlen;
-  public byte* ai_canonname;
-  public ubyte* ai_addr;
-  public WinAddrInfo* ai_next;
+  int ai_flags;
+  int ai_family;
+  int ai_socktype;
+  int ai_protocol;
+  ulong ai_addrlen;
+  byte* ai_canonname;
+  ubyte* ai_addr;
+  WinAddrInfo* ai_next;
 }
 
 private struct WinPollFd {
-  public ulong fd;
-  public short events;
-  public short revents;
+  ulong fd;
+  short events;
+  short revents;
 }
 
 private class WinsockApi {
-  public boolean initialized;
-  public void* fnWSAStartup;
-  public void* fnWSAGetLastError;
-  public void* fnSocket;
-  public void* fnCloseSocket;
-  public void* fnBind;
-  public void* fnListen;
-  public void* fnAccept;
-  public void* fnConnect;
-  public void* fnSend;
-  public void* fnRecv;
-  public void* fnSendTo;
-  public void* fnRecvFrom;
-  public void* fnShutdown;
-  public void* fnSetSockOpt;
-  public void* fnGetSockOpt;
-  public void* fnGetSockName;
-  public void* fnGetPeerName;
-  public void* fnIoctlSocket;
-  public void* fnWSAPoll;
-  public void* fnGetAddrInfo;
-  public void* fnFreeAddrInfo;
-  public void* fnWSACreateEvent;
-  public void* fnWSACloseEvent;
-  public void* fnWSAEventSelect;
+  boolean initialized;
+  void* fnWSAStartup;
+  void* fnWSAGetLastError;
+  void* fnSocket;
+  void* fnCloseSocket;
+  void* fnBind;
+  void* fnListen;
+  void* fnAccept;
+  void* fnConnect;
+  void* fnSend;
+  void* fnRecv;
+  void* fnSendTo;
+  void* fnRecvFrom;
+  void* fnShutdown;
+  void* fnSetSockOpt;
+  void* fnGetSockOpt;
+  void* fnGetSockName;
+  void* fnGetPeerName;
+  void* fnIoctlSocket;
+  void* fnWSAPoll;
+  void* fnGetAddrInfo;
+  void* fnFreeAddrInfo;
+  void* fnWSACreateEvent;
+  void* fnWSACloseEvent;
+  void* fnWSAEventSelect;
 
-  public WinsockApi() {
+  WinsockApi() {
     this.initialized = false;
   }
 
-  public synchronized void ensureLoaded() {
+  synchronized void ensureLoaded() {
     if (initialized) {
       return;
     }
@@ -521,7 +521,7 @@ private boolean win_poll_socket_interruptible(ulong sock, short pollEvents, long
     if (err != WSA_EWOULDBLOCK) {
       win_throw_net_error("accept", err);
     }
-    long remMs = -1l;
+    long remMs = -1;
     if (hasDeadline) {
       remMs = deadline.remaining().toMillis();
       if (remMs <= 0l) {
@@ -555,7 +555,7 @@ private boolean win_poll_socket_interruptible(ulong sock, short pollEvents, long
     }
     int err = win_last_error();
     if (err == WSA_EWOULDBLOCK) {
-      long remMs = -1l;
+      long remMs = -1;
       if (hasDeadline) {
         remMs = deadline.remaining().toMillis();
         if (remMs <= 0l) {
@@ -595,7 +595,7 @@ private boolean win_poll_socket_interruptible(ulong sock, short pollEvents, long
     }
     int err = win_last_error();
     if (err == WSA_EWOULDBLOCK) {
-      long remMs = -1l;
+      long remMs = -1;
       if (hasDeadline) {
         remMs = deadline.remaining().toMillis();
         if (remMs <= 0l) {
@@ -672,7 +672,7 @@ private boolean win_poll_socket_interruptible(ulong sock, short pollEvents, long
     }
     int err = win_last_error();
     if (err == WSA_EWOULDBLOCK) {
-      long remMs = -1l;
+      long remMs = -1;
       if (hasDeadline) {
         remMs = deadline.remaining().toMillis();
         if (remMs <= 0l) {
@@ -709,7 +709,7 @@ private boolean win_poll_socket_interruptible(ulong sock, short pollEvents, long
     }
     int err = win_last_error();
     if (err == WSA_EWOULDBLOCK) {
-      long remMs = -1l;
+      long remMs = -1;
       if (hasDeadline) {
         remMs = deadline.remaining().toMillis();
         if (remMs <= 0l) {

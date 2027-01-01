@@ -12,12 +12,12 @@ import parent math;
  * @see MutBigDec
  * @since 0.1.6
  */
-public class MutBigInt implements Comparable<MutBigInt>, Cloneable {
+class MutBigInt implements Comparable<MutBigInt>, Cloneable {
   internal boolean neg;
   internal MutBigUInt mag;
 
   /** Creates a mutable signed integer initialized to `0`. */
-  public MutBigInt() {
+  MutBigInt() {
     this.neg = false;
     this.mag = new MutBigUInt();
   }
@@ -27,7 +27,7 @@ public class MutBigInt implements Comparable<MutBigInt>, Cloneable {
    *
    * @param value Value to process or store.
    */
-  public MutBigInt(long value) {
+  MutBigInt(long value) {
     this.neg = false;
     this.mag = new MutBigUInt();
     set(value);
@@ -39,7 +39,7 @@ public class MutBigInt implements Comparable<MutBigInt>, Cloneable {
    * @param value Value to process or store.
    * @throws NullPointerException If value must not be null.
    */
-  public MutBigInt(BigInt value) {
+  MutBigInt(BigInt value) {
     if (value == null) throw new NullPointerException("value must not be null.");
     this.neg = value.neg;
     this.mag = new MutBigUInt(value.mag);
@@ -51,7 +51,7 @@ public class MutBigInt implements Comparable<MutBigInt>, Cloneable {
    * @param value Value to process or store.
    * @throws NullPointerException If value must not be null.
    */
-  public MutBigInt(BigUInt value) {
+  MutBigInt(BigUInt value) {
     if (value == null) throw new NullPointerException("value must not be null.");
     this.neg = false;
     this.mag = new MutBigUInt(value);
@@ -63,49 +63,49 @@ public class MutBigInt implements Comparable<MutBigInt>, Cloneable {
    * @param value Value to process or store.
    * @return The resulting `MutBigInt` value.
    */
-  public static MutBigInt of(long value) { return new MutBigInt(value); }
+  static MutBigInt of(long value) { return new MutBigInt(value); }
   /**
    * Factory creating a `MutBigInt` from a `ulong`.
    *
    * @param value Value to process or store.
    * @return The resulting `MutBigInt` value.
    */
-  public static MutBigInt ofULong(ulong value) { return new MutBigInt(BigInt.ofULong(value)); }
+  static MutBigInt ofULong(ulong value) { return new MutBigInt(BigInt.ofULong(value)); }
   /**
    * Factory creating a `MutBigInt` from a `cent`.
    *
    * @param value Value to process or store.
    * @return The resulting `MutBigInt` value.
    */
-  public static MutBigInt ofCent(cent value) { return new MutBigInt(BigInt.ofCent(value)); }
+  static MutBigInt ofCent(cent value) { return new MutBigInt(BigInt.ofCent(value)); }
   /**
    * Factory creating a `MutBigInt` from a `ucent`.
    *
    * @param value Value to process or store.
    * @return The resulting `MutBigInt` value.
    */
-  public static MutBigInt ofUCent(ucent value) { return new MutBigInt(BigInt.ofUCent(value)); }
+  static MutBigInt ofUCent(ucent value) { return new MutBigInt(BigInt.ofUCent(value)); }
   /**
    * Factory creating a `MutBigInt` from an immutable `BigInt`.
    *
    * @param value Value to process or store.
    * @return The resulting `MutBigInt` value.
    */
-  public static MutBigInt of(BigInt value) { return new MutBigInt(value); }
+  static MutBigInt of(BigInt value) { return new MutBigInt(value); }
   /**
    * Factory creating a non-negative `MutBigInt` from a `BigUInt`.
    *
    * @param value Value to process or store.
    * @return The resulting `MutBigInt` value.
    */
-  public static MutBigInt of(BigUInt value) { return new MutBigInt(value); }
+  static MutBigInt of(BigUInt value) { return new MutBigInt(value); }
   /**
    * Parses a base-10 signed integer into a `MutBigInt`.
    *
    * @param text Input text string.
    * @return The resulting `MutBigInt` value.
    */
-  public static MutBigInt parse(string text) { return new MutBigInt(BigInt.parse(text)); }
+  static MutBigInt parse(string text) { return new MutBigInt(BigInt.parse(text)); }
   /**
    * Parses a base-`radix` (`2..36`) signed integer into a `MutBigInt`.
    *
@@ -113,21 +113,21 @@ public class MutBigInt implements Comparable<MutBigInt>, Cloneable {
    * @param radix The radix (`uint`).
    * @return The resulting `MutBigInt` value.
    */
-  public static MutBigInt parse(string text, uint radix) { return new MutBigInt(BigInt.parse(text, radix)); }
+  static MutBigInt parse(string text, uint radix) { return new MutBigInt(BigInt.parse(text, radix)); }
   /**
    * Parses a signed hexadecimal integer into a `MutBigInt`.
    *
    * @param hex The hex (`string`).
    * @return The resulting `MutBigInt` value.
    */
-  public static MutBigInt fromHex(string hex) { return new MutBigInt(BigInt.fromHex(hex)); }
+  static MutBigInt fromHex(string hex) { return new MutBigInt(BigInt.fromHex(hex)); }
   /**
    * Decodes two's-complement big-endian bytes into a `MutBigInt`.
    *
    * @param data Input byte data.
    * @return The resulting `MutBigInt` value.
    */
-  public static MutBigInt fromSignedBytesBE(Slice<const ubyte> data) { return new MutBigInt(BigInt.fromSignedBytesBE(data)); }
+  static MutBigInt fromSignedBytesBE(Slice<const ubyte> data) { return new MutBigInt(BigInt.fromSignedBytesBE(data)); }
 
   private void normalizeSign() {
     if (mag.isZero) {
@@ -170,7 +170,7 @@ public class MutBigInt implements Comparable<MutBigInt>, Cloneable {
    *
    * @return The resulting `MutBigInt` value.
    */
-  public MutBigInt setZero() {
+  MutBigInt setZero() {
     neg = false;
     mag.setZero();
     return this;
@@ -182,7 +182,7 @@ public class MutBigInt implements Comparable<MutBigInt>, Cloneable {
    * @param value Value to process or store.
    * @return The resulting `MutBigInt` value.
    */
-  public MutBigInt set(long value) {
+  MutBigInt set(long value) {
     if (value == 0) return setZero();
     if (value > 0) {
       neg = false;
@@ -201,7 +201,7 @@ public class MutBigInt implements Comparable<MutBigInt>, Cloneable {
    * @return The resulting `MutBigInt` value.
    * @throws NullPointerException If value must not be null.
    */
-  public MutBigInt set(BigInt value) {
+  MutBigInt set(BigInt value) {
     if (value == null) throw new NullPointerException("value must not be null.");
     neg = value.neg;
     mag.set(value.mag);
@@ -216,7 +216,7 @@ public class MutBigInt implements Comparable<MutBigInt>, Cloneable {
    * @return The resulting `MutBigInt` value.
    * @throws NullPointerException If other must not be null.
    */
-  public MutBigInt set(MutBigInt other) {
+  MutBigInt set(MutBigInt other) {
     if (other == null) throw new NullPointerException("other must not be null.");
     if (other === this) return this;
     neg = other.neg;
@@ -230,7 +230,7 @@ public class MutBigInt implements Comparable<MutBigInt>, Cloneable {
    *
    * @return The resulting `MutBigInt` value.
    */
-  public MutBigInt negateInPlace() {
+  MutBigInt negateInPlace() {
     if (!mag.isZero) {
       neg = !neg;
     }
@@ -242,7 +242,7 @@ public class MutBigInt implements Comparable<MutBigInt>, Cloneable {
    *
    * @return The resulting `MutBigInt` value.
    */
-  public MutBigInt absInPlace() {
+  MutBigInt absInPlace() {
     neg = false;
     return this;
   }
@@ -252,13 +252,13 @@ public class MutBigInt implements Comparable<MutBigInt>, Cloneable {
    *
    * @return The resulting `MutBigInt` value.
    */
-  public MutBigInt inc() { return addAssign(1); }
+  MutBigInt inc() { return addAssign(1); }
   /**
    * Decrements in place (`this -= 1`).
    *
    * @return The resulting `MutBigInt` value.
    */
-  public MutBigInt dec() { return subAssign(1); }
+  MutBigInt dec() { return subAssign(1); }
 
   /**
    * Adds a `long` in place (`this += other`).
@@ -266,7 +266,7 @@ public class MutBigInt implements Comparable<MutBigInt>, Cloneable {
    * @param other Other value to compare or combine with.
    * @return The resulting `MutBigInt` value.
    */
-  public MutBigInt addAssign(long other) {
+  MutBigInt addAssign(long other) {
     if (other == 0) return this;
     boolean oNeg = other < 0;
     ulong absVal = oNeg ? (0ul - (ulong) other) : (ulong) other;
@@ -283,7 +283,7 @@ public class MutBigInt implements Comparable<MutBigInt>, Cloneable {
    * @return The resulting `MutBigInt` value.
    * @throws NullPointerException If other must not be null.
    */
-  public MutBigInt addAssign(BigInt other) {
+  MutBigInt addAssign(BigInt other) {
     if (other == null) throw new NullPointerException("other must not be null.");
     addSignedLimbsInPlace(other.neg, other.mag.limbs.buffer, other.mag.limbs.length);
     return this;
@@ -296,7 +296,7 @@ public class MutBigInt implements Comparable<MutBigInt>, Cloneable {
    * @return The resulting `MutBigInt` value.
    * @throws NullPointerException If other must not be null.
    */
-  public MutBigInt addAssign(MutBigInt other) {
+  MutBigInt addAssign(MutBigInt other) {
     if (other == null) throw new NullPointerException("other must not be null.");
     if (other === this) {
       mag.shlAssign(1);
@@ -312,7 +312,7 @@ public class MutBigInt implements Comparable<MutBigInt>, Cloneable {
    * @param other Other value to compare or combine with.
    * @return The resulting `MutBigInt` value.
    */
-  public MutBigInt subAssign(long other) {
+  MutBigInt subAssign(long other) {
     if (other == 0) return this;
     boolean oNeg = other >= 0; // negating other!
     ulong absVal = other < 0 ? (0ul - (ulong) other) : (ulong) other;
@@ -329,7 +329,7 @@ public class MutBigInt implements Comparable<MutBigInt>, Cloneable {
    * @return The resulting `MutBigInt` value.
    * @throws NullPointerException If other must not be null.
    */
-  public MutBigInt subAssign(BigInt other) {
+  MutBigInt subAssign(BigInt other) {
     if (other == null) throw new NullPointerException("other must not be null.");
     addSignedLimbsInPlace(!other.neg, other.mag.limbs.buffer, other.mag.limbs.length);
     return this;
@@ -342,7 +342,7 @@ public class MutBigInt implements Comparable<MutBigInt>, Cloneable {
    * @return The resulting `MutBigInt` value.
    * @throws NullPointerException If other must not be null.
    */
-  public MutBigInt subAssign(MutBigInt other) {
+  MutBigInt subAssign(MutBigInt other) {
     if (other == null) throw new NullPointerException("other must not be null.");
     if (other === this) return setZero();
     addSignedLimbsInPlace(!other.neg, other.mag.buf.buffer, other.mag.len);
@@ -355,7 +355,7 @@ public class MutBigInt implements Comparable<MutBigInt>, Cloneable {
    * @param other Other value to compare or combine with.
    * @return The resulting `MutBigInt` value.
    */
-  public MutBigInt mulAssign(long other) {
+  MutBigInt mulAssign(long other) {
     if (other == 0 || mag.isZero) return setZero();
     boolean oNeg = other < 0;
     ulong absVal = oNeg ? (0ul - (ulong) other) : (ulong) other;
@@ -372,7 +372,7 @@ public class MutBigInt implements Comparable<MutBigInt>, Cloneable {
    * @return The resulting `MutBigInt` value.
    * @throws NullPointerException If other must not be null.
    */
-  public MutBigInt mulAssign(BigInt other) {
+  MutBigInt mulAssign(BigInt other) {
     if (other == null) throw new NullPointerException("other must not be null.");
     if (other.isZero || mag.isZero) return setZero();
     neg = (neg != other.neg);
@@ -388,7 +388,7 @@ public class MutBigInt implements Comparable<MutBigInt>, Cloneable {
    * @return The resulting `MutBigInt` value.
    * @throws NullPointerException If other must not be null.
    */
-  public MutBigInt mulAssign(MutBigInt other) {
+  MutBigInt mulAssign(MutBigInt other) {
     if (other == null) throw new NullPointerException("other must not be null.");
     if (other.isZero || mag.isZero) return setZero();
     boolean resNeg = (other === this) ? false : (neg != other.neg);
@@ -403,7 +403,7 @@ public class MutBigInt implements Comparable<MutBigInt>, Cloneable {
    *
    * @return The resulting `MutBigInt` value.
    */
-  public MutBigInt squareInPlace() {
+  MutBigInt squareInPlace() {
     return mulAssign(this);
   }
 
@@ -414,7 +414,7 @@ public class MutBigInt implements Comparable<MutBigInt>, Cloneable {
    * @return The resulting `MutBigInt` value.
    * @throws NullPointerException If divisor must not be null.
    */
-  public MutBigInt divAssign(BigInt divisor) {
+  MutBigInt divAssign(BigInt divisor) {
     if (divisor == null) throw new NullPointerException("divisor must not be null.");
     return set(toBigInt().div(divisor));
   }
@@ -426,7 +426,7 @@ public class MutBigInt implements Comparable<MutBigInt>, Cloneable {
    * @return The resulting `MutBigInt` value.
    * @throws NullPointerException If divisor must not be null.
    */
-  public MutBigInt divAssign(MutBigInt divisor) {
+  MutBigInt divAssign(MutBigInt divisor) {
     if (divisor == null) throw new NullPointerException("divisor must not be null.");
     return set(toBigInt().div(divisor.toBigInt()));
   }
@@ -438,7 +438,7 @@ public class MutBigInt implements Comparable<MutBigInt>, Cloneable {
    * @return The resulting `MutBigInt` value.
    * @throws NullPointerException If divisor must not be null.
    */
-  public MutBigInt remAssign(BigInt divisor) {
+  MutBigInt remAssign(BigInt divisor) {
     if (divisor == null) throw new NullPointerException("divisor must not be null.");
     return set(toBigInt().rem(divisor));
   }
@@ -450,7 +450,7 @@ public class MutBigInt implements Comparable<MutBigInt>, Cloneable {
    * @return The resulting `MutBigInt` value.
    * @throws NullPointerException If divisor must not be null.
    */
-  public MutBigInt remAssign(MutBigInt divisor) {
+  MutBigInt remAssign(MutBigInt divisor) {
     if (divisor == null) throw new NullPointerException("divisor must not be null.");
     return set(toBigInt().rem(divisor.toBigInt()));
   }
@@ -462,7 +462,7 @@ public class MutBigInt implements Comparable<MutBigInt>, Cloneable {
    * @return The resulting `MutBigInt` value.
    * @throws NullPointerException If modulus must not be null.
    */
-  public MutBigInt modAssign(BigInt modulus) {
+  MutBigInt modAssign(BigInt modulus) {
     if (modulus == null) throw new NullPointerException("modulus must not be null.");
     return set(toBigInt().mod(modulus));
   }
@@ -473,7 +473,7 @@ public class MutBigInt implements Comparable<MutBigInt>, Cloneable {
    * @param bits The bits (`ulong`).
    * @return The resulting `MutBigInt` value.
    */
-  public MutBigInt shlAssign(ulong bits) {
+  MutBigInt shlAssign(ulong bits) {
     mag.shlAssign(bits);
     return this;
   }
@@ -484,7 +484,7 @@ public class MutBigInt implements Comparable<MutBigInt>, Cloneable {
    * @param bits The bits (`ulong`).
    * @return The resulting `MutBigInt` value.
    */
-  public MutBigInt shrAssign(ulong bits) {
+  MutBigInt shrAssign(ulong bits) {
     if (mag.isZero || bits == 0) return this;
     if (!neg) {
       mag.shrAssign(bits);
@@ -503,26 +503,26 @@ public class MutBigInt implements Comparable<MutBigInt>, Cloneable {
    * @param exponent The exponent (`ulong`).
    * @return The resulting `MutBigInt` value.
    */
-  public MutBigInt powAssign(ulong exponent) {
+  MutBigInt powAssign(ulong exponent) {
     return set(toBigInt().pow(exponent));
   }
 
   // ==================== Properties, Snapshots & Standard Contracts ====================
 
-  public boolean isZero => mag.isZero;
-  public boolean isPositive => !neg && !mag.isZero;
-  public boolean isNegative => neg;
-  public int signum => mag.isZero ? 0 : (neg ? -1 : 1);
-  public boolean isEven => mag.isEven;
-  public boolean isOdd => mag.isOdd;
-  public ulong bitLength => mag.bitLength;
+  boolean isZero => mag.isZero;
+  boolean isPositive => !neg && !mag.isZero;
+  boolean isNegative => neg;
+  int signum => mag.isZero ? 0 : (neg ? -1 : 1);
+  boolean isEven => mag.isEven;
+  boolean isOdd => mag.isOdd;
+  ulong bitLength => mag.bitLength;
 
   /**
    * Materializes an immutable `BigInt` snapshot of the current value.
    *
    * @return The resulting `BigInt` value.
    */
-  public BigInt toBigInt() {
+  BigInt toBigInt() {
     if (mag.isZero) return BigInt.ZERO;
     return new BigInt(neg, mag.toBigUInt());
   }
@@ -532,7 +532,7 @@ public class MutBigInt implements Comparable<MutBigInt>, Cloneable {
    *
    * @return The resulting `BigUInt` value.
    */
-  public BigUInt toBigUInt() {
+  BigUInt toBigUInt() {
     return mag.toBigUInt();
   }
 
@@ -541,35 +541,35 @@ public class MutBigInt implements Comparable<MutBigInt>, Cloneable {
    *
    * @return The resulting `long` value.
    */
-  public long toLong() { return toBigInt().toLong(); }
+  long toLong() { return toBigInt().toLong(); }
   /**
    * Performs `toLongExact`.
    *
    * @return The resulting `long` value.
    */
-  public long toLongExact() { return toBigInt().toLongExact(); }
+  long toLongExact() { return toBigInt().toLongExact(); }
   /**
    * Performs `toSignedBytesBE`.
    *
    * @return The resulting `ubyte[]` value.
    */
-  public ubyte[] toSignedBytesBE() { return toBigInt().toSignedBytesBE(); }
+  ubyte[] toSignedBytesBE() { return toBigInt().toSignedBytesBE(); }
   /**
    * Performs `toHex`.
    *
    * @return The resulting `string` value.
    */
-  public string toHex() { return toBigInt().toHex(); }
+  string toHex() { return toBigInt().toHex(); }
   /**
    * Performs `toString`.
    *
    * @param radix The radix (`uint`).
    * @return The resulting `string` value.
    */
-  public string toString(uint radix) { return toBigInt().toString(radix); }
+  string toString(uint radix) { return toBigInt().toString(radix); }
 
   @Override
-  public MutBigInt clone() {
+  MutBigInt clone() {
     MutBigInt copy = new MutBigInt();
     copy.neg = neg;
     copy.mag = mag.clone();
@@ -577,7 +577,7 @@ public class MutBigInt implements Comparable<MutBigInt>, Cloneable {
   }
 
   @Override
-  public int compareTo(MutBigInt other) {
+  int compareTo(MutBigInt other) {
     if (other == null) throw new NullPointerException("other must not be null.");
     if (neg != other.neg) return neg ? -1 : 1;
     int mCmp = mag.compareTo(other.mag);
@@ -585,19 +585,19 @@ public class MutBigInt implements Comparable<MutBigInt>, Cloneable {
   }
 
   @Override
-  public boolean equals(MutBigInt other) {
+  boolean equals(MutBigInt other) {
     if (other == null) return false;
     return neg == other.neg && mag.equals(other.mag);
   }
 
   @Override
-  public long hashCode() {
+  long hashCode() {
     long h = mag.hashCode();
     return neg ? (h ^ 0x5555_5555_5555_5555l) : h;
   }
 
   @Override
-  public string toString() {
+  string toString() {
     return toBigInt().toString();
   }
 }

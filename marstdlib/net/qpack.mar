@@ -2,7 +2,7 @@ import parent net;
 
 // ==================== RFC 9204 Appendix A: 99-Entry Static Table ====================
 
-public const ulong QPACK_STATIC_COUNT = 99ul;
+const ulong QPACK_STATIC_COUNT = 99;
 
 private const string[99] QPACK_STATIC_NAMES = {
   ":authority", ":path", "age", "content-disposition",
@@ -66,21 +66,21 @@ private const string[99] QPACK_STATIC_VALUES = {
  *
  * @since 0.1.7
  */
-public class QpackEncoder {
+class QpackEncoder {
   private boolean useHuffman;
 
   /** Creates a `QpackEncoder` with Huffman compression enabled. */
-  public QpackEncoder() {
+  QpackEncoder() {
     this(true);
   }
 
   /** Creates a `QpackEncoder` with explicit `useHuffman` toggle. */
-  public QpackEncoder(boolean useHuffman) {
+  QpackEncoder(boolean useHuffman) {
     this.useHuffman = useHuffman;
   }
 
   private static int findExactStatic(string name, string value) {
-    for (ulong i = 0ul; i < QPACK_STATIC_COUNT; i++) {
+    for (ulong i = 0; i < QPACK_STATIC_COUNT; i++) {
       if (QPACK_STATIC_NAMES[i] == name && QPACK_STATIC_VALUES[i] == value) {
         return (int) i;
       }
@@ -89,7 +89,7 @@ public class QpackEncoder {
   }
 
   private static int findNameStatic(string name) {
-    for (ulong i = 0ul; i < QPACK_STATIC_COUNT; i++) {
+    for (ulong i = 0; i < QPACK_STATIC_COUNT; i++) {
       if (QPACK_STATIC_NAMES[i] == name) {
         return (int) i;
       }
@@ -119,13 +119,13 @@ public class QpackEncoder {
   }
 
   /** Encodes `headers` into an RFC 9204 Encoded Field Section (`Required Insert Count = 0`). */
-  public ubyte[] encode(HttpHeader[] headers) {
+  ubyte[] encode(HttpHeader[] headers) {
     ByteArrayOutputStream out = new ByteArrayOutputStream(128ul);
     // Encoded Field Section Prefix (RFC 9204 §4.5.1): Required Insert Count = 0, S=0, Delta Base = 0
     out.writeByte(0x00u8);
     out.writeByte(0x00u8);
 
-    for (ulong i = 0ul; i < headers.length; i++) {
+    for (ulong i = 0; i < headers.length; i++) {
       string name = to_lower_ascii(headers[i].name);
       string val = headers[i].value;
       boolean neverIdx = isNeverIndexed(name);
@@ -161,15 +161,15 @@ public class QpackEncoder {
  *
  * @since 0.1.7
  */
-public class QpackDecoder {
+class QpackDecoder {
   private ulong maxHeaders;
   private ulong maxHeaderListSize;
 
-  public QpackDecoder() {
+  QpackDecoder() {
     this(HttpHeaders.DEFAULT_MAX_HEADERS, HpackDecoder.DEFAULT_MAX_HEADER_LIST_SIZE);
   }
 
-  public QpackDecoder(ulong maxHeaders, ulong maxHeaderListSize) {
+  QpackDecoder(ulong maxHeaders, ulong maxHeaderListSize) {
     this.maxHeaders = maxHeaders;
     this.maxHeaderListSize = maxHeaderListSize;
   }
@@ -200,10 +200,10 @@ public class QpackDecoder {
   }
 
   /** Decodes an RFC 9204 Encoded Field Section into `HttpHeader[]`. */
-  public HttpHeader[] decode(Slice<const ubyte> block) {
+  HttpHeader[] decode(Slice<const ubyte> block) {
     const ubyte* buf = block.buffer;
     ulong len = block.length;
-    ulong pos = 0ul;
+    ulong pos = 0;
 
     ulong reqInsertCount = hpack_decode_int(buf, len, &pos, 8u32);
     if (reqInsertCount != 0ul) {
@@ -213,7 +213,7 @@ public class QpackDecoder {
     hpack_decode_int(buf, len, &pos, 7u32);
 
     ArrayList<HttpHeader> out = new ArrayList<HttpHeader>(16ul);
-    ulong runningSize = 0ul;
+    ulong runningSize = 0;
 
     while (pos < len) {
       ubyte b = buf[pos];

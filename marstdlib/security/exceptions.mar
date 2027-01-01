@@ -5,13 +5,13 @@ import parent security;
  *
  * @since 0.1.6
  */
-public class SecurityException extends Exception {
+class SecurityException extends Exception {
   /**
    * Constructs a new `SecurityException` instance.
    *
    * @param message Human-readable error message.
    */
-  public SecurityException(string message) {
+  SecurityException(string message) {
     super(message);
   }
 
@@ -21,7 +21,7 @@ public class SecurityException extends Exception {
    * @param message Human-readable error message.
    * @param cause Underlying cause of this error.
    */
-  public SecurityException(string message, Throwable cause) {
+  SecurityException(string message, Throwable cause) {
     super(message, cause);
   }
 }
@@ -32,11 +32,11 @@ public class SecurityException extends Exception {
  *
  * @since 0.1.6
  */
-public class AuthenticationException extends SecurityException {
+class AuthenticationException extends SecurityException {
   /**
    * Constructs a new `AuthenticationException` instance.
    */
-  public AuthenticationException() {
+  AuthenticationException() {
     super("Authentication tag verification failed");
   }
 
@@ -45,7 +45,7 @@ public class AuthenticationException extends SecurityException {
    *
    * @param message Human-readable error message.
    */
-  public AuthenticationException(string message) {
+  AuthenticationException(string message) {
     super(message);
   }
 }
@@ -56,7 +56,7 @@ public class AuthenticationException extends SecurityException {
  *
  * @since 0.1.6
  */
-public enum HashAlgorithm : ubyte {
+enum HashAlgorithm : ubyte {
   /** SHA-1 (160-bit / 20-byte digest; legacy & WebSocket handshake compatibility). */
   SHA1 = 0,
   /** SHA-256 (256-bit / 32-byte digest). */
@@ -78,7 +78,7 @@ public enum HashAlgorithm : ubyte {
  * @see new_hasher
  * @since 0.1.6
  */
-public interface Hasher {
+interface Hasher {
   /**
    * Output digest length in bytes.
    *
@@ -137,16 +137,16 @@ public interface Hasher {
  * @see chacha20_poly1305_seal
  * @since 0.1.6
  */
-public struct AeadSealed {
+struct AeadSealed {
   /** Encrypted payload (same length as plaintext). */
-  public ubyte[] ciphertext;
+  ubyte[] ciphertext;
   /** 16-byte authentication tag (GMAC or Poly1305). */
-  public ubyte[] tag;
+  ubyte[] tag;
 
   /**
    * Constructs a new `AeadSealed` instance.
    */
-  public AeadSealed() {
+  AeadSealed() {
     this.ciphertext = new ubyte[0];
     this.tag = new ubyte[0];
   }
@@ -157,7 +157,7 @@ public struct AeadSealed {
    * @param ciphertext Ciphertext input bytes.
    * @param tag Authentication tag bytes.
    */
-  public AeadSealed(ubyte[] ciphertext, ubyte[] tag) {
+  AeadSealed(ubyte[] ciphertext, ubyte[] tag) {
     this.ciphertext = ciphertext;
     this.tag = tag;
   }

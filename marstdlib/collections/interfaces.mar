@@ -282,23 +282,23 @@ interface Deque<T> extends Queue<T> {
  */
 struct MapEntry<K, V> {
   /** Key associated with this entry. */
-  public K key;
+  K key;
 
   /** Value associated with this entry. */
-  public V value;
+  V value;
 
   /** Creates a zero-initialized `MapEntry<K, V>`. */
-  public MapEntry() {
+  MapEntry() {
   }
 
   /** Creates a `MapEntry<K, V>` holding `key` and `value`. */
-  public MapEntry(K key, V value) {
+  MapEntry(K key, V value) {
     this.key = key;
     this.value = value;
   }
 
   @Override
-  public string toString() {
+  string toString() {
     return "\{key}=\{value}";
   }
 }

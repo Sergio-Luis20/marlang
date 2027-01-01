@@ -23,7 +23,7 @@ private ulong path_prefix_len(string s) {
       return 2ul;
     }
     if (len >= 2ul && is_path_sep_byte(buf[0]) && is_path_sep_byte(buf[1])) {
-      ulong i = 2ul;
+      ulong i = 2;
       while (i < len && !is_path_sep_byte(buf[i])) i++;
       if (i < len) i++;
       while (i < len && !is_path_sep_byte(buf[i])) i++;
@@ -46,7 +46,7 @@ private ulong trim_trailing_seps_len(string s, ulong prefLen) {
   return end;
 }
 
-private ulong temp_name_counter = 0ul;
+private ulong temp_name_counter = 0;
 
 /**
  * Unified cross-platform filesystem path and file/directory handle.
@@ -68,12 +68,12 @@ private ulong temp_name_counter = 0ul;
  * @see MemoryFileSystem
  * @since 0.1.5
  */
-public struct Path implements Comparable<Path> {
+struct Path implements Comparable<Path> {
   private string value;
 
   /** Creates an empty `Path` (`""`). */
   @Inline(InlineMode.ALWAYS)
-  public Path() {
+  Path() {
     this.value = "";
   }
 
@@ -83,7 +83,7 @@ public struct Path implements Comparable<Path> {
    * @param rawPath The raw path (`string`).
    */
   @Inline(InlineMode.ALWAYS)
-  public Path(string rawPath) {
+  Path(string rawPath) {
     this.value = rawPath;
   }
 
@@ -94,7 +94,7 @@ public struct Path implements Comparable<Path> {
    * @return The resulting `Path` value.
    */
   @Inline(InlineMode.ALWAYS)
-  public static Path of(string rawPath) {
+  static Path of(string rawPath) {
     return Path(rawPath);
   }
 
@@ -105,9 +105,9 @@ public struct Path implements Comparable<Path> {
    * @param more The more (`string...`).
    * @return The resulting `Path` value.
    */
-  public static Path of(string first, string... more) {
+  static Path of(string first, string... more) {
     Path p = Path(first);
-    for (ulong i = 0ul; i < more.length; i++) {
+    for (ulong i = 0; i < more.length; i++) {
       p = p.join(more[i]);
     }
     return p;
@@ -118,7 +118,7 @@ public struct Path implements Comparable<Path> {
    *
    * @return The resulting `Path` value.
    */
-  public static Path cwd() {
+  static Path cwd() {
     return Path(native_cwd());
   }
 
@@ -128,7 +128,7 @@ public struct Path implements Comparable<Path> {
    * @throws IOException If `dir` is empty, does not exist, or cannot be entered.
    * @param dir The dir (`Path`).
    */
-  public static void setCwd(Path dir) {
+  static void setCwd(Path dir) {
     if (dir.isEmpty) {
       throw new IOException("Cannot change working directory to empty path");
     }
@@ -142,7 +142,7 @@ public struct Path implements Comparable<Path> {
    *
    * @return The resulting `Path` value.
    */
-  public static Path tempDir() {
+  static Path tempDir() {
     return Path(native_temp_dir());
   }
 
@@ -153,10 +153,10 @@ public struct Path implements Comparable<Path> {
    * @param prefix Prefix string to match.
    * @return The resulting `Path` value.
    */
-  public static Path createTempDir(string prefix) {
+  static Path createTempDir(string prefix) {
     Path base = tempDir();
     long ts = SystemTime.now().toEpochMicros();
-    for (ulong attempt = 0ul; attempt < 256ul; attempt++) {
+    for (ulong attempt = 0; attempt < 256ul; attempt++) {
       temp_name_counter++;
       string name = "\{prefix}\{ts}_\{temp_name_counter}";
       Path candidate = base.join(name);
@@ -175,10 +175,10 @@ public struct Path implements Comparable<Path> {
    * @param suffix Suffix string to match.
    * @return The resulting `Path` value.
    */
-  public static Path createTempFile(string prefix, string suffix) {
+  static Path createTempFile(string prefix, string suffix) {
     Path base = tempDir();
     long ts = SystemTime.now().toEpochMicros();
-    for (ulong attempt = 0ul; attempt < 256ul; attempt++) {
+    for (ulong attempt = 0; attempt < 256ul; attempt++) {
       temp_name_counter++;
       string name = "\{prefix}\{ts}_\{temp_name_counter}\{suffix}";
       Path candidate = base.join(name);
@@ -198,16 +198,16 @@ public struct Path implements Comparable<Path> {
   // ==================== Basic Properties ====================
 
   /** Raw underlying path string. */
-  public string raw => value;
+  string raw => value;
 
   /** Whether this path is empty (`""`). */
-  public boolean isEmpty => value.length == 0ul;
+  boolean isEmpty => value.length == 0ul;
 
   /**
    * Whether this path is absolute (starts with `/`, a drive root like `C:\` or
    * `C:/`, or a UNC prefix `\\server\share`).
    */
-  public boolean isAbsolute {
+  boolean isAbsolute {
     get {
       ulong len = value.length;
       if (len == 0ul) return false;
@@ -221,7 +221,7 @@ public struct Path implements Comparable<Path> {
   }
 
   /** Whether this path is relative (`!isAbsolute`). */
-  public boolean isRelative => !isAbsolute;
+  boolean isRelative => !isAbsolute;
 
   // ==================== Lexical Path Operations ====================
 
@@ -231,7 +231,7 @@ public struct Path implements Comparable<Path> {
    * @param other Other value to compare or combine with.
    * @return The resulting `Path` value.
    */
-  public Path join(Path other) {
+  Path join(Path other) {
     if (other.isEmpty) return *this;
     if (isEmpty || other.isAbsolute) return other;
     const ubyte* buf = (const ubyte*) value.buffer;
@@ -252,7 +252,7 @@ public struct Path implements Comparable<Path> {
    * @return The resulting `Path` value.
    */
   @Inline
-  public Path join(string segment) {
+  Path join(string segment) {
     return join(Path(segment));
   }
 
@@ -261,7 +261,7 @@ public struct Path implements Comparable<Path> {
    *
    * @return The resulting `string` value.
    */
-  public string fileName() {
+  string fileName() {
     if (isEmpty) return "";
     ulong pref = path_prefix_len(value);
     ulong end = trim_trailing_seps_len(value, pref);
@@ -280,7 +280,7 @@ public struct Path implements Comparable<Path> {
    *
    * @return The resulting `Path?` value.
    */
-  public Path? parent() {
+  Path? parent() {
     if (isEmpty) return null;
     ulong pref = path_prefix_len(value);
     ulong end = trim_trailing_seps_len(value, pref);
@@ -305,7 +305,7 @@ public struct Path implements Comparable<Path> {
    *
    * @return The resulting `string` value.
    */
-  public string extension() {
+  string extension() {
     string name = fileName();
     if (name.length == 0ul) return "";
     const ubyte* buf = (const ubyte*) name.buffer;
@@ -326,7 +326,7 @@ public struct Path implements Comparable<Path> {
    *
    * @return The resulting `string` value.
    */
-  public string stem() {
+  string stem() {
     string name = fileName();
     if (name.length == 0ul) return "";
     const ubyte* buf = (const ubyte*) name.buffer;
@@ -347,7 +347,7 @@ public struct Path implements Comparable<Path> {
    * @param newName The new name (`string`).
    * @return The resulting `Path` value.
    */
-  public Path withFileName(string newName) {
+  Path withFileName(string newName) {
     Path? p = parent();
     if (p == null) {
       return Path(newName);
@@ -362,7 +362,7 @@ public struct Path implements Comparable<Path> {
    * @param newExt The new ext (`string`).
    * @return The resulting `Path` value.
    */
-  public Path withExtension(string newExt) {
+  Path withExtension(string newExt) {
     string st = stem();
     if (st.length == 0ul) return *this;
     string ext = newExt;
@@ -378,7 +378,7 @@ public struct Path implements Comparable<Path> {
    *
    * @return The resulting `string[]` value.
    */
-  public string[] parts() {
+  string[] parts() {
     ArrayList<string> segs = new ArrayList<string>();
     ulong pref = path_prefix_len(value);
     ulong len = value.length;
@@ -401,7 +401,7 @@ public struct Path implements Comparable<Path> {
    *
    * @return The resulting `Path` value.
    */
-  public Path normalize() {
+  Path normalize() {
     if (isEmpty) return Path(".");
     ulong prefLen = path_prefix_len(value);
     string pref = prefLen > 0ul ? slice_bytes(value, 0ul, prefLen) : "";
@@ -413,7 +413,7 @@ public struct Path implements Comparable<Path> {
     string[] rawSegs = parts();
     ArrayList<string> stack = new ArrayList<string>();
 
-    for (ulong i = 0ul; i < rawSegs.length; i++) {
+    for (ulong i = 0; i < rawSegs.length; i++) {
       string seg = rawSegs[i];
       if (seg == "." || seg.length == 0ul) {
         continue;
@@ -431,7 +431,7 @@ public struct Path implements Comparable<Path> {
 
     StringBuilder sb = new StringBuilder(value.length + 4ul);
     sb.append(pref);
-    for (ulong i = 0ul; i < stack.size(); i++) {
+    for (ulong i = 0; i < stack.size(); i++) {
       if (i > 0ul) {
         sb.append(PATH_SEPARATOR);
       }
@@ -449,7 +449,7 @@ public struct Path implements Comparable<Path> {
    *
    * @return The resulting `Path` value.
    */
-  public Path toAbsolute() {
+  Path toAbsolute() {
     if (isAbsolute) {
       return normalize();
     }
@@ -462,7 +462,7 @@ public struct Path implements Comparable<Path> {
    * @return The resulting `Path` value.
    * @throws IOException If cannot resolve realPath of empty path.
    */
-  public Path realPath() {
+  Path realPath() {
     if (isEmpty) {
       throw new IOException("Cannot resolve realPath of empty path");
     }
@@ -476,7 +476,7 @@ public struct Path implements Comparable<Path> {
    * @param base The base (`Path`).
    * @return The resulting `Path` value.
    */
-  public Path relativeTo(Path base) {
+  Path relativeTo(Path base) {
     Path a = normalize();
     Path b = base.normalize();
     ulong pa = path_prefix_len(a.value);
@@ -488,7 +488,7 @@ public struct Path implements Comparable<Path> {
     }
     string[] segA = a.parts();
     string[] segB = b.parts();
-    ulong common = 0ul;
+    ulong common = 0;
     while (common < segA.length && common < segB.length && segA[common] == segB[common]) {
       common++;
     }
@@ -503,7 +503,7 @@ public struct Path implements Comparable<Path> {
       return Path(".");
     }
     StringBuilder sb = new StringBuilder();
-    for (ulong i = 0ul; i < out.size(); i++) {
+    for (ulong i = 0; i < out.size(); i++) {
       if (i > 0ul) sb.append(PATH_SEPARATOR);
       sb.append(out[i]);
     }
@@ -516,7 +516,7 @@ public struct Path implements Comparable<Path> {
    * @param prefix Prefix string to match.
    * @return `true` if the operation succeeded or matched, `false` otherwise.
    */
-  public boolean startsWith(Path prefix) {
+  boolean startsWith(Path prefix) {
     Path a = normalize();
     Path b = prefix.normalize();
     ulong pa = path_prefix_len(a.value);
@@ -527,7 +527,7 @@ public struct Path implements Comparable<Path> {
     string[] segA = a.parts();
     string[] segB = b.parts();
     if (segB.length > segA.length) return false;
-    for (ulong i = 0ul; i < segB.length; i++) {
+    for (ulong i = 0; i < segB.length; i++) {
       if (segA[i] != segB[i]) return false;
     }
     return true;
@@ -539,14 +539,14 @@ public struct Path implements Comparable<Path> {
    * @param suffix Suffix string to match.
    * @return `true` if the operation succeeded or matched, `false` otherwise.
    */
-  public boolean endsWith(Path suffix) {
+  boolean endsWith(Path suffix) {
     Path a = normalize();
     Path b = suffix.normalize();
     string[] segA = a.parts();
     string[] segB = b.parts();
     if (segB.length > segA.length) return false;
     ulong offset = segA.length - segB.length;
-    for (ulong i = 0ul; i < segB.length; i++) {
+    for (ulong i = 0; i < segB.length; i++) {
       if (segA[offset + i] != segB[i]) return false;
     }
     return true;
@@ -557,7 +557,7 @@ public struct Path implements Comparable<Path> {
    *
    * @return The resulting `string` value.
    */
-  public string toPosixString() {
+  string toPosixString() {
     return NATIVE_IS_WINDOWS ? replace_char(value, '\\', '/') : value;
   }
 
@@ -566,7 +566,7 @@ public struct Path implements Comparable<Path> {
    *
    * @return The resulting `string` value.
    */
-  public string toNativeString() {
+  string toNativeString() {
     return NATIVE_IS_WINDOWS ? replace_char(value, '/', '\\') : value;
   }
 
@@ -577,7 +577,7 @@ public struct Path implements Comparable<Path> {
    *
    * @return `true` if the operation succeeded or matched, `false` otherwise.
    */
-  public boolean exists() {
+  boolean exists() {
     return os_fs.exists(*this);
   }
 
@@ -586,7 +586,7 @@ public struct Path implements Comparable<Path> {
    *
    * @return `true` if the operation succeeded or matched, `false` otherwise.
    */
-  public boolean isFile() {
+  boolean isFile() {
     return os_fs.isFile(*this);
   }
 
@@ -595,7 +595,7 @@ public struct Path implements Comparable<Path> {
    *
    * @return `true` if the operation succeeded or matched, `false` otherwise.
    */
-  public boolean isDir() {
+  boolean isDir() {
     return os_fs.isDir(*this);
   }
 
@@ -604,7 +604,7 @@ public struct Path implements Comparable<Path> {
    *
    * @return `true` if the operation succeeded or matched, `false` otherwise.
    */
-  public boolean isSymlink() {
+  boolean isSymlink() {
     return os_fs.isSymlink(*this);
   }
 
@@ -613,7 +613,7 @@ public struct Path implements Comparable<Path> {
    *
    * @return The resulting `FileStat` value.
    */
-  public FileStat stat() {
+  FileStat stat() {
     return os_fs.stat(*this);
   }
 
@@ -622,7 +622,7 @@ public struct Path implements Comparable<Path> {
    *
    * @return The resulting `FileStat` value.
    */
-  public FileStat lstat() {
+  FileStat lstat() {
     return os_fs.lstat(*this);
   }
 
@@ -631,27 +631,27 @@ public struct Path implements Comparable<Path> {
    *
    * @return The resulting `ulong` value.
    */
-  public ulong size() {
+  ulong size() {
     return os_fs.stat(*this).size;
   }
 
   /** Creates a single directory at this path. */
-  public void mkdir() {
+  void mkdir() {
     os_fs.mkdir(*this);
   }
 
   /** Creates this directory and any missing parent directories (no-op if already a directory). */
-  public void mkdirAll() {
+  void mkdirAll() {
     os_fs.mkdirAll(*this);
   }
 
   /** Deletes the file or empty directory at this path. */
-  public void delete() {
+  void delete() {
     os_fs.delete(*this);
   }
 
   /** Recursively deletes this file or directory tree (no-op if it does not exist). */
-  public void deleteAll() {
+  void deleteAll() {
     os_fs.deleteAll(*this);
   }
 
@@ -660,7 +660,7 @@ public struct Path implements Comparable<Path> {
    *
    * @param destination The destination (`Path`).
    */
-  public void renameTo(Path destination) {
+  void renameTo(Path destination) {
     os_fs.rename(*this, destination);
   }
 
@@ -670,7 +670,7 @@ public struct Path implements Comparable<Path> {
    * @param destination The destination (`Path`).
    * @param overwrite The overwrite (`boolean`).
    */
-  public void copyTo(Path destination, boolean overwrite) {
+  void copyTo(Path destination, boolean overwrite) {
     os_fs.copy(*this, destination, overwrite);
   }
 
@@ -680,7 +680,7 @@ public struct Path implements Comparable<Path> {
    * @param destination The destination (`Path`).
    */
   @Inline
-  public void copyTo(Path destination) {
+  void copyTo(Path destination) {
     os_fs.copy(*this, destination, true);
   }
 
@@ -689,7 +689,7 @@ public struct Path implements Comparable<Path> {
    *
    * @return The resulting `DirEntry[]` value.
    */
-  public DirEntry[] list() {
+  DirEntry[] list() {
     return os_fs.list(*this);
   }
 
@@ -698,7 +698,7 @@ public struct Path implements Comparable<Path> {
    *
    * @return The resulting `DirEntry[]` value.
    */
-  public DirEntry[] walk() {
+  DirEntry[] walk() {
     return os_fs.walk(*this);
   }
 
@@ -709,7 +709,7 @@ public struct Path implements Comparable<Path> {
    *
    * @return The resulting `FileInputStream` value.
    */
-  public FileInputStream openRead() {
+  FileInputStream openRead() {
     return new FileInputStream(*this);
   }
 
@@ -718,7 +718,7 @@ public struct Path implements Comparable<Path> {
    *
    * @return The resulting `FileOutputStream` value.
    */
-  public FileOutputStream openWrite() {
+  FileOutputStream openWrite() {
     return new FileOutputStream(*this, FileOpenMode.TRUNCATE);
   }
 
@@ -728,7 +728,7 @@ public struct Path implements Comparable<Path> {
    * @param mode The mode (`FileOpenMode`).
    * @return The resulting `FileOutputStream` value.
    */
-  public FileOutputStream openWrite(FileOpenMode mode) {
+  FileOutputStream openWrite(FileOpenMode mode) {
     return new FileOutputStream(*this, mode);
   }
 
@@ -737,7 +737,7 @@ public struct Path implements Comparable<Path> {
    *
    * @return The resulting `FileOutputStream` value.
    */
-  public FileOutputStream openAppend() {
+  FileOutputStream openAppend() {
     return new FileOutputStream(*this, FileOpenMode.APPEND);
   }
 
@@ -746,7 +746,7 @@ public struct Path implements Comparable<Path> {
    *
    * @return The resulting `BufferedReader` value.
    */
-  public BufferedReader openReader() {
+  BufferedReader openReader() {
     return new BufferedReader(new FileReader(*this));
   }
 
@@ -756,7 +756,7 @@ public struct Path implements Comparable<Path> {
    * @param charset Character encoding (`Charset`).
    * @return The resulting `BufferedReader` value.
    */
-  public BufferedReader openReader(Charset charset) {
+  BufferedReader openReader(Charset charset) {
     return new BufferedReader(new FileReader(*this, charset));
   }
 
@@ -765,7 +765,7 @@ public struct Path implements Comparable<Path> {
    *
    * @return The resulting `FileWriter` value.
    */
-  public FileWriter openWriter() {
+  FileWriter openWriter() {
     return new FileWriter(*this);
   }
 
@@ -775,7 +775,7 @@ public struct Path implements Comparable<Path> {
    * @param mode The mode (`FileOpenMode`).
    * @return The resulting `FileWriter` value.
    */
-  public FileWriter openWriter(FileOpenMode mode) {
+  FileWriter openWriter(FileOpenMode mode) {
     return new FileWriter(*this, mode);
   }
 
@@ -785,7 +785,7 @@ public struct Path implements Comparable<Path> {
    * @param charset Character encoding (`Charset`).
    * @return The resulting `FileWriter` value.
    */
-  public FileWriter openWriter(Charset charset) {
+  FileWriter openWriter(Charset charset) {
     return new FileWriter(*this, charset);
   }
 
@@ -796,7 +796,7 @@ public struct Path implements Comparable<Path> {
    * @param charset Character encoding (`Charset`).
    * @return The resulting `FileWriter` value.
    */
-  public FileWriter openWriter(FileOpenMode mode, Charset charset) {
+  FileWriter openWriter(FileOpenMode mode, Charset charset) {
     return new FileWriter(*this, mode, charset);
   }
 
@@ -805,7 +805,7 @@ public struct Path implements Comparable<Path> {
    *
    * @return The resulting `ubyte[]` value.
    */
-  public ubyte[] readAllBytes() {
+  ubyte[] readAllBytes() {
     return os_fs.readAllBytes(*this);
   }
 
@@ -814,7 +814,7 @@ public struct Path implements Comparable<Path> {
    *
    * @param data Input byte data.
    */
-  public void writeAllBytes(ubyte[] data) {
+  void writeAllBytes(ubyte[] data) {
     os_fs.writeAllBytes(*this, data);
   }
 
@@ -823,7 +823,7 @@ public struct Path implements Comparable<Path> {
    *
    * @param data Input byte data.
    */
-  public void writeAllBytes(Slice<ubyte> data) {
+  void writeAllBytes(Slice<ubyte> data) {
     os_fs.writeAllBytes(*this, data);
   }
 
@@ -832,7 +832,7 @@ public struct Path implements Comparable<Path> {
    *
    * @return The resulting `string` value.
    */
-  public string readAllText() {
+  string readAllText() {
     return os_fs.readAllText(*this);
   }
 
@@ -842,7 +842,7 @@ public struct Path implements Comparable<Path> {
    * @param charset Character encoding (`Charset`).
    * @return The resulting `string` value.
    */
-  public string readAllText(Charset charset) {
+  string readAllText(Charset charset) {
     return os_fs.readAllText(*this, charset);
   }
 
@@ -851,7 +851,7 @@ public struct Path implements Comparable<Path> {
    *
    * @param text Input text string.
    */
-  public void writeAllText(string text) {
+  void writeAllText(string text) {
     os_fs.writeAllText(*this, text);
   }
 
@@ -861,19 +861,19 @@ public struct Path implements Comparable<Path> {
    * @param text Input text string.
    * @param charset Character encoding (`Charset`).
    */
-  public void writeAllText(string text, Charset charset) {
+  void writeAllText(string text, Charset charset) {
     os_fs.writeAllText(*this, text, charset);
   }
 
   @Override
   @Inline(InlineMode.ALWAYS)
-  public int compareTo(Path other) {
+  int compareTo(Path other) {
     return compare(value, other.value);
   }
 
   @Override
   @Inline(InlineMode.ALWAYS)
-  public string toString() {
+  string toString() {
     return value;
   }
 }

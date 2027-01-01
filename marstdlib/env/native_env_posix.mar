@@ -34,7 +34,7 @@ private extern byte** environ;
   if (envp == null) {
     return map;
   }
-  ulong i = 0ul;
+  ulong i = 0;
   while (envp[i] != null) {
     string entry = string.fromCString(envp[i]);
     ulong? eq = index_of(entry, '=');

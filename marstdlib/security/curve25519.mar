@@ -12,22 +12,22 @@ private const SecureRandom CURVE_RNG = new SecureRandom();
  * @return The resulting `ubyte[]` value.
  * @since 0.1.6
  */
-public ubyte[] secure_random_bytes(ulong count) {
+ubyte[] secure_random_bytes(ulong count) {
   return CURVE_RNG.randBytes(count);
 }
 
 private struct Fe25519 {
-  public ulong l0;
-  public ulong l1;
-  public ulong l2;
-  public ulong l3;
-  public ulong l4;
+  ulong l0;
+  ulong l1;
+  ulong l2;
+  ulong l3;
+  ulong l4;
 
-  public Fe25519() {
+  Fe25519() {
     this.l0 = 0; this.l1 = 0; this.l2 = 0; this.l3 = 0; this.l4 = 0;
   }
 
-  public Fe25519(ulong l0, ulong l1, ulong l2, ulong l3, ulong l4) {
+  Fe25519(ulong l0, ulong l1, ulong l2, ulong l3, ulong l4) {
     this.l0 = l0; this.l1 = l1; this.l2 = l2; this.l3 = l3; this.l4 = l4;
   }
 }
@@ -194,16 +194,16 @@ private void fe_cswap(Fe25519* a, Fe25519* b, ulong cond) {
  * @see x25519_shared_secret
  * @since 0.1.6
  */
-public struct X25519KeyPair {
+struct X25519KeyPair {
   /** 32-byte private scalar. */
-  public ubyte[] privateKey;
+  ubyte[] privateKey;
   /** 32-byte public u-coordinate. */
-  public ubyte[] publicKey;
+  ubyte[] publicKey;
 
   /**
    * Constructs a new `X25519KeyPair` instance.
    */
-  public X25519KeyPair() {
+  X25519KeyPair() {
     this.privateKey = new ubyte[0];
     this.publicKey = new ubyte[0];
   }
@@ -214,7 +214,7 @@ public struct X25519KeyPair {
    * @param privateKey The private key (`ubyte[]`).
    * @param publicKey The public key (`ubyte[]`).
    */
-  public X25519KeyPair(ubyte[] privateKey, ubyte[] publicKey) {
+  X25519KeyPair(ubyte[] privateKey, ubyte[] publicKey) {
     this.privateKey = privateKey;
     this.publicKey = publicKey;
   }
@@ -230,7 +230,7 @@ public struct X25519KeyPair {
  * @return The resulting `ubyte[]` value.
  * @since 0.1.6
  */
-public ubyte[] x25519(Slice<const ubyte> scalar32, Slice<const ubyte> uCoord32) {
+ubyte[] x25519(Slice<const ubyte> scalar32, Slice<const ubyte> uCoord32) {
   if (scalar32.length != 32) {
     throw new IllegalArgumentException("X25519 scalar must be 32 bytes (got \{scalar32.length})");
   }
@@ -293,7 +293,7 @@ public ubyte[] x25519(Slice<const ubyte> scalar32, Slice<const ubyte> uCoord32) 
  * @param privateKey32 The private key32 (`Slice<const ubyte>`).
  * @return The resulting `ubyte[]` value.
  */
-public ubyte[] x25519_public_key(Slice<const ubyte> privateKey32) {
+ubyte[] x25519_public_key(Slice<const ubyte> privateKey32) {
   ubyte[32] basepoint = {
     9,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
     0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
@@ -306,7 +306,7 @@ public ubyte[] x25519_public_key(Slice<const ubyte> privateKey32) {
  *
  * @return The resulting `X25519KeyPair` value.
  */
-public X25519KeyPair x25519_generate_keypair() {
+X25519KeyPair x25519_generate_keypair() {
   ubyte[] priv = secure_random_bytes(32);
   ubyte[] pub = x25519_public_key(priv);
   return X25519KeyPair(priv, pub);
@@ -321,7 +321,7 @@ public X25519KeyPair x25519_generate_keypair() {
  * @param peerPublicKey32 The peer public key32 (`Slice<const ubyte>`).
  * @return The resulting `ubyte[]` value.
  */
-public ubyte[] x25519_shared_secret(Slice<const ubyte> privateKey32, Slice<const ubyte> peerPublicKey32) {
+ubyte[] x25519_shared_secret(Slice<const ubyte> privateKey32, Slice<const ubyte> peerPublicKey32) {
   ubyte[] secret = x25519(privateKey32, peerPublicKey32);
   ubyte[32] zeros = {
     0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
@@ -337,16 +337,16 @@ public ubyte[] x25519_shared_secret(Slice<const ubyte> privateKey32, Slice<const
 // ==================== Ed25519 Digital Signatures (RFC 8032) ====================
 
 private struct EdPoint {
-  public Fe25519 x;
-  public Fe25519 y;
-  public Fe25519 z;
-  public Fe25519 t;
+  Fe25519 x;
+  Fe25519 y;
+  Fe25519 z;
+  Fe25519 t;
 
-  public EdPoint() {
+  EdPoint() {
     this.x = fe_zero(); this.y = fe_one(); this.z = fe_one(); this.t = fe_zero();
   }
 
-  public EdPoint(Fe25519 x, Fe25519 y, Fe25519 z, Fe25519 t) {
+  EdPoint(Fe25519 x, Fe25519 y, Fe25519 z, Fe25519 t) {
     this.x = x; this.y = y; this.z = z; this.t = t;
   }
 }
@@ -508,16 +508,16 @@ private BigUInt ed_group_order_l() {
  * @see ed25519_verify
  * @since 0.1.6
  */
-public struct Ed25519KeyPair {
+struct Ed25519KeyPair {
   /** 32-byte private seed (RFC 8032). */
-  public ubyte[] seed;
+  ubyte[] seed;
   /** 32-byte compressed Edwards25519 public key. */
-  public ubyte[] publicKey;
+  ubyte[] publicKey;
 
   /**
    * Constructs a new `Ed25519KeyPair` instance.
    */
-  public Ed25519KeyPair() {
+  Ed25519KeyPair() {
     this.seed = new ubyte[0];
     this.publicKey = new ubyte[0];
   }
@@ -528,7 +528,7 @@ public struct Ed25519KeyPair {
    * @param seed Initial seed value.
    * @param publicKey The public key (`ubyte[]`).
    */
-  public Ed25519KeyPair(ubyte[] seed, ubyte[] publicKey) {
+  Ed25519KeyPair(ubyte[] seed, ubyte[] publicKey) {
     this.seed = seed;
     this.publicKey = publicKey;
   }
@@ -541,7 +541,7 @@ public struct Ed25519KeyPair {
  * @return The resulting `ubyte[]` value.
  * @throws IllegalArgumentException If an argument is invalid or out of range.
  */
-public ubyte[] ed25519_public_key(Slice<const ubyte> seed32) {
+ubyte[] ed25519_public_key(Slice<const ubyte> seed32) {
   if (seed32.length != 32) {
     throw new IllegalArgumentException("Ed25519 seed must be 32 bytes (got \{seed32.length})");
   }
@@ -565,7 +565,7 @@ public ubyte[] ed25519_public_key(Slice<const ubyte> seed32) {
  *
  * @return The resulting `Ed25519KeyPair` value.
  */
-public Ed25519KeyPair ed25519_generate_keypair() {
+Ed25519KeyPair ed25519_generate_keypair() {
   ubyte[] seed = secure_random_bytes(32);
   ubyte[] pub = ed25519_public_key(seed);
   return Ed25519KeyPair(seed, pub);
@@ -580,7 +580,7 @@ public Ed25519KeyPair ed25519_generate_keypair() {
  * @return The resulting `ubyte[]` value.
  * @throws IllegalArgumentException If an argument is invalid or out of range.
  */
-public ubyte[] ed25519_sign(Slice<const ubyte> seed32, Slice<const ubyte> message) {
+ubyte[] ed25519_sign(Slice<const ubyte> seed32, Slice<const ubyte> message) {
   if (seed32.length != 32) {
     throw new IllegalArgumentException("Ed25519 seed must be 32 bytes (got \{seed32.length})");
   }
@@ -636,7 +636,7 @@ public ubyte[] ed25519_sign(Slice<const ubyte> seed32, Slice<const ubyte> messag
  * @param signature64 The signature64 (`Slice<const ubyte>`).
  * @return `true` if the operation succeeded or matched, `false` otherwise.
  */
-public boolean ed25519_verify(Slice<const ubyte> publicKey32, Slice<const ubyte> message, Slice<const ubyte> signature64) {
+boolean ed25519_verify(Slice<const ubyte> publicKey32, Slice<const ubyte> message, Slice<const ubyte> signature64) {
   if (publicKey32.length != 32 || signature64.length != 64) {
     return false;
   }

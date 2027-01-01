@@ -17,68 +17,68 @@ class WeakValueHashSet<T extends object> implements Set<T>, Cloneable {
   private WeakValueHashMap<T, boolean> map;
 
   /** Live element count after expunging collected elements. */
-  public ulong length => map.size();
+  ulong length => map.size();
 
   /** Creates an empty `WeakValueHashSet<T>`. */
-  public WeakValueHashSet() {
+  WeakValueHashSet() {
     this.map = new WeakValueHashMap<T, boolean>();
   }
 
   /** Creates an empty `WeakValueHashSet<T>` sized for `expectedElements`. */
-  public WeakValueHashSet(ulong expectedElements) {
+  WeakValueHashSet(ulong expectedElements) {
     this.map = new WeakValueHashMap<T, boolean>(expectedElements);
   }
 
   /** Expunges elements whose ARC weak references have expired. */
-  public ulong expungeStaleEntries() {
+  ulong expungeStaleEntries() {
     return map.expungeStaleEntries();
   }
 
   @Override
-  public ulong size() {
+  ulong size() {
     return map.size();
   }
 
   @Override
-  public boolean isEmpty() {
+  boolean isEmpty() {
     return map.isEmpty();
   }
 
   @Override
-  public boolean contains(T value) {
+  boolean contains(T value) {
     return map.containsKey(value);
   }
 
   @Override
-  public boolean add(T value) {
+  boolean add(T value) {
     return map.putIfAbsent(value, true);
   }
 
   @Override
-  public boolean remove(T value) {
+  boolean remove(T value) {
     return map.remove(value).isPresent;
   }
 
   @Override
-  public void clear() {
+  void clear() {
     map.clear();
   }
 
   @Override
-  public T[] toArray() {
+  T[] toArray() {
     return map.keys();
   }
 
   @Override
-  public Iterator<T> iterator() {
+  Iterator<T> iterator() {
     return new HashSetIterator<T>(map.iterator());
   }
 
   @Override
-  public WeakValueHashSet<T> clone() {
+  WeakValueHashSet<T> clone() {
     T[] snap = toArray();
     WeakValueHashSet<T> copy = new WeakValueHashSet<T>(snap.length);
-    for (ulong i = 0ul; i < snap.length; i++) {
+    for (ulong i = 0; i < snap.length; i++) {
       copy.add(snap[i]);
     }
     return copy;

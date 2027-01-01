@@ -167,7 +167,7 @@ public final class CompositeSemanticType implements SemanticType {
     private CompositeSemanticType superClass;
     private final List<CompositeSemanticType> interfaces = new ArrayList<>();
     private final List<CompositeSemanticType> permittedSubtypes = new ArrayList<>();
-    private boolean hasKnownSubclasses;
+    private volatile boolean hasKnownSubclasses;
 
     private final List<FieldSymbol> instanceFields = new ArrayList<>();
     private final List<FieldSymbol> staticFields = new ArrayList<>();

@@ -23,9 +23,9 @@ private int proc_posix_errno() {
 }
 
 private struct PosixPollFd {
-  public int fd;
-  public short events;
-  public short revents;
+  int fd;
+  short events;
+  short revents;
 }
 
 private extern int pipe(int* pipefd);
@@ -142,7 +142,7 @@ private int waitpid_retry(int pid, int* status, int options) {
   string[] argReady = new string[cfg.args.length];
   byte*[] argv = new byte*[cfg.args.length + 2ul];
   argv[0] = (byte*) progC.cString();
-  for (ulong i = 0ul; i < cfg.args.length; i++) {
+  for (ulong i = 0; i < cfg.args.length; i++) {
     argReady[i] = cfg.args[i].toCReady();
     argv[i + 1ul] = (byte*) argReady[i].cString();
   }
@@ -152,7 +152,7 @@ private int waitpid_retry(int pid, int* status, int options) {
   string[] envKReady = new string[cfg.customEnv ? cfg.envKeys.length : 0ul];
   string[] envVReady = new string[cfg.customEnv ? cfg.envValues.length : 0ul];
   if (cfg.customEnv) {
-    for (ulong i = 0ul; i < cfg.envKeys.length; i++) {
+    for (ulong i = 0; i < cfg.envKeys.length; i++) {
       envKReady[i] = cfg.envKeys[i].toCReady();
       envVReady[i] = cfg.envValues[i].toCReady();
     }
@@ -212,7 +212,7 @@ private int waitpid_retry(int pid, int* status, int options) {
       if (environ != null) {
         environ[0] = null;
       }
-      for (ulong i = 0ul; i < envKReady.length; i++) {
+      for (ulong i = 0; i < envKReady.length; i++) {
         setenv(envKReady[i].cString(), envVReady[i].cString(), 1);
       }
     }
@@ -266,7 +266,7 @@ private int waitpid_retry(int pid, int* status, int options) {
     if (r < 0) {
       throw new IOException("waitpid() failed for process \{pid}");
     }
-    long sliceMs = 10l;
+    long sliceMs = 10;
     if (hasDeadline) {
       long rem = deadline.remaining().toMillis();
       if (rem <= 0l) {
@@ -305,7 +305,7 @@ private void set_nonblocking(int fd) {
     ByteArrayOutputStream errBuf
 ) {
   boolean inOpen = stdinFd >= 0;
-  ulong inOffset = 0ul;
+  ulong inOffset = 0;
   if (inOpen) {
     if (stdinData.length == 0ul) {
       close(stdinFd);
@@ -325,7 +325,7 @@ private void set_nonblocking(int fd) {
   try {
     while (inOpen || outOpen || errOpen) {
       PosixPollFd[3] pfds;
-      ulong count = 0ul;
+      ulong count = 0;
       int inIdx = -1;
       int outIdx = -1;
       int errIdx = -1;

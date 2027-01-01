@@ -12,7 +12,17 @@ import com.mar.compiler.semantic.model.*;
 import com.mar.compiler.semantic.symbol.*;
 import com.mar.compiler.semantic.type.*;
 import java.math.BigInteger;
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CodingErrorAction;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.FileSystems;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.PathMatcher;
 import java.util.*;
+import java.util.stream.Stream;
 
 /**
  * Analyzes function/method/constructor calls, pipeline expressions, variadic metadata, and generic call/template instantiation.
@@ -1679,11 +1689,213 @@ final class SemanticCallAnalyzer {
     }
 
     private void recordIntrinsicCallContext(ASTNode owner, FunctionSymbol target, AnalysisContext context) {
-        if (owner instanceof CallExpression ce
-                && target.isIntrinsic()
-                && "mar.is_unsafe".equals(target.intrinsicName())) {
-            model.recordIsUnsafeCall(ce, context.isUnsafeContext());
+        if (!(owner instanceof CallExpression ce) || !target.isIntrinsic()) {
+            return;
         }
+        String intr = target.intrinsicName();
+        if ("mar.is_unsafe".equals(intr)) {
+            model.recordIsUnsafeCall(ce, context.isUnsafeContext());
+            return;
+        }
+        if ("mar.embed_bytes".equals(intr)
+                || "mar.embed_string".equals(intr)
+                || "mar.embed_dir".equals(intr)
+                || "mar.embed_fs".equals(intr)) {
+            resolveEmbedIntrinsicCall(ce, intr);
+        }
+    }
+
+    private void resolveEmbedIntrinsicCall(CallExpression ce, String intr) {
+        if (ce.arguments().size() != 1) {
+            return;
+        }
+        Expression pathExpr = ce.arguments().getFirst();
+        Optional<ConstExpressionEvaluator.ConstValue> evalOpt = ConstExpressionEvaluator.tryEvaluate(pathExpr, model);
+        if (evalOpt.isEmpty() || !(evalOpt.get() instanceof ConstExpressionEvaluator.StringVal(String rawPath))) {
+            model.diagnostics().error(
+                    "E3094",
+                    pathExpr.pos(),
+                    "Resource path passed to '" + intr + "' must be a compile-time constant string."
+            );
+            return;
+        }
+
+        String normPath = normalizeEmbedPath(rawPath);
+        if (normPath == null) {
+            model.diagnostics().error(
+                    "E3095",
+                    pathExpr.pos(),
+                    "Invalid resource path '" + rawPath + "': absolute paths and '..' traversal segments are forbidden."
+            );
+            return;
+        }
+
+        List<Path> roots = model.resourceRoots();
+        if ("mar.embed_bytes".equals(intr) || "mar.embed_string".equals(intr)) {
+            if (normPath.isEmpty() || containsGlobChars(normPath)) {
+                model.diagnostics().error(
+                        "E3095",
+                        pathExpr.pos(),
+                        "Resource path '" + rawPath + "' for '" + intr + "' must identify a single relative file."
+                );
+                return;
+            }
+            Path found = null;
+            for (Path root : roots) {
+                if (root == null || !Files.isDirectory(root)) continue;
+                Path absRoot = root.toAbsolutePath().normalize();
+                Path cand = absRoot.resolve(normPath).normalize();
+                if (cand.startsWith(absRoot) && Files.isRegularFile(cand)) {
+                    found = cand;
+                    break;
+                }
+            }
+            if (found == null) {
+                model.diagnostics().error(
+                        "E3096",
+                        pathExpr.pos(),
+                        "Embedded resource file '" + rawPath + "' not found in configured resource directories"
+                                + (roots.isEmpty() ? " (no resource directory found)." : ": " + roots)
+                );
+                return;
+            }
+            byte[] bytes;
+            try {
+                bytes = Files.readAllBytes(found);
+            } catch (IOException e) {
+                model.diagnostics().error(
+                        "E3096",
+                        pathExpr.pos(),
+                        "Failed to read embedded resource '" + rawPath + "': " + e.getMessage()
+                );
+                return;
+            }
+            if ("mar.embed_string".equals(intr)) {
+                try {
+                    StandardCharsets.UTF_8.newDecoder()
+                            .onMalformedInput(CodingErrorAction.REPORT)
+                            .onUnmappableCharacter(CodingErrorAction.REPORT)
+                            .decode(ByteBuffer.wrap(bytes));
+                } catch (CharacterCodingException cce) {
+                    model.diagnostics().error(
+                            "E3097",
+                            pathExpr.pos(),
+                            "Embedded resource '" + rawPath + "' is not valid UTF-8 for 'embed_string'."
+                    );
+                    return;
+                }
+            }
+            SemanticModel.EmbeddedKind kind = "mar.embed_string".equals(intr)
+                    ? SemanticModel.EmbeddedKind.STRING
+                    : SemanticModel.EmbeddedKind.BYTES;
+            model.recordEmbeddedAsset(ce, new SemanticModel.EmbeddedAsset(
+                    kind,
+                    normPath,
+                    List.of(new SemanticModel.EmbeddedFileData(normPath, found, bytes))
+            ));
+            return;
+        }
+
+        // mar.embed_dir / mar.embed_fs (directory or glob)
+        boolean isGlob = containsGlobChars(normPath);
+        Map<String, Path> matchedByRel = new TreeMap<>();
+        boolean anyDirMatched = false;
+
+        // Roots are ordered highest-priority first, so putIfAbsent keeps highest-priority override
+        for (Path root : roots) {
+            if (root == null || !Files.isDirectory(root)) continue;
+            Path absRoot = root.toAbsolutePath().normalize();
+            if (!isGlob) {
+                Path targetDir = normPath.isEmpty() ? absRoot : absRoot.resolve(normPath).normalize();
+                if (!targetDir.startsWith(absRoot) || !Files.isDirectory(targetDir)) {
+                    continue;
+                }
+                anyDirMatched = true;
+                try (Stream<Path> walk = Files.walk(targetDir)) {
+                    walk.filter(Files::isRegularFile).sorted().forEach(p -> {
+                        String rel = targetDir.relativize(p).toString().replace('\\', '/');
+                        matchedByRel.putIfAbsent(rel, p.toAbsolutePath().normalize());
+                    });
+                } catch (IOException e) {
+                    model.diagnostics().error(
+                            "E3096",
+                            pathExpr.pos(),
+                            "Failed to scan embedded resource directory '" + rawPath + "': " + e.getMessage()
+                    );
+                    return;
+                }
+            } else {
+                PathMatcher matcher = FileSystems.getDefault().getPathMatcher("glob:" + normPath);
+                try (Stream<Path> walk = Files.walk(absRoot)) {
+                    walk.filter(Files::isRegularFile).sorted().forEach(p -> {
+                        Path relPath = absRoot.relativize(p);
+                        if (matcher.matches(relPath)) {
+                            String rel = relPath.toString().replace('\\', '/');
+                            matchedByRel.putIfAbsent(rel, p.toAbsolutePath().normalize());
+                        }
+                    });
+                } catch (IOException e) {
+                    model.diagnostics().error(
+                            "E3096",
+                            pathExpr.pos(),
+                            "Failed to expand embedded resource glob '" + rawPath + "': " + e.getMessage()
+                    );
+                    return;
+                }
+            }
+        }
+
+        if (!isGlob && !anyDirMatched) {
+            model.diagnostics().error(
+                    "E3096",
+                    pathExpr.pos(),
+                    "Embedded resource directory '" + rawPath + "' not found in configured resource directories"
+                            + (roots.isEmpty() ? " (no resource directory found)." : ": " + roots)
+            );
+            return;
+        }
+
+        List<SemanticModel.EmbeddedFileData> fileList = new ArrayList<>(matchedByRel.size());
+        for (var entry : matchedByRel.entrySet()) {
+            try {
+                byte[] bytes = Files.readAllBytes(entry.getValue());
+                fileList.add(new SemanticModel.EmbeddedFileData(entry.getKey(), entry.getValue(), bytes));
+            } catch (IOException e) {
+                model.diagnostics().error(
+                        "E3096",
+                        pathExpr.pos(),
+                        "Failed to read embedded resource '" + entry.getKey() + "': " + e.getMessage()
+                );
+                return;
+            }
+        }
+        SemanticModel.EmbeddedKind kind = "mar.embed_fs".equals(intr)
+                ? SemanticModel.EmbeddedKind.FS
+                : SemanticModel.EmbeddedKind.DIR;
+        model.recordEmbeddedAsset(ce, new SemanticModel.EmbeddedAsset(kind, normPath, List.copyOf(fileList)));
+    }
+
+    private static String normalizeEmbedPath(String raw) {
+        if (raw == null) return null;
+        String norm = raw.trim().replace('\\', '/');
+        if (norm.isEmpty() || ".".equals(norm) || "./".equals(norm)) {
+            return "";
+        }
+        if (norm.startsWith("/") || (norm.length() >= 2 && Character.isLetter(norm.charAt(0)) && norm.charAt(1) == ':')) {
+            return null;
+        }
+        String[] parts = norm.split("/");
+        List<String> clean = new ArrayList<>(parts.length);
+        for (String p : parts) {
+            if (p.isEmpty() || ".".equals(p)) continue;
+            if ("..".equals(p)) return null;
+            clean.add(p);
+        }
+        return String.join("/", clean);
+    }
+
+    private static boolean containsGlobChars(String s) {
+        return s.indexOf('*') >= 0 || s.indexOf('?') >= 0 || s.indexOf('[') >= 0 || s.indexOf('{') >= 0;
     }
 
     private SemanticType finishFunctionCallWithResult(

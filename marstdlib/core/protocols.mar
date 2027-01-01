@@ -281,7 +281,7 @@ interface TextSource {
    * of characters read (`0` on EOF).
    */
   default ulong read(char[] buffer) {
-    ulong n = 0ul;
+    ulong n = 0;
     while (n < buffer.length) {
       char? ch = read();
       if (ch == null) {
@@ -368,3 +368,56 @@ interface TreeCodec<T> {
     sink.print(stringifyTree(tree));
   }
 }
+
+/**
+ * Single compile-time embedded file entry returned by `embed_dir(path)`.
+ *
+ * Both `path` (normalized slash-separated relative path) and `data` reside
+ * directly in the binary's read-only data section (`.rodata`) with zero heap
+ * allocation or runtime disk I/O.
+ *
+ * @see embed_dir
+ * @see embed_bytes
+ * @see embed_string
+ * @since 0.1.7
+ */
+struct EmbeddedEntry {
+  /** Normalized slash-separated relative path of the embedded file. */
+  string path;
+
+  /** Read-only zero-copy slice view over the file's bytes in `.rodata`. */
+  Slice<const ubyte> data;
+}
+
+/**
+ * Embeds the exact binary contents of a file from the module's configured
+ * `resources/` directories into `.rodata` at compile time.
+ *
+ * @param path Compile-time constant relative resource path (no `..` or absolute paths).
+ * @return Zero-copy read-only `Slice<const ubyte>` over the embedded bytes.
+ * @since 0.1.7
+ */
+@Intrinsic("mar.embed_bytes")
+Slice<const ubyte> embed_bytes(string path);
+
+/**
+ * Embeds a UTF-8 text file from the module's configured `resources/` directories
+ * into `.rodata` at compile time (validating UTF-8 strictly during compilation).
+ *
+ * @param path Compile-time constant relative resource path.
+ * @return Constant UTF-8 `string` pointing directly into `.rodata`.
+ * @since 0.1.7
+ */
+@Intrinsic("mar.embed_string")
+string embed_string(string path);
+
+/**
+ * Embeds every file matching a directory or glob pattern under the module's
+ * configured `resources/` directories into `.rodata` at compile time.
+ *
+ * @param path Compile-time constant relative directory (`"sql"`, `""`) or glob (`"assets/**\/*.png"`).
+ * @return Sorted read-only slice of `EmbeddedEntry` values in `.rodata`.
+ * @since 0.1.7
+ */
+@Intrinsic("mar.embed_dir")
+Slice<const EmbeddedEntry> embed_dir(string path);

@@ -13,48 +13,48 @@ import parent regex;
  */
 struct RegexFlags {
   /** Raw bitmask value. */
-  public uint bits;
+  uint bits;
 
   /** No flags enabled. */
-  public static const RegexFlags NONE = RegexFlags(0u32);
+  static const RegexFlags NONE = RegexFlags(0u32);
   /** Case-insensitive matching (`(?i)`). */
-  public static const RegexFlags CASE_INSENSITIVE = RegexFlags(1u32);
+  static const RegexFlags CASE_INSENSITIVE = RegexFlags(1u32);
   /** Multiline `^` / `$` anchors (`(?m)`). */
-  public static const RegexFlags MULTILINE = RegexFlags(2u32);
+  static const RegexFlags MULTILINE = RegexFlags(2u32);
   /** Dot matches newline (`(?s)`). */
-  public static const RegexFlags DOTALL = RegexFlags(4u32);
+  static const RegexFlags DOTALL = RegexFlags(4u32);
   /** Extended/verbose mode ignoring unescaped whitespace and `#` comments (`(?x)`). */
-  public static const RegexFlags EXTENDED = RegexFlags(8u32);
+  static const RegexFlags EXTENDED = RegexFlags(8u32);
 
   /** Constructs a `RegexFlags` from a raw bitmask. */
-  public RegexFlags(uint bits) {
+  RegexFlags(uint bits) {
     this.bits = bits;
   }
 
   /** Returns `true` if `CASE_INSENSITIVE` (`i`) is enabled. */
-  public boolean caseInsensitive => (bits & 1u32) != 0u32;
+  boolean caseInsensitive => (bits & 1u32) != 0u32;
 
   /** Returns `true` if `MULTILINE` (`m`) is enabled. */
-  public boolean multiline => (bits & 2u32) != 0u32;
+  boolean multiline => (bits & 2u32) != 0u32;
 
   /** Returns `true` if `DOTALL` (`s`) is enabled. */
-  public boolean dotAll => (bits & 4u32) != 0u32;
+  boolean dotAll => (bits & 4u32) != 0u32;
 
   /** Returns `true` if `EXTENDED` (`x`) is enabled. */
-  public boolean extended => (bits & 8u32) != 0u32;
+  boolean extended => (bits & 8u32) != 0u32;
 
   /** Returns a new `RegexFlags` with all flags in `other` enabled. */
-  public RegexFlags withFlags(RegexFlags other) {
+  RegexFlags withFlags(RegexFlags other) {
     return RegexFlags(bits | other.bits);
   }
 
   /** Returns a new `RegexFlags` with all flags in `other` cleared. */
-  public RegexFlags withoutFlags(RegexFlags other) {
+  RegexFlags withoutFlags(RegexFlags other) {
     return RegexFlags(bits & (~other.bits));
   }
 
   /** Returns `true` if all bits in `flag` are set. */
-  public boolean contains(RegexFlags flag) {
+  boolean contains(RegexFlags flag) {
     return (bits & flag.bits) == flag.bits;
   }
 
@@ -63,10 +63,10 @@ struct RegexFlags {
    *
    * @throws RegexException If an unknown flag character is encountered.
    */
-  public static RegexFlags fromString(string flagChars) {
-    uint mask = 0u32;
+  static RegexFlags fromString(string flagChars) {
+    uint mask = 0;
     const ubyte* ptr = (const ubyte*) flagChars.buffer;
-    for (ulong i = 0ul; i < flagChars.length; i++) {
+    for (ulong i = 0; i < flagChars.length; i++) {
       ubyte b = ptr[i];
       if (b == (ubyte) 'i') {
         mask |= 1u32;

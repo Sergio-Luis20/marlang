@@ -24,19 +24,19 @@ internal class EnumSetIterator<E extends Enum<E>> implements Iterator<E> {
   }
 
   @Override
-  public boolean hasNext() {
+  boolean hasNext() {
     checkMod();
     return nextOrd < owner.universe.length;
   }
 
   @UnsafeCall
   @Override
-  public boolean hasNext() {
+  boolean hasNext() {
     return nextOrd < owner.universe.length;
   }
 
   @Override
-  public E next() {
+  E next() {
     checkMod();
     if (nextOrd >= owner.universe.length) {
       throw new NoSuchElementException("EnumSet iterator exhausted");
@@ -50,7 +50,7 @@ internal class EnumSetIterator<E extends Enum<E>> implements Iterator<E> {
 
   @UnsafeCall
   @Override
-  public E next() {
+  E next() {
     if (nextOrd >= owner.universe.length) {
       throw new NoSuchElementException("EnumSet iterator exhausted");
     }
@@ -62,7 +62,7 @@ internal class EnumSetIterator<E extends Enum<E>> implements Iterator<E> {
   }
 
   @Override
-  public void remove() {
+  void remove() {
     checkMod();
     if (!canRemove) {
       throw new IllegalStateException("remove() requires a preceding next() call");
@@ -74,7 +74,7 @@ internal class EnumSetIterator<E extends Enum<E>> implements Iterator<E> {
 
   @UnsafeCall
   @Override
-  public void remove() {
+  void remove() {
     if (!canRemove) {
       throw new IllegalStateException("remove() requires a preceding next() call");
     }
@@ -103,7 +103,7 @@ class EnumSet<E extends Enum<E>> implements Set<E>, Cloneable {
   internal ulong modCount;
 
   /** Constructs an empty `EnumSet<E>`. */
-  public EnumSet() {
+  EnumSet() {
     this.universe = E.values();
     ulong numWords = (this.universe.length + 63ul) >> 6ul;
     this.words = new ulong[numWords];
@@ -113,22 +113,22 @@ class EnumSet<E extends Enum<E>> implements Set<E>, Cloneable {
   }
 
   /** Number of enum variants currently in this set. */
-  public ulong length => count;
+  ulong length => count;
 
   /** Returns an empty `EnumSet<E>`. */
-  public static EnumSet<E> noneOf() {
+  static EnumSet<E> noneOf() {
     return new EnumSet<E>();
   }
 
   /** Returns an `EnumSet<E>` containing all variants declared by `E`. */
-  public static EnumSet<E> allOf() {
+  static EnumSet<E> allOf() {
     EnumSet<E> s = new EnumSet<E>();
     ulong n = s.universe.length;
     if (n == 0ul) {
       return s;
     }
     ulong fullWords = n >> 6ul;
-    for (ulong i = 0ul; i < fullWords; i++) {
+    for (ulong i = 0; i < fullWords; i++) {
       s.words[i] = ~0ul;
     }
     ulong remBits = n & 63ul;
@@ -140,9 +140,9 @@ class EnumSet<E extends Enum<E>> implements Set<E>, Cloneable {
   }
 
   /** Returns an `EnumSet<E>` initialized with the specified variants. */
-  public static EnumSet<E> of(E... items) {
+  static EnumSet<E> of(E... items) {
     EnumSet<E> s = new EnumSet<E>();
-    for (ulong i = 0ul; i < items.length; i++) {
+    for (ulong i = 0; i < items.length; i++) {
       s.add(items[i]);
     }
     return s;
@@ -154,7 +154,7 @@ class EnumSet<E extends Enum<E>> implements Set<E>, Cloneable {
    *
    * @throws IllegalArgumentException If `from.ordinal() > to.ordinal()`.
    */
-  public static EnumSet<E> range(E from, E to) {
+  static EnumSet<E> range(E from, E to) {
     int lo = from.ordinal();
     int hi = to.ordinal();
     if (lo > hi) {
@@ -172,14 +172,14 @@ class EnumSet<E extends Enum<E>> implements Set<E>, Cloneable {
    *
    * @throws NullPointerException If `other` is `null`.
    */
-  public static EnumSet<E> complementOf(EnumSet<E> other) {
+  static EnumSet<E> complementOf(EnumSet<E> other) {
     if (other == null) {
       throw new NullPointerException("other must not be null.");
     }
     EnumSet<E> res = allOf();
     ulong nw = res.words.length;
-    ulong total = 0ul;
-    for (ulong i = 0ul; i < nw; i++) {
+    ulong total = 0;
+    for (ulong i = 0; i < nw; i++) {
       res.words[i] = res.words[i] & (~other.words[i]);
       total += (ulong) popcount(res.words[i]);
     }
@@ -234,17 +234,17 @@ class EnumSet<E extends Enum<E>> implements Set<E>, Cloneable {
   }
 
   @Override
-  public ulong size() {
+  ulong size() {
     return count;
   }
 
   @Override
-  public boolean isEmpty() {
+  boolean isEmpty() {
     return count == 0ul;
   }
 
   @Override
-  public boolean contains(E value) {
+  boolean contains(E value) {
     ulong ord = (ulong) value.ordinal();
     if (ord >= universe.length) {
       return false;
@@ -253,17 +253,17 @@ class EnumSet<E extends Enum<E>> implements Set<E>, Cloneable {
   }
 
   @Override
-  public boolean add(E value) {
+  boolean add(E value) {
     return setOrdinal((ulong) value.ordinal());
   }
 
   @Override
-  public boolean remove(E value) {
+  boolean remove(E value) {
     return clearOrdinal((ulong) value.ordinal());
   }
 
   @Override
-  public void clear() {
+  void clear() {
     if (count == 0ul) {
       return;
     }
@@ -273,9 +273,9 @@ class EnumSet<E extends Enum<E>> implements Set<E>, Cloneable {
   }
 
   @Override
-  public E[] toArray() {
+  E[] toArray() {
     E[] out = new E[count];
-    ulong idx = 0ul;
+    ulong idx = 0;
     ulong ord = nextSetOrdinal(0ul);
     while (ord < universe.length) {
       out[idx] = universe[ord];
@@ -286,12 +286,12 @@ class EnumSet<E extends Enum<E>> implements Set<E>, Cloneable {
   }
 
   @Override
-  public Iterator<E> iterator() {
+  Iterator<E> iterator() {
     return new EnumSetIterator<E>(this);
   }
 
   @Override
-  public void forEach(Consumer<E> action) {
+  void forEach(Consumer<E> action) {
     if (action == null) {
       throw new NullPointerException("action must not be null.");
     }
@@ -308,7 +308,7 @@ class EnumSet<E extends Enum<E>> implements Set<E>, Cloneable {
 
   @UnsafeCall
   @Override
-  public void forEach(Consumer<E> action) {
+  void forEach(Consumer<E> action) {
     ulong ord = nextSetOrdinal(0ul);
     while (ord < universe.length) {
       action.accept(universe[ord]);
@@ -317,14 +317,14 @@ class EnumSet<E extends Enum<E>> implements Set<E>, Cloneable {
   }
 
   /** Returns a new `EnumSet<E>` containing the union (`this | other`). */
-  public EnumSet<E> unite(EnumSet<E> other) {
+  EnumSet<E> unite(EnumSet<E> other) {
     if (other == null) {
       throw new NullPointerException("other must not be null.");
     }
     EnumSet<E> res = new EnumSet<E>();
     ulong nw = words.length;
-    ulong total = 0ul;
-    ulong i = 0ul;
+    ulong total = 0;
+    ulong i = 0;
     unsafe {
       const ulong* ap = words.buffer;
       const ulong* bp = other.words.buffer;
@@ -348,14 +348,14 @@ class EnumSet<E extends Enum<E>> implements Set<E>, Cloneable {
   }
 
   /** Returns a new `EnumSet<E>` containing the intersection (`this & other`). */
-  public EnumSet<E> intersect(EnumSet<E> other) {
+  EnumSet<E> intersect(EnumSet<E> other) {
     if (other == null) {
       throw new NullPointerException("other must not be null.");
     }
     EnumSet<E> res = new EnumSet<E>();
     ulong nw = words.length;
-    ulong total = 0ul;
-    ulong i = 0ul;
+    ulong total = 0;
+    ulong i = 0;
     unsafe {
       const ulong* ap = words.buffer;
       const ulong* bp = other.words.buffer;
@@ -379,14 +379,14 @@ class EnumSet<E extends Enum<E>> implements Set<E>, Cloneable {
   }
 
   /** Returns a new `EnumSet<E>` containing the set difference (`this & ~other`). */
-  public EnumSet<E> difference(EnumSet<E> other) {
+  EnumSet<E> difference(EnumSet<E> other) {
     if (other == null) {
       throw new NullPointerException("other must not be null.");
     }
     EnumSet<E> res = new EnumSet<E>();
     ulong nw = words.length;
-    ulong total = 0ul;
-    ulong i = 0ul;
+    ulong total = 0;
+    ulong i = 0;
     unsafe {
       const ulong* ap = words.buffer;
       const ulong* bp = other.words.buffer;
@@ -410,12 +410,12 @@ class EnumSet<E extends Enum<E>> implements Set<E>, Cloneable {
   }
 
   /** Returns a new `EnumSet<E>` containing all variants not in `this`. */
-  public EnumSet<E> complement() {
+  EnumSet<E> complement() {
     return complementOf(this);
   }
 
   /** Returns a shallow copy of this `EnumSet<E>`. */
-  public EnumSet<E> clone() {
+  EnumSet<E> clone() {
     EnumSet<E> copy = new EnumSet<E>();
     if (words.length > 0ul) {
       unsafe { mem.copy((void*) copy.words.buffer, (const void*) words.buffer, words.length * sizeof(ulong)); }

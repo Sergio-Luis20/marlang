@@ -6,24 +6,24 @@ import parent net;
  *
  * @since 0.1.7
  */
-public class MultipartPart {
+class MultipartPart {
   /** Form field name from `Content-Disposition: form-data; name="..."`. */
-  public const string name;
+  const string name;
 
   /** Optional uploaded filename (`filename="..."`), or `null` for plain fields. */
-  public const string? filename;
+  const string? filename;
 
   /** Optional part `Content-Type`, or `null` if omitted. */
-  public const string? contentType;
+  const string? contentType;
 
   /** All headers associated with this part. */
-  public HttpHeaders headers;
+  HttpHeaders headers;
 
   /** Raw binary bytes of this part's body. */
-  public ubyte[] data;
+  ubyte[] data;
 
   /** Creates a `MultipartPart`. */
-  public MultipartPart(string name, string? filename, string? contentType, HttpHeaders headers, ubyte[] data) {
+  MultipartPart(string name, string? filename, string? contentType, HttpHeaders headers, ubyte[] data) {
     this.name = name;
     this.filename = filename;
     this.contentType = contentType;
@@ -32,10 +32,10 @@ public class MultipartPart {
   }
 
   /** Returns `true` if this part represents a file upload (`filename != null`). */
-  public boolean isFile => filename != null;
+  boolean isFile => filename != null;
 
   /** Decodes `data` as a UTF-8 string. */
-  public string text() {
+  string text() {
     return string.fromBytes(data);
   }
 }
@@ -43,7 +43,7 @@ public class MultipartPart {
 private string multipart_escape_quoted(string raw) {
   const ubyte* ptr = (const ubyte*) raw.buffer;
   StringBuilder sb = new StringBuilder(raw.length + 4ul);
-  for (ulong i = 0ul; i < raw.length; i++) {
+  for (ulong i = 0; i < raw.length; i++) {
     ubyte b = ptr[i];
     if (b == (ubyte) '"') {
       sb.append("%22");
@@ -63,14 +63,14 @@ private string multipart_escape_quoted(string raw) {
  *
  * @since 0.1.7
  */
-public class MultipartForm {
+class MultipartForm {
   /** Unique boundary delimiter string (without leading `--`). */
-  public const string boundary;
+  const string boundary;
 
   private ArrayList<MultipartPart> partList;
 
   /** Creates a `MultipartForm` with a freshly generated cryptographically random boundary. */
-  public MultipartForm() {
+  MultipartForm() {
     ubyte[] rnd = secure_random_bytes(12ul);
     string hex = bytes.hex_encode(rnd);
     this.boundary = "----MarFormBoundary\{hex}";
@@ -78,7 +78,7 @@ public class MultipartForm {
   }
 
   /** Creates a `MultipartForm` using an explicit `boundary` string. */
-  public MultipartForm(string boundary) {
+  MultipartForm(string boundary) {
     if (boundary.length == 0ul || boundary.length > 70ul) {
       throw new IllegalArgumentException("Multipart boundary length must be in 1..70 bytes");
     }
@@ -87,19 +87,19 @@ public class MultipartForm {
   }
 
   /** Returns the full `Content-Type` header value (`multipart/form-data; boundary=...`). */
-  public string contentTypeHeader() {
+  string contentTypeHeader() {
     return "multipart/form-data; boundary=\{boundary}";
   }
 
   /** Adds a plain UTF-8 text field and returns `this`. */
-  public MultipartForm addField(string name, string value) {
+  MultipartForm addField(string name, string value) {
     HttpHeaders h = new HttpHeaders();
     partList.add(new MultipartPart(name, null, null, h, value.toBytes()));
     return this;
   }
 
   /** Adds a binary file part and returns `this`. */
-  public MultipartForm addFile(string name, string filename, string contentType, ubyte[] data) {
+  MultipartForm addFile(string name, string filename, string contentType, ubyte[] data) {
     HttpHeaders h = new HttpHeaders();
     string ct = contentType.length > 0ul ? contentType : "application/octet-stream";
     h.set("Content-Type", ct);
@@ -108,12 +108,12 @@ public class MultipartForm {
   }
 
   /** Adds a UTF-8 text file part and returns `this`. */
-  public MultipartForm addFile(string name, string filename, string contentType, string textData) {
+  MultipartForm addFile(string name, string filename, string contentType, string textData) {
     return addFile(name, filename, contentType, textData.toBytes());
   }
 
   /** Adds a pre-constructed `MultipartPart` and returns `this`. */
-  public MultipartForm addPart(MultipartPart part) {
+  MultipartForm addPart(MultipartPart part) {
     if (part == null) {
       throw new NullPointerException("part must not be null.");
     }
@@ -122,14 +122,14 @@ public class MultipartForm {
   }
 
   /** Returns all parts currently added to this form. */
-  public MultipartPart[] parts() {
+  MultipartPart[] parts() {
     return partList.toArray();
   }
 
   /** Serializes all parts into a complete RFC 7578 byte payload. */
-  public ubyte[] encode() {
+  ubyte[] encode() {
     ByteArrayOutputStream out = new ByteArrayOutputStream(256ul);
-    for (ulong i = 0ul; i < partList.size(); i++) {
+    for (ulong i = 0; i < partList.size(); i++) {
       MultipartPart p = partList[i];
       out.write("--");
       out.write(boundary);
@@ -149,7 +149,7 @@ public class MultipartForm {
 
       boolean wroteCt = false;
       HttpHeader[] hs = p.headers.entries();
-      for (ulong j = 0ul; j < hs.length; j++) {
+      for (ulong j = 0; j < hs.length; j++) {
         if (equals_ignore_case_ascii(hs[j].name, "Content-Disposition")) {
           continue;
         }
@@ -183,7 +183,7 @@ public class MultipartForm {
 
 private string? multipart_extract_param(string headerVal, string paramName) {
   string[] segments = split(headerVal, ";");
-  for (ulong i = 1ul; i < segments.length; i++) {
+  for (ulong i = 1; i < segments.length; i++) {
     string seg = trim(segments[i]);
     ulong? eq = index_of(seg, "=");
     if (eq == null) {
@@ -201,7 +201,7 @@ private string? multipart_extract_param(string headerVal, string paramName) {
       // Unescape \" and \\
       const ubyte* ptr = (const ubyte*) inner.buffer;
       StringBuilder sb = new StringBuilder(inner.length);
-      ulong j = 0ul;
+      ulong j = 0;
       while (j < inner.length) {
         if (ptr[j] == (ubyte) '\\' && j + 1ul < inner.length) {
           sb.appendBytes(ptr, j + 1ul, 1ul);
@@ -224,7 +224,7 @@ private string? multipart_extract_param(string headerVal, string paramName) {
  *
  * @since 0.1.7
  */
-public string? multipart_extract_boundary(string contentType) {
+string? multipart_extract_boundary(string contentType) {
   string[] segments = split(contentType, ";");
   if (segments.length == 0ul) {
     return null;
@@ -258,7 +258,7 @@ private ulong? multipart_find_bytes(const ubyte* hay, ulong hayLen, ulong from, 
  * @throws HttpException If the multipart framing or part headers are malformed.
  * @since 0.1.7
  */
-public MultipartPart[] multipart_parse(ubyte[] body, string boundary) {
+MultipartPart[] multipart_parse(ubyte[] body, string boundary) {
   if (boundary.length == 0ul) {
     throw new HttpException("Multipart boundary cannot be empty", HTTP_BAD_REQUEST);
   }
@@ -302,7 +302,7 @@ public MultipartPart[] multipart_parse(ubyte[] body, string boundary) {
     string rawHeaders = string.fromBytes(buf + pos, sepPos! - pos);
     HttpHeaders partHeaders = new HttpHeaders();
     string[] lines = split(rawHeaders, "\r\n");
-    for (ulong i = 0ul; i < lines.length; i++) {
+    for (ulong i = 0; i < lines.length; i++) {
       string ln = lines[i];
       if (ln.length == 0ul) {
         continue;
@@ -351,7 +351,7 @@ public MultipartPart[] multipart_parse(ubyte[] body, string boundary) {
  * @throws HttpException If `contentType` lacks a boundary or `body` is malformed.
  * @since 0.1.7
  */
-public MultipartPart[] multipart_parse_content_type(ubyte[] body, string contentType) {
+MultipartPart[] multipart_parse_content_type(ubyte[] body, string contentType) {
   string? b = multipart_extract_boundary(contentType);
   if (b == null) {
     throw new HttpException("Missing multipart boundary in Content-Type: '\{contentType}'", HTTP_BAD_REQUEST);

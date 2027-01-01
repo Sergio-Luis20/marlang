@@ -3,15 +3,15 @@ import parent time;
 // ==================== Cross-Platform Native Clock Contract ====================
 
 internal struct NativeTimestamp {
-  public long seconds;
-  public int nanos;
+  long seconds;
+  int nanos;
 
-  public NativeTimestamp() {
+  NativeTimestamp() {
     this.seconds = 0l;
     this.nanos = 0;
   }
 
-  public NativeTimestamp(long seconds, int nanos) {
+  NativeTimestamp(long seconds, int nanos) {
     this.seconds = seconds;
     this.nanos = nanos;
   }

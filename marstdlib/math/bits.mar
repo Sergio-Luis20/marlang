@@ -3,44 +3,44 @@ import parent math;
 // ==================== Internal Bit-Reinterpretation Unions ====================
 
 private union HalfBits {
-  public half f;
-  public ushort u;
+  half f;
+  ushort u;
 }
 
 private union FloatBits {
-  public float f;
-  public uint u;
+  float f;
+  uint u;
 }
 
 private union DoubleBits {
-  public double f;
-  public ulong u;
+  double f;
+  ulong u;
 }
 
 private union DecimalBits {
-  public decimal f;
-  public ucent u;
+  decimal f;
+  ucent u;
 }
 
 /** Result of decomposing a floating-point number into `mantissa * 2^exponent` with `|mantissa| in [0.5, 1.0)`. */
 struct FrexpResult<T extends FloatingPoint> {
   /** Normalized significand in `[0.5, 1.0)` (or `0`, `±Inf`, `NAN` for special inputs). */
-  public T mantissa;
+  T mantissa;
   /** Base-2 exponent such that `value == mantissa * 2^exponent`. */
-  public int exponent;
+  int exponent;
 
   /** Creates a zero-initialized `FrexpResult<T>`. */
-  public FrexpResult() {
+  FrexpResult() {
   }
 
   /** Creates a `FrexpResult<T>` with the given `mantissa` and `exponent`. */
-  public FrexpResult(T mantissa, int exponent) {
+  FrexpResult(T mantissa, int exponent) {
     this.mantissa = mantissa;
     this.exponent = exponent;
   }
 
   @Override
-  public string toString() {
+  string toString() {
     return "(\{mantissa}, 2^\{exponent})";
   }
 }

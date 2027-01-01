@@ -14,7 +14,7 @@ struct Instant implements Comparable<Instant> {
 
   /** Creates a zero-origin `Instant`. */
   @Inline(InlineMode.ALWAYS)
-  public Instant() {
+  Instant() {
     this.monoNanos = 0ul;
   }
 
@@ -25,12 +25,12 @@ struct Instant implements Comparable<Instant> {
 
   /** Captures the current monotonic clock instant. */
   @Inline
-  public static Instant now() {
+  static Instant now() {
     return Instant(native_monotonic_nanos());
   }
 
   /** Returns the signed duration elapsed from `earlier` to `this` (`this - earlier`). */
-  public Duration durationSince(Instant earlier) {
+  Duration durationSince(Instant earlier) {
     if (monoNanos >= earlier.monoNanos) {
       ulong diff = monoNanos - earlier.monoNanos;
       long s = (long) (diff / 1000000000ul);
@@ -45,13 +45,13 @@ struct Instant implements Comparable<Instant> {
 
   /** Returns the signed duration from `this` until `later` (`later - this`). */
   @Inline
-  public Duration durationUntil(Instant later) {
+  Duration durationUntil(Instant later) {
     return later.durationSince(*this);
   }
 
   /** Returns the duration elapsed since this `Instant` was captured (`Instant.now() - this`). */
   @Inline
-  public Duration elapsed() {
+  Duration elapsed() {
     return Instant.now().durationSince(*this);
   }
 
@@ -60,7 +60,7 @@ struct Instant implements Comparable<Instant> {
    *
    * @throws ArithmeticException If the resulting monotonic timestamp underflows below `0` or overflows `ulong`.
    */
-  public Instant plus(Duration delta) {
+  Instant plus(Duration delta) {
     cent ns = ((cent) delta.seconds) * 1000000000c + (cent) delta.subsecNanos;
     cent result = (cent) monoNanos + ns;
     if (result < 0c || result > (cent) ulong.MAX_VALUE) {
@@ -75,25 +75,25 @@ struct Instant implements Comparable<Instant> {
    * @throws ArithmeticException If the resulting monotonic timestamp underflows below `0` or overflows `ulong`.
    */
   @Inline
-  public Instant minus(Duration delta) {
+  Instant minus(Duration delta) {
     return plus(delta.negated());
   }
 
   /** Returns `true` if `this` precedes `other`. */
   @Inline(InlineMode.ALWAYS)
-  public boolean isBefore(Instant other) {
+  boolean isBefore(Instant other) {
     return monoNanos < other.monoNanos;
   }
 
   /** Returns `true` if `this` follows `other`. */
   @Inline(InlineMode.ALWAYS)
-  public boolean isAfter(Instant other) {
+  boolean isAfter(Instant other) {
     return monoNanos > other.monoNanos;
   }
 
   /** Returns `true` if the monotonic clock has reached or passed this deadline. */
   @Inline
-  public boolean hasElapsed() {
+  boolean hasElapsed() {
     return Instant.now().monoNanos >= monoNanos;
   }
 
@@ -101,7 +101,7 @@ struct Instant implements Comparable<Instant> {
    * Returns the remaining duration until this deadline, or `Duration.ZERO` if
    * it has already elapsed.
    */
-  public Duration remaining() {
+  Duration remaining() {
     Instant cur = Instant.now();
     if (cur.monoNanos >= monoNanos) {
       return Duration.ZERO;
@@ -111,14 +111,14 @@ struct Instant implements Comparable<Instant> {
 
   @Override
   @Inline(InlineMode.ALWAYS)
-  public int compareTo(Instant other) {
+  int compareTo(Instant other) {
     if (monoNanos < other.monoNanos) return -1;
     if (monoNanos > other.monoNanos) return 1;
     return 0;
   }
 
   @Override
-  public string toString() {
+  string toString() {
     return "Instant(\{monoNanos}ns)";
   }
 }
@@ -135,7 +135,7 @@ struct Stopwatch {
   private Duration accumulated;
 
   /** Creates a stopped `Stopwatch` with zero elapsed time. */
-  public Stopwatch() {
+  Stopwatch() {
     this.running = false;
     this.startedAt = Instant();
     this.accumulated = Duration.ZERO;
@@ -143,17 +143,17 @@ struct Stopwatch {
 
   /** Creates and immediately starts a new `Stopwatch`. */
   @Inline
-  public static Stopwatch started() {
+  static Stopwatch started() {
     Stopwatch sw = Stopwatch();
     sw.start();
     return sw;
   }
 
   /** Whether this stopwatch is currently running. */
-  public boolean isRunning => running;
+  boolean isRunning => running;
 
   /** Starts or resumes the stopwatch (no-op if already running). */
-  public void start() {
+  void start() {
     if (!running) {
       startedAt = Instant.now();
       running = true;
@@ -161,7 +161,7 @@ struct Stopwatch {
   }
 
   /** Stops (pauses) the stopwatch and returns the total elapsed duration. */
-  public Duration stop() {
+  Duration stop() {
     if (running) {
       Instant now = Instant.now();
       accumulated = accumulated.plus(now.durationSince(startedAt));
@@ -171,20 +171,20 @@ struct Stopwatch {
   }
 
   /** Stops the stopwatch and resets its accumulated time to `Duration.ZERO`. */
-  public void reset() {
+  void reset() {
     running = false;
     accumulated = Duration.ZERO;
   }
 
   /** Resets the elapsed time to zero and immediately starts running. */
-  public void restart() {
+  void restart() {
     accumulated = Duration.ZERO;
     startedAt = Instant.now();
     running = true;
   }
 
   /** Returns the total elapsed duration without changing running state. */
-  public Duration elapsed() {
+  Duration elapsed() {
     if (!running) {
       return accumulated;
     }
@@ -195,7 +195,7 @@ struct Stopwatch {
    * Returns the total elapsed duration since start/last lap and resets the
    * counter to zero while continuing to run.
    */
-  public Duration lap() {
+  Duration lap() {
     Duration total = elapsed();
     accumulated = Duration.ZERO;
     if (running) {
@@ -205,7 +205,7 @@ struct Stopwatch {
   }
 
   @Override
-  public string toString() {
+  string toString() {
     return elapsed().toString();
   }
 }

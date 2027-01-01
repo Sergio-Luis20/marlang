@@ -5,15 +5,15 @@ import parent yaml;
  *
  * @since 0.1.7
  */
-public struct YamlParseOptions {
+struct YamlParseOptions {
   /** Maximum container nesting depth (default `64`). */
-  public ulong maxDepth;
+  ulong maxDepth;
 
-  public YamlParseOptions() {
+  YamlParseOptions() {
     this.maxDepth = 64ul;
   }
 
-  public YamlParseOptions(ulong maxDepth) {
+  YamlParseOptions(ulong maxDepth) {
     this.maxDepth = maxDepth;
   }
 }
@@ -56,7 +56,7 @@ private string yaml_strip_comment_and_trim_end(string s) {
   boolean escaped = false;
   ulong cut = len;
 
-  for (ulong i = 0ul; i < len; i++) {
+  for (ulong i = 0; i < len; i++) {
     ubyte b = buf[i];
     if (inDouble) {
       if (escaped) {
@@ -97,7 +97,7 @@ private string yaml_unescape_double_quoted(string raw, ulong lineNo, ulong colNo
   const ubyte* buf = (const ubyte*) raw.buffer;
   ulong len = raw.length;
   StringBuilder sb = new StringBuilder(len);
-  ulong i = 0ul;
+  ulong i = 0;
   while (i < len) {
     ubyte b = buf[i];
     if (b != (ubyte) '\\') {
@@ -136,8 +136,8 @@ private string yaml_unescape_double_quoted(string raw, ulong lineNo, ulong colNo
       }
       case (ubyte) 'u': {
         if (i + 4ul > len) throw new YamlException("Incomplete \\uXXXX escape", lineNo, colNo + i);
-        uint cp = 0u32;
-        for (ulong k = 0ul; k < 4ul; k++) {
+        uint cp = 0;
+        for (ulong k = 0; k < 4ul; k++) {
           int d = yaml_hex_digit(buf[i + k]);
           if (d < 0) throw new YamlException("Invalid \\uXXXX escape", lineNo, colNo + i);
           cp = (cp << 4u32) | (uint) d;
@@ -148,8 +148,8 @@ private string yaml_unescape_double_quoted(string raw, ulong lineNo, ulong colNo
             throw new YamlException("Unpaired UTF-16 high surrogate in YAML string", lineNo, colNo + i);
           }
           i += 2ul;
-          uint lo = 0u32;
-          for (ulong k = 0ul; k < 4ul; k++) {
+          uint lo = 0;
+          for (ulong k = 0; k < 4ul; k++) {
             int d = yaml_hex_digit(buf[i + k]);
             if (d < 0) throw new YamlException("Invalid \\uXXXX low surrogate", lineNo, colNo + i);
             lo = (lo << 4u32) | (uint) d;
@@ -167,8 +167,8 @@ private string yaml_unescape_double_quoted(string raw, ulong lineNo, ulong colNo
       }
       case (ubyte) 'U': {
         if (i + 8ul > len) throw new YamlException("Incomplete \\UXXXXXXXX escape", lineNo, colNo + i);
-        uint cp = 0u32;
-        for (ulong k = 0ul; k < 8ul; k++) {
+        uint cp = 0;
+        for (ulong k = 0; k < 8ul; k++) {
           int d = yaml_hex_digit(buf[i + k]);
           if (d < 0) throw new YamlException("Invalid \\UXXXXXXXX escape", lineNo, colNo + i);
           cp = (cp << 4u32) | (uint) d;
@@ -191,7 +191,7 @@ private string yaml_unescape_single_quoted(string raw) {
   const ubyte* buf = (const ubyte*) raw.buffer;
   ulong len = raw.length;
   StringBuilder sb = new StringBuilder(len);
-  ulong i = 0ul;
+  ulong i = 0;
   while (i < len) {
     if (buf[i] == (ubyte) '\'' && i + 1ul < len && buf[i + 1ul] == (ubyte) '\'') {
       sb.append('\'');
@@ -232,9 +232,9 @@ private YamlValue yaml_parse_core_plain_scalar(string text, ulong lineNo, ulong 
   // Hex integer: 0x[0-9a-fA-F]+ (YAML 1.2 Core Schema)
   if (len > 2ul && buf[0] == (ubyte) '0' && buf[1] == (ubyte) 'x') {
     boolean allHex = true;
-    ulong acc = 0ul;
+    ulong acc = 0;
     boolean overflow = false;
-    for (ulong i = 2ul; i < len; i++) {
+    for (ulong i = 2; i < len; i++) {
       int d = yaml_hex_digit(buf[i]);
       if (d < 0) { allHex = false; break; }
       if (acc > 0x07FF_FFFF_FFFF_FFFFul) { overflow = true; }
@@ -248,9 +248,9 @@ private YamlValue yaml_parse_core_plain_scalar(string text, ulong lineNo, ulong 
   // Octal integer: 0o[0-7]+ (YAML 1.2 Core Schema)
   if (len > 2ul && buf[0] == (ubyte) '0' && buf[1] == (ubyte) 'o') {
     boolean allOct = true;
-    ulong acc = 0ul;
+    ulong acc = 0;
     boolean overflow = false;
-    for (ulong i = 2ul; i < len; i++) {
+    for (ulong i = 2; i < len; i++) {
       ubyte c = buf[i];
       if (c < (ubyte) '0' || c > (ubyte) '7') { allOct = false; break; }
       if (acc > (0x7FFF_FFFF_FFFF_FFFFul >> 3ul)) { overflow = true; }
@@ -262,7 +262,7 @@ private YamlValue yaml_parse_core_plain_scalar(string text, ulong lineNo, ulong 
   }
 
   // Decimal integer: [-+]?[0-9]+
-  ulong idx = 0ul;
+  ulong idx = 0;
   if (buf[0] == (ubyte) '+' || buf[0] == (ubyte) '-') {
     idx = 1ul;
   }
@@ -285,8 +285,8 @@ private YamlValue yaml_parse_core_plain_scalar(string text, ulong lineNo, ulong 
 
     // Core Schema float: [-+]?(\.[0-9]+ | [0-9]+(\.[0-9]*)?)([eE][-+]?[0-9]+)?
     ulong p = idx;
-    ulong intDigits = 0ul;
-    ulong fracDigits = 0ul;
+    ulong intDigits = 0;
+    ulong fracDigits = 0;
     boolean hasDot = false;
     boolean hasExp = false;
     while (p < len && yaml_is_digit(buf[p])) {
@@ -307,7 +307,7 @@ private YamlValue yaml_parse_core_plain_scalar(string text, ulong lineNo, ulong 
       if (p < len && (buf[p] == (ubyte) '+' || buf[p] == (ubyte) '-')) {
         p++;
       }
-      ulong expDigits = 0ul;
+      ulong expDigits = 0;
       while (p < len && yaml_is_digit(buf[p])) {
         expDigits++;
         p++;
@@ -338,10 +338,10 @@ private ulong? yaml_find_mapping_colon(string line) {
   boolean inSingle = false;
   boolean inDouble = false;
   boolean escaped = false;
-  ulong bracketDepth = 0ul;
-  ulong braceDepth = 0ul;
+  ulong bracketDepth = 0;
+  ulong braceDepth = 0;
 
-  for (ulong i = 0ul; i < len; i++) {
+  for (ulong i = 0; i < len; i++) {
     ubyte b = buf[i];
     if (inDouble) {
       if (escaped) escaped = false;
@@ -404,7 +404,7 @@ private class YamlFlowReader {
   private ulong baseCol;
   private ulong maxDepth;
 
-  public YamlFlowReader(string text, ulong lineNo, ulong baseCol, ulong maxDepth) {
+  YamlFlowReader(string text, ulong lineNo, ulong baseCol, ulong maxDepth) {
     this.src = text;
     this.buf = (const ubyte*) text.buffer;
     this.len = text.length;
@@ -420,7 +420,7 @@ private class YamlFlowReader {
     }
   }
 
-  public YamlValue parseRoot(ulong depth) {
+  YamlValue parseRoot(ulong depth) {
     skipWs();
     YamlValue val = parseNode(depth);
     skipWs();
@@ -603,12 +603,12 @@ private class YamlFlowReader {
 // ==================== Block-Structured YAML 1.2 Parser ====================
 
 private class YamlLine {
-  public ulong lineNo;
-  public ulong indent;
-  public string rawText;
-  public string content; // trimmed of leading indent and trailing comment/spaces
+  ulong lineNo;
+  ulong indent;
+  string rawText;
+  string content; // trimmed of leading indent and trailing comment/spaces
 
-  public YamlLine(ulong lineNo, ulong indent, string rawText, string content) {
+  YamlLine(ulong lineNo, ulong indent, string rawText, string content) {
     this.lineNo = lineNo;
     this.indent = indent;
     this.rawText = rawText;
@@ -622,7 +622,7 @@ private class YamlParser {
   private ulong cursor;
   private YamlParseOptions opts;
 
-  public YamlParser(string input, YamlParseOptions opts) {
+  YamlParser(string input, YamlParseOptions opts) {
     this.opts = opts;
     string text = input;
     const ubyte* b = (const ubyte*) text.buffer;
@@ -638,7 +638,7 @@ private class YamlParser {
       ulong lineNo = idx + 1ul;
       const ubyte* lbuf = (const ubyte*) raw.buffer;
       ulong llen = raw.length;
-      ulong ind = 0ul;
+      ulong ind = 0;
       while (ind < llen) {
         if (lbuf[ind] == 32u8) {
           ind++;
@@ -673,7 +673,7 @@ private class YamlParser {
     }
   }
 
-  public YamlValue parseDocument() {
+  YamlValue parseDocument() {
     if (lines.isEmpty()) {
       return YamlValue.nullValue();
     }
@@ -729,13 +729,13 @@ private class YamlParser {
 
     // Determine content indentation from the first non-empty raw line after headerLineNo
     ulong rawIdx = headerLineNo; // 0-based index of line immediately following headerLineNo (which is 1-based)
-    ulong blockIndent = 0ul;
+    ulong blockIndent = 0;
     boolean foundContent = false;
     ulong scan = rawIdx;
     while (scan < rawLines.length) {
       string rl = rawLines[scan];
       const ubyte* rb = (const ubyte*) rl.buffer;
-      ulong sp = 0ul;
+      ulong sp = 0;
       while (sp < rl.length && rb[sp] == 32u8) {
         sp++;
       }
@@ -760,7 +760,7 @@ private class YamlParser {
     while (rawIdx < rawLines.length) {
       string rl = rawLines[rawIdx];
       const ubyte* rb = (const ubyte*) rl.buffer;
-      ulong sp = 0ul;
+      ulong sp = 0;
       while (sp < rl.length && rb[sp] == 32u8) {
         sp++;
       }
@@ -783,7 +783,7 @@ private class YamlParser {
     }
 
     // Count trailing blank lines collected after last content line
-    ulong trailingBlanks = 0ul;
+    ulong trailingBlanks = 0;
     while (collected.size() > 0ul && collected[collected.size() - 1ul].length == 0ul) {
       collected.removeLast();
       trailingBlanks++;
@@ -797,7 +797,7 @@ private class YamlParser {
       }
     } else {
       // Folded scalar (>): single newlines between regular lines become spaces; blank lines become \n
-      ulong blankRun = 0ul;
+      ulong blankRun = 0;
       boolean wroteAny = false;
       for (var ln : collected) {
         if (ln.length == 0ul) {
@@ -806,7 +806,7 @@ private class YamlParser {
         }
         if (wroteAny) {
           if (blankRun > 0ul) {
-            for (ulong k = 0ul; k < blankRun; k++) sb.append('\n');
+            for (ulong k = 0; k < blankRun; k++) sb.append('\n');
           } else {
             sb.append(' ');
           }
@@ -819,7 +819,7 @@ private class YamlParser {
 
     if (keepChomp) {
       sb.append('\n');
-      for (ulong k = 0ul; k < trailingBlanks; k++) sb.append('\n');
+      for (ulong k = 0; k < trailingBlanks; k++) sb.append('\n');
     } else if (!stripChomp && sb.byteLength > 0ul) {
       sb.append('\n');
     }
@@ -880,7 +880,7 @@ private class YamlParser {
       }
 
       // Compute column where `rest` begins so sibling keys of `- key: val` align cleanly
-      ulong leadingAfterDash = 1ul;
+      ulong leadingAfterDash = 1;
       const ubyte* cb = (const ubyte*) ln.content.buffer;
       while (leadingAfterDash < ln.content.length && yaml_is_ws_byte(cb[leadingAfterDash])) {
         leadingAfterDash++;
@@ -997,18 +997,18 @@ private class YamlParser {
 }
 
 /** Parses `text` according to the strict safe YAML 1.2 Core Schema subset. */
-public YamlValue yaml_parse(string text) {
+YamlValue yaml_parse(string text) {
   return yaml_parse(text, YamlParseOptions());
 }
 
 /** Parses `text` with custom `YamlParseOptions`. */
-public YamlValue yaml_parse(string text, YamlParseOptions options) {
+YamlValue yaml_parse(string text, YamlParseOptions options) {
   YamlParser p = new YamlParser(text, options);
   return p.parseDocument();
 }
 
 /** Attempts to parse `text` as strict YAML, returning `Maybe.none()` on error. */
-public Maybe<YamlValue> yaml_try_parse(string text) {
+Maybe<YamlValue> yaml_try_parse(string text) {
   try {
     return some(yaml_parse(text));
   } catch (YamlException ignored) {
@@ -1029,7 +1029,7 @@ private class YamlStreamParser {
   private boolean seenAnyContent;
   private boolean docEnded;
 
-  public YamlStreamParser(TextSource source, YamlParseOptions opts) {
+  YamlStreamParser(TextSource source, YamlParseOptions opts) {
     if (source == null) {
       throw new NullPointerException("source must not be null.");
     }
@@ -1081,7 +1081,7 @@ private class YamlStreamParser {
       return null;
     }
     while (true) {
-      ulong lnNo = 0ul;
+      ulong lnNo = 0;
       string? rawOpt = nextRawLine(&lnNo);
       if (rawOpt == null) {
         return null;
@@ -1089,7 +1089,7 @@ private class YamlStreamParser {
       string raw = rawOpt!;
       const ubyte* lbuf = (const ubyte*) raw.buffer;
       ulong llen = raw.length;
-      ulong ind = 0ul;
+      ulong ind = 0;
       while (ind < llen) {
         if (lbuf[ind] == 32u8) {
           ind++;
@@ -1129,7 +1129,7 @@ private class YamlStreamParser {
     return ln;
   }
 
-  public YamlValue parseDocument() {
+  YamlValue parseDocument() {
     YamlLine first = peekLine();
     if (first == null) {
       return YamlValue.nullValue();
@@ -1185,18 +1185,18 @@ private class YamlStreamParser {
     boolean keepChomp = ends_with(header, "+");
 
     ArrayList<string> collected = new ArrayList<string>(8ul);
-    ulong blockIndent = 0ul;
+    ulong blockIndent = 0;
     boolean foundContent = false;
 
     while (true) {
-      ulong lnNo = 0ul;
+      ulong lnNo = 0;
       string? rawOpt = nextRawLine(&lnNo);
       if (rawOpt == null) {
         break;
       }
       string rl = rawOpt!;
       const ubyte* rb = (const ubyte*) rl.buffer;
-      ulong sp = 0ul;
+      ulong sp = 0;
       while (sp < rl.length && rb[sp] == 32u8) {
         sp++;
       }
@@ -1227,7 +1227,7 @@ private class YamlStreamParser {
       return YamlValue.ofString("");
     }
 
-    ulong trailingBlanks = 0ul;
+    ulong trailingBlanks = 0;
     while (collected.size() > 0ul && collected[collected.size() - 1ul].length == 0ul) {
       collected.removeLast();
       trailingBlanks++;
@@ -1240,7 +1240,7 @@ private class YamlStreamParser {
         sb.append(ln);
       }
     } else {
-      ulong blankRun = 0ul;
+      ulong blankRun = 0;
       boolean wroteAny = false;
       for (var ln : collected) {
         if (ln.length == 0ul) {
@@ -1249,7 +1249,7 @@ private class YamlStreamParser {
         }
         if (wroteAny) {
           if (blankRun > 0ul) {
-            for (ulong k = 0ul; k < blankRun; k++) sb.append('\n');
+            for (ulong k = 0; k < blankRun; k++) sb.append('\n');
           } else {
             sb.append(' ');
           }
@@ -1262,7 +1262,7 @@ private class YamlStreamParser {
 
     if (keepChomp) {
       sb.append('\n');
-      for (ulong k = 0ul; k < trailingBlanks; k++) sb.append('\n');
+      for (ulong k = 0; k < trailingBlanks; k++) sb.append('\n');
     } else if (!stripChomp && sb.byteLength > 0ul) {
       sb.append('\n');
     }
@@ -1321,7 +1321,7 @@ private class YamlStreamParser {
         continue;
       }
 
-      ulong leadingAfterDash = 1ul;
+      ulong leadingAfterDash = 1;
       const ubyte* cb = (const ubyte*) ln.content.buffer;
       while (leadingAfterDash < ln.content.length && yaml_is_ws_byte(cb[leadingAfterDash])) {
         leadingAfterDash++;
@@ -1439,18 +1439,18 @@ private class YamlStreamParser {
 }
 
 /** Incrementally parses strict safe YAML 1.2 line-by-line from a `TextSource` (any `mario.Reader`). */
-public YamlValue yaml_parse(TextSource source) {
+YamlValue yaml_parse(TextSource source) {
   return yaml_parse(source, YamlParseOptions());
 }
 
 /** Incrementally parses strict safe YAML 1.2 line-by-line from a `TextSource` with custom options. */
-public YamlValue yaml_parse(TextSource source, YamlParseOptions options) {
+YamlValue yaml_parse(TextSource source, YamlParseOptions options) {
   YamlStreamParser p = new YamlStreamParser(source, options);
   return p.parseDocument();
 }
 
 /** Attempts to incrementally parse YAML from a `TextSource`, returning `Maybe.none()` on error. */
-public Maybe<YamlValue> yaml_try_parse(TextSource source) {
+Maybe<YamlValue> yaml_try_parse(TextSource source) {
   try {
     return some(yaml_parse(source));
   } catch (YamlException ignored) {

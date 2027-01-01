@@ -2,8 +2,10 @@ package com.mar.compiler.codegen.llvm;
 
 import com.mar.compiler.ast.concrete.expression.CallExpression;
 import com.mar.compiler.codegen.llvm.IrModuleBuilder.FunctionBuilder;
+import com.mar.compiler.semantic.model.BuiltinTypes;
 import com.mar.compiler.semantic.model.IntrinsicRegistry;
 import com.mar.compiler.semantic.model.IntrinsicRegistry.VectorShape;
+import com.mar.compiler.semantic.model.SemanticModel;
 import com.mar.compiler.semantic.symbol.FunctionSymbol;
 import com.mar.compiler.semantic.type.*;
 
@@ -39,6 +41,10 @@ final class LlvmIntrinsicCodegen {
                         : cg.isCurrentlyUnsafe();
                 yield new LlvmValue("i1", unsafeCtx ? "true" : "false", PrimitiveType.BOOLEAN);
             }
+            case "mar.embed_bytes" -> emitEmbedBytes(callNode, retType, fn);
+            case "mar.embed_string" -> emitEmbedString(callNode, fn);
+            case "mar.embed_dir" -> emitEmbedDir(callNode, retType, fn);
+            case "mar.embed_fs" -> emitEmbedFs(callNode, retType, fn);
             case "llvm.bswap" -> emitUnaryBitIntrinsic("llvm.bswap", args.getFirst(), (PrimitiveType) retType, false, fn);
             case "llvm.bitreverse" -> emitUnaryBitIntrinsic("llvm.bitreverse", args.getFirst(), (PrimitiveType) retType, false, fn);
             case "llvm.ctpop" -> emitUnaryBitIntrinsic("llvm.ctpop", args.getFirst(), (PrimitiveType) retType, false, fn);
@@ -432,5 +438,118 @@ final class LlvmIntrinsicCodegen {
         String res = fn.nextTemp("simd.rev");
         fn.emit(res + " = shufflevector " + vecTy + " " + va + ", " + vecTy + " poison, <" + lanes + " x i32> " + mask);
         return vecToStruct(res, shape, fn);
+    }
+
+    // ==================== Compile-Time Resource Embedding Intrinsics ====================
+
+    private SemanticModel.EmbeddedAsset requireEmbeddedAsset(CallExpression callNode, String name) {
+        if (callNode == null) {
+            throw new IllegalStateException("Missing CallExpression for intrinsic '" + name + "'.");
+        }
+        return cg.model.getEmbeddedAsset(callNode).orElseThrow(
+                () -> new IllegalStateException("Embedded asset was not resolved during semantic analysis for '" + name + "'.")
+        );
+    }
+
+    /** Formats a constant LLVM initializer for {@code embed_bytes}, {@code embed_string}, or {@code embed_dir}. */
+    String tryFormatStaticConstEmbed(CallExpression callNode, FunctionSymbol target, SemanticType expectedType) {
+        if (callNode == null || target == null || !target.isIntrinsic()) {
+            return null;
+        }
+        String intr = target.intrinsicName();
+        SemanticType uTarget = QualifiedSemanticType.unwrap(expectedType);
+        return switch (intr) {
+            case "mar.embed_bytes" -> {
+                if (!(uTarget instanceof SliceViewSemanticType)) yield null;
+                SemanticModel.EmbeddedAsset asset = cg.model.getEmbeddedAsset(callNode).orElse(null);
+                if (asset == null || asset.files().isEmpty()) yield null;
+                IrModuleBuilder.BytesGlobal bg = cg.module.internRawBytes(asset.files().getFirst().bytes());
+                yield "{ ptr " + bg.globalName() + ", i64 " + bg.byteLength() + ", ptr null }";
+            }
+            case "mar.embed_string" -> {
+                if (uTarget != StringSemanticType.INSTANCE) yield null;
+                SemanticModel.EmbeddedAsset asset = cg.model.getEmbeddedAsset(callNode).orElse(null);
+                if (asset == null || asset.files().isEmpty()) yield null;
+                IrModuleBuilder.StringGlobal sg = cg.module.internBytesNullTerminated(asset.files().getFirst().bytes());
+                yield "{ ptr " + sg.globalName() + ", i64 " + sg.utf8ByteLength() + " }";
+            }
+            case "mar.embed_dir" -> {
+                if (!(uTarget instanceof SliceViewSemanticType)) yield null;
+                SemanticModel.EmbeddedAsset asset = cg.model.getEmbeddedAsset(callNode).orElse(null);
+                if (asset == null) yield null;
+                String arrPtr = emitEmbeddedDirConstantArray(asset);
+                yield "{ ptr " + arrPtr + ", i64 " + asset.files().size() + ", ptr null }";
+            }
+            default -> null;
+        };
+    }
+
+    private String emitEmbeddedDirConstantArray(SemanticModel.EmbeddedAsset asset) {
+        cg.ensureTypeDefinitionsFor(BuiltinTypes.EMBEDDED_ENTRY);
+        String entryTy = BuiltinTypes.EMBEDDED_ENTRY.llvmTypeName();
+        List<String> elems = new ArrayList<>(asset.files().size());
+        for (SemanticModel.EmbeddedFileData f : asset.files()) {
+            IrModuleBuilder.StringGlobal pathGlob = cg.module.internString(f.logicalPath());
+            IrModuleBuilder.BytesGlobal dataGlob = cg.module.internRawBytes(f.bytes());
+            String entryConst = "{ { ptr, i64 } { ptr " + pathGlob.globalName()
+                    + ", i64 " + pathGlob.utf8ByteLength()
+                    + " }, { ptr, i64, ptr } { ptr " + dataGlob.globalName()
+                    + ", i64 " + dataGlob.byteLength()
+                    + ", ptr null } }";
+            elems.add(entryConst);
+        }
+        return cg.module.internEmbeddedEntryArray(entryTy, elems);
+    }
+
+    private LlvmValue emitEmbedBytes(CallExpression callNode, SemanticType retType, FunctionBuilder fn) {
+        SemanticModel.EmbeddedAsset asset = requireEmbeddedAsset(callNode, "mar.embed_bytes");
+        IrModuleBuilder.BytesGlobal bg = cg.module.internRawBytes(asset.files().getFirst().bytes());
+        String packed = LlvmRuntimeEmitter.packSliceView(fn, bg.globalName(), Long.toString(bg.byteLength()), "null", "emb.b");
+        return new LlvmValue(LlvmTypeMapper.SLICE_VIEW_LLVM_TYPE, packed, retType);
+    }
+
+    private LlvmValue emitEmbedString(CallExpression callNode, FunctionBuilder fn) {
+        SemanticModel.EmbeddedAsset asset = requireEmbeddedAsset(callNode, "mar.embed_string");
+        IrModuleBuilder.StringGlobal sg = cg.module.internBytesNullTerminated(asset.files().getFirst().bytes());
+        return LlvmRuntimeEmitter.buildConstantStringValue(sg, fn);
+    }
+
+    private LlvmValue emitEmbedDir(CallExpression callNode, SemanticType retType, FunctionBuilder fn) {
+        SemanticModel.EmbeddedAsset asset = requireEmbeddedAsset(callNode, "mar.embed_dir");
+        String arrPtr = emitEmbeddedDirConstantArray(asset);
+        String packed = LlvmRuntimeEmitter.packSliceView(fn, arrPtr, Long.toString(asset.files().size()), "null", "emb.d");
+        return new LlvmValue(LlvmTypeMapper.SLICE_VIEW_LLVM_TYPE, packed, retType);
+    }
+
+    private LlvmValue emitEmbedFs(CallExpression callNode, SemanticType retType, FunctionBuilder fn) {
+        SemanticModel.EmbeddedAsset asset = requireEmbeddedAsset(callNode, "mar.embed_fs");
+        CompositeSemanticType cls = (CompositeSemanticType) retType;
+        cg.ensureTypeDefinitionsFor(cls);
+        cg.runtime.requireArcRuntime();
+
+        SemanticType entriesSliceType = new SliceViewSemanticType(
+                QualifiedSemanticType.withConst(BuiltinTypes.EMBEDDED_ENTRY)
+        );
+        String arrPtr = emitEmbeddedDirConstantArray(asset);
+        String packedEntries = LlvmRuntimeEmitter.packSliceView(fn, arrPtr, Long.toString(asset.files().size()), "null", "emb.fs");
+        LlvmValue entriesVal = new LlvmValue(LlvmTypeMapper.SLICE_VIEW_LLVM_TYPE, packedEntries, entriesSliceType);
+
+        FunctionSymbol ctor = cls.constructors().stream()
+                .filter(c -> c.signature().parameterTypes().size() == 1
+                        && QualifiedSemanticType.unwrap(c.signature().parameterTypes().getFirst()) instanceof SliceViewSemanticType)
+                .findFirst()
+                .orElseThrow(() -> new IllegalStateException(
+                        "Class '" + cls.name() + "' returned by mar.embed_fs must define constructor (Slice<const EmbeddedEntry>)."
+                ));
+
+        String dropOp = cg.arcGen.getDropFnOperand(cls);
+        String ptr = fn.nextTemp("emb.fsobj");
+        fn.emit(ptr + " = call ptr @" + LlvmRuntimeEmitter.ARC_ALLOC_FN
+                + "(i64 " + cls.sizeBytes() + ", ptr " + dropOp + ")");
+        cg.ooMeta.ensureVtableDeclared(cls);
+        fn.emit("store ptr @" + NameMangler.mangleVtable(cls) + ", ptr " + ptr);
+        LlvmValue objVal = cg.arcGen.trackOwnedTemp(new LlvmValue("ptr", ptr, cls), fn);
+        cg.emitInstanceMethodCall(cls, ctor, ptr, List.of(entriesVal), null, fn);
+        return objVal;
     }
 }

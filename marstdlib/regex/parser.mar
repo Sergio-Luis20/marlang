@@ -1,11 +1,11 @@
 import parent regex;
 
 internal class RxParseResult {
-  public RxNode root;
-  public ulong groupCount; // Includes group 0
-  public HashMap<string, ulong> namedGroups;
+  RxNode root;
+  ulong groupCount; // Includes group 0
+  HashMap<string, ulong> namedGroups;
 
-  public RxParseResult(RxNode root, ulong groupCount, HashMap<string, ulong> namedGroups) {
+  RxParseResult(RxNode root, ulong groupCount, HashMap<string, ulong> namedGroups) {
     this.root = root;
     this.groupCount = groupCount;
     this.namedGroups = namedGroups;
@@ -13,8 +13,8 @@ internal class RxParseResult {
 }
 
 internal class RxParser {
-  private static const ulong MAX_QUANTIFIER = 10000ul;
-  private static const ulong MAX_NESTING_DEPTH = 256ul;
+  private static const ulong MAX_QUANTIFIER = 10000;
+  private static const ulong MAX_NESTING_DEPTH = 256;
 
   private string pattern;
   private const ubyte* buf;
@@ -25,7 +25,7 @@ internal class RxParser {
   private HashMap<string, ulong> namedGroups;
   private ulong depth;
 
-  public RxParser(string pattern, RegexFlags initialFlags) {
+  RxParser(string pattern, RegexFlags initialFlags) {
     this.pattern = pattern;
     this.buf = (const ubyte*) pattern.buffer;
     this.len = pattern.length;
@@ -36,7 +36,7 @@ internal class RxParser {
     this.depth = 0ul;
   }
 
-  public RxParseResult parse() {
+  RxParseResult parse() {
     RxNode root = parseAlternation();
     if (pos < len) {
       throw new RegexException("Unexpected closing ')'", pattern, pos);
@@ -136,7 +136,7 @@ internal class RxParser {
       return parseEscapeAtom();
     }
 
-    ulong nextP = 0ul;
+    ulong nextP = 0;
     uint cp = rx_decode_utf8(buf, len, pos, &nextP);
     pos = nextP;
     return RxNode.literal(cp, flags.caseInsensitive);
@@ -193,8 +193,8 @@ internal class RxParser {
       // Inline flags: (?imsx), (?-imsx), (?i-m:...)
       if (tag == (ubyte) '-' || tag == (ubyte) 'i' || tag == (ubyte) 'm' || tag == (ubyte) 's' || tag == (ubyte) 'x') {
         RegexFlags savedFlags = flags;
-        uint addMask = 0u32;
-        uint remMask = 0u32;
+        uint addMask = 0;
+        uint remMask = 0;
         boolean negating = false;
         while (pos < len) {
           ubyte fc = buf[pos];
@@ -289,8 +289,8 @@ internal class RxParser {
     }
     ulong qPos = pos;
     ubyte b = buf[pos];
-    ulong minRep = 0ul;
-    ulong maxRep = 0ul;
+    ulong minRep = 0;
+    ulong maxRep = 0;
     boolean hasQuant = false;
 
     if (b == (ubyte) '*') {
@@ -384,7 +384,7 @@ internal class RxParser {
     if (pos >= len || buf[pos] < (ubyte) '0' || buf[pos] > (ubyte) '9') {
       throw new RegexException("Expected digit in quantifier", pattern, errPos);
     }
-    ulong val = 0ul;
+    ulong val = 0;
     while (pos < len && buf[pos] >= (ubyte) '0' && buf[pos] <= (ubyte) '9') {
       ulong d = (ulong) (buf[pos] - (ubyte) '0');
       if (val > 1000000ul) {
@@ -481,7 +481,7 @@ internal class RxParser {
       }
       return parseFixedHex(4ul, escPos);
     }
-    ulong nextP = 0ul;
+    ulong nextP = 0;
     uint cp = rx_decode_utf8(buf, len, pos, &nextP);
     pos = nextP;
     return cp;
@@ -498,8 +498,8 @@ internal class RxParser {
     if (pos + count > len) {
       throw new RegexException("Truncated hexadecimal escape", pattern, errPos);
     }
-    uint val = 0u32;
-    for (ulong i = 0ul; i < count; i++) {
+    uint val = 0;
+    for (ulong i = 0; i < count; i++) {
       val = (val << 4u32) | hexDigitVal(buf[pos], pos);
       pos++;
     }
@@ -514,8 +514,8 @@ internal class RxParser {
     if (pos >= len || buf[pos] == (ubyte) '}') {
       throw new RegexException("Empty hexadecimal escape", pattern, errPos);
     }
-    uint val = 0u32;
-    ulong digits = 0ul;
+    uint val = 0;
+    ulong digits = 0;
     while (pos < len && buf[pos] != (ubyte) '}') {
       if (digits >= 6ul) {
         throw new RegexException("Hexadecimal escape out of Unicode range", pattern, pos);
@@ -546,7 +546,7 @@ internal class RxParser {
     CharClassBuilder cb = new CharClassBuilder();
     boolean first = true;
     boolean hasPending = false;
-    uint pendingCp = 0u32;
+    uint pendingCp = 0;
 
     while (pos < len) {
       ubyte b = buf[pos];
@@ -563,7 +563,7 @@ internal class RxParser {
       if (b == (ubyte) '-' && hasPending && pos + 1ul < len && buf[pos + 1ul] != (ubyte) ']') {
         ulong dashPos = pos;
         pos++; // consume '-'
-        uint endCp = 0u32;
+        uint endCp = 0;
         if (buf[pos] == (ubyte) '\\') {
           ulong escPos = pos;
           pos++;
@@ -577,7 +577,7 @@ internal class RxParser {
           }
           endCp = parseEscapeCodePoint(escPos);
         } else {
-          ulong nextP = 0ul;
+          ulong nextP = 0;
           endCp = rx_decode_utf8(buf, len, pos, &nextP);
           pos = nextP;
         }
@@ -619,7 +619,7 @@ internal class RxParser {
         pendingCp = parseEscapeCodePoint(escPos);
         hasPending = true;
       } else {
-        ulong nextP = 0ul;
+        ulong nextP = 0;
         pendingCp = rx_decode_utf8(buf, len, pos, &nextP);
         pos = nextP;
         hasPending = true;

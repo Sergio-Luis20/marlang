@@ -6,9 +6,9 @@ import parent mario;
  *
  * @since 0.1.2
  */
-public class IOException extends Exception {
+class IOException extends Exception {
   /** Constructs an `IOException` with no detail message. */
-  public IOException() {
+  IOException() {
     super();
   }
 
@@ -17,7 +17,7 @@ public class IOException extends Exception {
    *
    * @param message Human-readable error message.
    */
-  public IOException(string message) {
+  IOException(string message) {
     super(message);
   }
 
@@ -26,7 +26,7 @@ public class IOException extends Exception {
    *
    * @param cause Underlying cause of this error.
    */
-  public IOException(Throwable cause) {
+  IOException(Throwable cause) {
     super(cause);
   }
 
@@ -36,7 +36,7 @@ public class IOException extends Exception {
    * @param message Human-readable error message.
    * @param cause Underlying cause of this error.
    */
-  public IOException(string message, Throwable cause) {
+  IOException(string message, Throwable cause) {
     super(message, cause);
   }
 }

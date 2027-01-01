@@ -58,7 +58,7 @@ private string fmt_insert_grouping(string digits, ulong groupSize, char sep) {
   }
   StringBuilder sb = new StringBuilder(n + n / groupSize);
   ulong rem = n % groupSize;
-  ulong pos = 0ul;
+  ulong pos = 0;
   if (rem > 0ul) {
     sb.appendBytes(digits.buffer, 0ul, rem);
     pos = rem;
@@ -114,10 +114,10 @@ private void fmt_format_int_mag(StringBuilder dst, boolean negative, ulong mag, 
     return;
   }
 
-  ulong radix = 10ul;
+  ulong radix = 10;
   boolean upper = false;
   string altPrefix = "";
-  ulong groupSize = 3ul;
+  ulong groupSize = 3;
   if (tc == 'd') {
     radix = 10ul;
   } else if (tc == 'b') {
@@ -191,7 +191,7 @@ private ubyte[] fmt_extract_decimal_digits(double val, ulong sigDigits, int* out
   ulong count = sigDigits > 0ul ? sigDigits : 1ul;
   ubyte[] digs = new ubyte[count + 1ul];
   double rem = x;
-  for (ulong i = 0ul; i <= count; i++) {
+  for (ulong i = 0; i <= count; i++) {
     int d = (int) rem;
     if (d < 0) d = 0;
     if (d > 9) d = 9;
@@ -225,7 +225,7 @@ private ubyte[] fmt_extract_decimal_digits(double val, ulong sigDigits, int* out
 
   *outExp10 = exp10;
   ubyte[] trimmed = new ubyte[count];
-  for (ulong i = 0ul; i < count; i++) {
+  for (ulong i = 0; i < count; i++) {
     trimmed[i] = digs[i];
   }
   return trimmed;
@@ -282,11 +282,11 @@ private string fmt_build_fixed(double absVal, ulong prec, boolean grouping, bool
 
   if (exp10 >= 0) {
     ulong intLen = (ulong) exp10 + 1ul;
-    for (ulong i = 0ul; i < intLen; i++) {
+    for (ulong i = 0; i < intLen; i++) {
       ubyte d = i < digs.length ? digs[i] : 0u8;
       intPart.append((char) ('0' + (int) d));
     }
-    for (ulong j = 0ul; j < prec; j++) {
+    for (ulong j = 0; j < prec; j++) {
       ulong idx = intLen + j;
       ubyte d = idx < digs.length ? digs[idx] : 0u8;
       fracPart.append((char) ('0' + (int) d));
@@ -294,7 +294,7 @@ private string fmt_build_fixed(double absVal, ulong prec, boolean grouping, bool
   } else {
     intPart.append('0');
     ulong leadZeros = (ulong) (-exp10 - 1);
-    for (ulong j = 0ul; j < prec; j++) {
+    for (ulong j = 0; j < prec; j++) {
       if (j < leadZeros) {
         fracPart.append('0');
       } else {
@@ -320,7 +320,7 @@ private string fmt_build_scientific(double absVal, ulong prec, boolean upper, bo
   ubyte[] digs;
   if (absVal == 0.0) {
     digs = new ubyte[prec + 1ul];
-    for (ulong i = 0ul; i < digs.length; i++) digs[i] = 0u8;
+    for (ulong i = 0; i < digs.length; i++) digs[i] = 0u8;
     exp10 = 0;
   } else {
     digs = fmt_extract_decimal_digits(absVal, prec + 1ul, &exp10);
@@ -337,7 +337,7 @@ private string fmt_build_scientific(double absVal, ulong prec, boolean upper, bo
   sb.append((char) ('0' + (int) digs[0]));
   if (fracEnd > 0ul || alternate) {
     sb.append('.');
-    for (ulong i = 1ul; i <= fracEnd; i++) {
+    for (ulong i = 1; i <= fracEnd; i++) {
       sb.append((char) ('0' + (int) digs[i]));
     }
   }
@@ -358,7 +358,7 @@ private string fmt_build_scientific(double absVal, ulong prec, boolean upper, bo
 private string fmt_trim_fixed_trailing(string s, boolean keepDot) {
   // Trim trailing '0' after '.'
   ulong dotPos = s.length;
-  for (ulong i = 0ul; i < s.length; i++) {
+  for (ulong i = 0; i < s.length; i++) {
     if (((const ubyte*) s.buffer)[i] == (ubyte) '.') {
       dotPos = i;
       break;
@@ -416,7 +416,7 @@ private void fmt_format_double_into(StringBuilder dst, double v, FormatSpec spec
         // Group integer portion only if no exponent
         boolean hasExp = false;
         ulong dotIdx = body.length;
-        for (ulong i = 0ul; i < body.length; i++) {
+        for (ulong i = 0; i < body.length; i++) {
           ubyte b = ((const ubyte*) body.buffer)[i];
           if (b == (ubyte) 'e' || b == (ubyte) 'E') hasExp = true;
           if (b == (ubyte) '.' && dotIdx == body.length) dotIdx = i;
@@ -467,7 +467,7 @@ private void fmt_format_str_into(StringBuilder dst, string s, FormatSpec spec) {
     char[] chars = to_chars(s);
     if (spec.precision < chars.length) {
       StringBuilder trunc = new StringBuilder(spec.precision * 2ul);
-      for (ulong i = 0ul; i < spec.precision; i++) {
+      for (ulong i = 0; i < spec.precision; i++) {
         trunc.append(chars[i]);
       }
       effective = trunc.toString();
@@ -583,8 +583,8 @@ string format_bool(boolean value, string spec) {
 private void fmt_render_template(StringBuilder out, string pattern, Slice<const FormatArg> args) {
   const ubyte* ptr = pattern.buffer;
   ulong n = pattern.length;
-  ulong i = 0ul;
-  ulong autoIndex = 0ul;
+  ulong i = 0;
+  ulong autoIndex = 0;
   boolean usedAuto = false;
   boolean usedManual = false;
 
@@ -614,7 +614,7 @@ private void fmt_render_template(StringBuilder out, string pattern, Slice<const 
         colon++;
       }
 
-      ulong argIdx = 0ul;
+      ulong argIdx = 0;
       if (colon == start) {
         if (usedManual) {
           throw new FormatException("Cannot switch from manual field numbering to automatic numbering");
@@ -627,7 +627,7 @@ private void fmt_render_template(StringBuilder out, string pattern, Slice<const 
           throw new FormatException("Cannot switch from automatic field numbering to manual numbering");
         }
         usedManual = true;
-        ulong idxVal = 0ul;
+        ulong idxVal = 0;
         for (ulong k = start; k < colon; k++) {
           ubyte d = ptr[k];
           if (d < (ubyte) '0' || d > (ubyte) '9') {

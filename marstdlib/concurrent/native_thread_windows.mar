@@ -19,8 +19,8 @@ private extern int SetEvent(void* hEvent);
 private extern int ResetEvent(void* hEvent);
 
 private const uint WIN_INFINITE       = 0xFFFF_FFFFu32;
-private const uint WIN_WAIT_OBJECT_0  = 0x0000_0000u32;
-private const uint WIN_WAIT_TIMEOUT   = 0x0000_0102u32;
+private const uint WIN_WAIT_OBJECT_0  = 0x0000_0000;
+private const uint WIN_WAIT_TIMEOUT   = 0x0000_0102;
 
 private uint win_thread_trampoline(void* rawArg) {
   mar_thread_entry((ulong) rawArg);
@@ -28,7 +28,7 @@ private uint win_thread_trampoline(void* rawArg) {
 }
 
 @Actual internal long native_thread_spawn(ulong slotId) {
-  uint tid = 0u32;
+  uint tid = 0;
   void* h = CreateThread(null, 0ul, win_thread_trampoline, (void*) slotId, 0u32, &tid);
   if (h == null) {
     throw new AllocationException("Failed to create OS thread (CreateThread)");

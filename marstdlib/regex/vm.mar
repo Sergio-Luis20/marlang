@@ -24,7 +24,7 @@ internal boolean rx_eval_assert(RxAssertKind kind, const ubyte* buf, ulong len, 
   boolean leftWord = pos > 0ul && rx_is_word_char(rx_decode_prev_utf8(buf, len, pos));
   boolean rightWord = false;
   if (pos < len) {
-    ulong nextP = 0ul;
+    ulong nextP = 0;
     rightWord = rx_is_word_char(rx_decode_utf8(buf, len, pos, &nextP));
   }
   if (kind == RxAssertKind.WORD_BOUNDARY) {
@@ -88,7 +88,7 @@ internal ulong? rx_find_candidate_offset(CompiledProgram prog, const ubyte* buf,
     ulong remLen = len - fromPos;
     ubyte a = prog.firstByte1;
     ubyte b = prog.firstByte2;
-    ulong i = 0ul;
+    ulong i = 0;
     unsafe {
       if (remLen >= 16ul) {
         U8x16 va = U8x16.splat(a);
@@ -127,23 +127,23 @@ internal int rx_try_ascii_dfa_is_match(CompiledProgram prog, const ubyte* buf, u
   ulong numInsts = insts.length;
 
   // Compute start NFA closure at startPos
-  ulong startLo = 0ul;
-  ulong startHi = 0ul;
+  ulong startLo = 0;
+  ulong startHi = 0;
   ulong[] stack = new ulong[numInsts];
   boolean startMatchMid = rx_dfa_add_closure(insts, stack, 0ul, startPos == 0ul, false, &startLo, &startHi);
   if (!fullMatch && startMatchMid) {
     return 1;
   }
   if (startPos == len) {
-    ulong endLo = 0ul;
-    ulong endHi = 0ul;
+    ulong endLo = 0;
+    ulong endHi = 0;
     boolean endHit = rx_dfa_add_closure(insts, stack, 0ul, startPos == 0ul, true, &endLo, &endHi);
     return endHit ? 1 : 0;
   }
 
   // Unanchored self-loop seed (after pos > 0, START_TEXT is false)
-  ulong seedLo = 0ul;
-  ulong seedHi = 0ul;
+  ulong seedLo = 0;
+  ulong seedHi = 0;
   boolean seedMatchMid = false;
   if (!fullMatch && !prog.anchoredStart) {
     seedMatchMid = rx_dfa_add_closure(insts, stack, 0ul, false, false, &seedLo, &seedHi);
@@ -153,16 +153,16 @@ internal int rx_try_ascii_dfa_is_match(CompiledProgram prog, const ubyte* buf, u
   }
 
   // Bounded 128-state local DFA cache (stack/local only -> Regex remains 100% thread-safe!)
-  const ulong MAX_STATES = 128ul;
+  const ulong MAX_STATES = 128;
   ulong[] stLo = new ulong[MAX_STATES];
   ulong[] stHi = new ulong[MAX_STATES];
   ubyte[] stMatch = new ubyte[MAX_STATES];
   int[] trans = new int[MAX_STATES * 128ul];
-  for (ulong i = 0ul; i < trans.length; i++) {
+  for (ulong i = 0; i < trans.length; i++) {
     trans[i] = -1;
   }
 
-  ulong stateCount = 1ul;
+  ulong stateCount = 1;
   stLo[0] = startLo;
   stHi[0] = startHi;
   stMatch[0] = startMatchMid ? 1u8 : 0u8;
@@ -192,12 +192,12 @@ internal int rx_try_ascii_dfa_is_match(CompiledProgram prog, const ubyte* buf, u
       // Compute DFA transition lazily
       ulong curLo = stLo[(ulong) curState];
       ulong curHi = stHi[(ulong) curState];
-      ulong nxtLo = 0ul;
-      ulong nxtHi = 0ul;
+      ulong nxtLo = 0;
+      ulong nxtHi = 0;
       boolean hitMatch = false;
       uint cp = (uint) b;
 
-      for (ulong pc = 0ul; pc < numInsts; pc++) {
+      for (ulong pc = 0; pc < numInsts; pc++) {
         boolean active = pc < 64ul
           ? (((curLo >> pc) & 1ul) != 0ul)
           : (((curHi >> (pc - 64ul)) & 1ul) != 0ul);
@@ -222,7 +222,7 @@ internal int rx_try_ascii_dfa_is_match(CompiledProgram prog, const ubyte* buf, u
       } else {
         // Find existing state or allocate new
         int found = -1;
-        for (ulong s = 0ul; s < stateCount; s++) {
+        for (ulong s = 0; s < stateCount; s++) {
           if (stLo[s] == nxtLo && stHi[s] == nxtHi) {
             found = (int) s;
             break;
@@ -260,7 +260,7 @@ internal int rx_try_ascii_dfa_is_match(CompiledProgram prog, const ubyte* buf, u
   }
   ulong endLo = stLo[(ulong) curState];
   ulong endHi = stHi[(ulong) curState];
-  for (ulong pc = 0ul; pc < numInsts; pc++) {
+  for (ulong pc = 0; pc < numInsts; pc++) {
     boolean active = pc < 64ul
       ? (((endLo >> pc) & 1ul) != 0ul)
       : (((endHi >> (pc - 64ul)) & 1ul) != 0ul);
@@ -280,7 +280,7 @@ internal boolean rx_dfa_add_closure(
     ulong* outLo,
     ulong* outHi
 ) {
-  ulong sp = 0ul;
+  ulong sp = 0;
   stack[sp] = startPc;
   sp++;
   boolean matched = false;
@@ -324,8 +324,8 @@ internal boolean rx_dfa_add_closure(
 }
 
 internal boolean rx_dfa_can_reach_match_at_end(NfaInst[] insts, ulong[] stack, ulong startPc) {
-  ulong lo = 0ul;
-  ulong hi = 0ul;
+  ulong lo = 0;
+  ulong hi = 0;
   return rx_dfa_add_closure(insts, stack, startPc, false, true, &lo, &hi);
 }
 
@@ -346,11 +346,11 @@ internal boolean rx_thompson_is_match(CompiledProgram prog, const ubyte* buf, ul
   ulong[] nextList = new ulong[numInsts];
   ulong[] stack = new ulong[numInsts];
   ulong[] visGen = new ulong[numInsts];
-  for (ulong i = 0ul; i < numInsts; i++) {
+  for (ulong i = 0; i < numInsts; i++) {
     visGen[i] = 0ul;
   }
-  ulong gen = 1ul;
-  ulong currCount = 0ul;
+  ulong gen = 1;
+  ulong currCount = 0;
   ulong pos = startPos;
 
   while (true) {
@@ -380,19 +380,19 @@ internal boolean rx_thompson_is_match(CompiledProgram prog, const ubyte* buf, ul
       if (fullMatch || prog.anchoredStart) {
         return false;
       }
-      ulong nextP = 0ul;
+      ulong nextP = 0;
       rx_decode_utf8(buf, len, pos, &nextP);
       pos = nextP;
       gen++;
       continue;
     }
 
-    ulong nextPos = 0ul;
+    ulong nextPos = 0;
     uint cp = rx_decode_utf8(buf, len, pos, &nextPos);
     gen++;
-    ulong nextCount = 0ul;
+    ulong nextCount = 0;
 
-    for (ulong i = 0ul; i < currCount; i++) {
+    for (ulong i = 0; i < currCount; i++) {
       NfaInst inst = insts[currList[i]];
       if (rx_inst_matches_cp(inst, classes, cp)) {
         if (rx_nfa_add_state(insts, stack, visGen, gen, nextList, &nextCount, inst.out1, buf, len, nextPos)) {
@@ -423,7 +423,7 @@ internal boolean rx_nfa_add_state(
     ulong len,
     ulong pos
 ) {
-  ulong sp = 0ul;
+  ulong sp = 0;
   stack[sp] = startPc;
   sp++;
   boolean matched = false;
@@ -461,10 +461,10 @@ internal boolean rx_nfa_add_state(
 // ==================== PikeVM (Linear-Time Leftmost-First Capture Engine) ====================
 
 internal class PikeThread {
-  public ulong pc;
-  public ulong[] slots;
+  ulong pc;
+  ulong[] slots;
 
-  public PikeThread(ulong pc, ulong[] slots) {
+  PikeThread(ulong pc, ulong[] slots) {
     this.pc = pc;
     this.slots = slots;
   }
@@ -473,21 +473,21 @@ internal class PikeThread {
 internal ulong[] rx_clone_slots(ulong[] src) {
   ulong n = src.length;
   ulong[] dst = new ulong[n];
-  for (ulong i = 0ul; i < n; i++) {
+  for (ulong i = 0; i < n; i++) {
     dst[i] = src[i];
   }
   return dst;
 }
 
 internal void rx_copy_slots(ulong[] dst, ulong[] src) {
-  for (ulong i = 0ul; i < dst.length; i++) {
+  for (ulong i = 0; i < dst.length; i++) {
     dst[i] = src[i];
   }
 }
 
 internal ulong[] rx_empty_slots(ulong numSlots) {
   ulong[] s = new ulong[numSlots];
-  for (ulong i = 0ul; i < numSlots; i++) {
+  for (ulong i = 0; i < numSlots; i++) {
     s[i] = RX_NO_SLOT;
   }
   return s;
@@ -523,10 +523,10 @@ internal boolean rx_pike_find(
   ArrayList<PikeThread> curr = new ArrayList<PikeThread>();
   ArrayList<PikeThread> next = new ArrayList<PikeThread>();
   ulong[] visGen = new ulong[numInsts];
-  for (ulong i = 0ul; i < numInsts; i++) {
+  for (ulong i = 0; i < numInsts; i++) {
     visGen[i] = 0ul;
   }
-  ulong gen = 1ul;
+  ulong gen = 1;
 
   boolean matched = false;
   ulong pos = startPos;
@@ -561,19 +561,19 @@ internal boolean rx_pike_find(
       if (matched || fullMatch || prog.anchoredStart) {
         break;
       }
-      ulong nextP = 0ul;
+      ulong nextP = 0;
       rx_decode_utf8(buf, len, pos, &nextP);
       pos = nextP;
       gen++;
       continue;
     }
 
-    ulong nextPos = 0ul;
+    ulong nextPos = 0;
     uint cp = rx_decode_utf8(buf, len, pos, &nextPos);
     gen++;
     next.clear();
 
-    for (ulong i = 0ul; i < curr.size(); i++) {
+    for (ulong i = 0; i < curr.size(); i++) {
       PikeThread th = curr[i];
       NfaInst inst = insts[th.pc];
       if (rx_inst_matches_cp(inst, classes, cp)) {

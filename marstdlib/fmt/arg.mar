@@ -28,7 +28,7 @@ struct FormatArg {
   internal char charVal;
   internal boolean boolVal;
 
-  public FormatArg() {
+  FormatArg() {
     this.kind = FormatArgKind.STRING;
     this.signedVal = 0l;
     this.unsignedVal = 0ul;
@@ -38,59 +38,59 @@ struct FormatArg {
     this.boolVal = false;
   }
 
-  public static FormatArg of(long v) {
+  static FormatArg of(long v) {
     FormatArg a = FormatArg();
     a.kind = FormatArgKind.SIGNED;
     a.signedVal = v;
     return a;
   }
 
-  public static FormatArg of(int v)   { return of((long) v); }
-  public static FormatArg of(short v) { return of((long) v); }
-  public static FormatArg of(byte v)  { return of((long) v); }
+  static FormatArg of(int v)   { return of((long) v); }
+  static FormatArg of(short v) { return of((long) v); }
+  static FormatArg of(byte v)  { return of((long) v); }
 
-  public static FormatArg of(ulong v) {
+  static FormatArg of(ulong v) {
     FormatArg a = FormatArg();
     a.kind = FormatArgKind.UNSIGNED;
     a.unsignedVal = v;
     return a;
   }
 
-  public static FormatArg of(uint v)   { return of((ulong) v); }
-  public static FormatArg of(ushort v) { return of((ulong) v); }
-  public static FormatArg of(ubyte v)  { return of((ulong) v); }
+  static FormatArg of(uint v)   { return of((ulong) v); }
+  static FormatArg of(ushort v) { return of((ulong) v); }
+  static FormatArg of(ubyte v)  { return of((ulong) v); }
 
-  public static FormatArg of(double v) {
+  static FormatArg of(double v) {
     FormatArg a = FormatArg();
     a.kind = FormatArgKind.FLOAT;
     a.floatVal = v;
     return a;
   }
 
-  public static FormatArg of(float v) { return of((double) v); }
+  static FormatArg of(float v) { return of((double) v); }
 
-  public static FormatArg of(string v) {
+  static FormatArg of(string v) {
     FormatArg a = FormatArg();
     a.kind = FormatArgKind.STRING;
     a.strVal = v;
     return a;
   }
 
-  public static FormatArg of(char v) {
+  static FormatArg of(char v) {
     FormatArg a = FormatArg();
     a.kind = FormatArgKind.CHAR;
     a.charVal = v;
     return a;
   }
 
-  public static FormatArg of(boolean v) {
+  static FormatArg of(boolean v) {
     FormatArg a = FormatArg();
     a.kind = FormatArgKind.BOOL;
     a.boolVal = v;
     return a;
   }
 
-  public static FormatArg of(object v) {
+  static FormatArg of(object v) {
     return of(v == null ? "null" : "\{v}");
   }
 }

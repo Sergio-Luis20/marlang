@@ -6,7 +6,7 @@ import parent math;
  * @see BigDec
  * @since 0.1.6
  */
-public enum RoundingMode : ubyte {
+enum RoundingMode : ubyte {
   /** Rounds away from zero. */
   UP = 0,
   /** Rounds toward zero (truncation). */
@@ -99,15 +99,15 @@ internal int bd_checked_scale(long s) {
  * @see BigUInt
  * @since 0.1.6
  */
-public class BigDec implements Comparable<BigDec> {
+class BigDec implements Comparable<BigDec> {
   /** Decimal `0` (scale `0`). */
-  public static const BigDec ZERO = new BigDec(new BigInt(false, new BigUInt(new uint[0])), 0);
+  static const BigDec ZERO = new BigDec(new BigInt(false, new BigUInt(new uint[0])), 0);
   /** Decimal `1` (scale `0`). */
-  public static const BigDec ONE  = new BigDec(new BigInt(false, new BigUInt((uint[]) { 1u32 })), 0);
+  static const BigDec ONE  = new BigDec(new BigInt(false, new BigUInt((uint[]) { 1u32 })), 0);
   /** Decimal `2` (scale `0`). */
-  public static const BigDec TWO  = new BigDec(new BigInt(false, new BigUInt((uint[]) { 2u32 })), 0);
+  static const BigDec TWO  = new BigDec(new BigInt(false, new BigUInt((uint[]) { 2u32 })), 0);
   /** Decimal `10` (scale `0`). */
-  public static const BigDec TEN  = new BigDec(new BigInt(false, new BigUInt((uint[]) { 10u32 })), 0);
+  static const BigDec TEN  = new BigDec(new BigInt(false, new BigUInt((uint[]) { 10u32 })), 0);
 
   private BigInt unscaledVal;
   private int scaleVal;
@@ -127,7 +127,7 @@ public class BigDec implements Comparable<BigDec> {
    * @return The resulting `BigDec` value.
    * @throws NullPointerException If unscaled must not be null.
    */
-  public static BigDec of(BigInt unscaled, int scale) {
+  static BigDec of(BigInt unscaled, int scale) {
     if (unscaled == null) throw new NullPointerException("unscaled must not be null.");
     return new BigDec(unscaled, scale);
   }
@@ -139,7 +139,7 @@ public class BigDec implements Comparable<BigDec> {
    * @return The resulting `BigDec` value.
    * @throws NullPointerException If value must not be null.
    */
-  public static BigDec of(BigInt value) {
+  static BigDec of(BigInt value) {
     if (value == null) throw new NullPointerException("value must not be null.");
     return new BigDec(value, 0);
   }
@@ -150,7 +150,7 @@ public class BigDec implements Comparable<BigDec> {
    * @param value Value to process or store.
    * @return The resulting `BigDec` value.
    */
-  public static BigDec of(long value) {
+  static BigDec of(long value) {
     return new BigDec(BigInt.of(value), 0);
   }
 
@@ -160,7 +160,7 @@ public class BigDec implements Comparable<BigDec> {
    * @param value Value to process or store.
    * @return The resulting `BigDec` value.
    */
-  public static BigDec ofULong(ulong value) {
+  static BigDec ofULong(ulong value) {
     return new BigDec(BigInt.ofULong(value), 0);
   }
 
@@ -171,7 +171,7 @@ public class BigDec implements Comparable<BigDec> {
    * @param scale The scale (`int`).
    * @return The resulting `BigDec` value.
    */
-  public static BigDec of(long unscaled, int scale) {
+  static BigDec of(long unscaled, int scale) {
     return new BigDec(BigInt.of(unscaled), scale);
   }
 
@@ -182,7 +182,7 @@ public class BigDec implements Comparable<BigDec> {
    * @param value Value to process or store.
    * @return The resulting `BigDec` value.
    */
-  public static BigDec ofDouble(double value) {
+  static BigDec ofDouble(double value) {
     if (value != value || value == double.POS_INF || value == double.NEG_INF) {
       throw new IllegalArgumentException("Cannot create BigDec from NaN or Infinity");
     }
@@ -199,7 +199,7 @@ public class BigDec implements Comparable<BigDec> {
    * @param text Input text string.
    * @return A `Maybe<BigDec>` containing the result if present, or `Maybe.none()` otherwise.
    */
-  public static Maybe<BigDec> tryParse(string text) {
+  static Maybe<BigDec> tryParse(string text) {
     if (text.length == 0) {
       return Maybe<BigDec>.none();
     }
@@ -310,7 +310,7 @@ public class BigDec implements Comparable<BigDec> {
    * @return The resulting `BigDec` value.
    * @throws IllegalArgumentException If an argument is invalid or out of range.
    */
-  public static BigDec parse(string text) {
+  static BigDec parse(string text) {
     Maybe<BigDec> parsed = tryParse(text);
     if (!parsed.isPresent) {
       throw new IllegalArgumentException("Invalid BigDec literal: '\{text}'");
@@ -321,13 +321,13 @@ public class BigDec implements Comparable<BigDec> {
   // ==================== Properties & Scaling ====================
 
   /** Unscaled integer significand (`this == unscaledValue * 10^(-scale)`). */
-  public BigInt unscaledValue => unscaledVal;
+  BigInt unscaledValue => unscaledVal;
 
   /** Decimal scale (number of digits right of the decimal point when positive). */
-  public int scale => scaleVal;
+  int scale => scaleVal;
 
   /** Number of significant decimal digits (`1` for zero). */
-  public ulong precision {
+  ulong precision {
     get {
       if (unscaledVal.isZero) return 1;
       return unscaledVal.mag.toString().length;
@@ -335,23 +335,23 @@ public class BigDec implements Comparable<BigDec> {
   }
 
   /** Whether this decimal equals `0`. */
-  public boolean isZero => unscaledVal.isZero;
+  boolean isZero => unscaledVal.isZero;
 
   /** Whether this decimal is strictly `> 0`. */
-  public boolean isPositive => unscaledVal.isPositive;
+  boolean isPositive => unscaledVal.isPositive;
 
   /** Whether this decimal is strictly `< 0`. */
-  public boolean isNegative => unscaledVal.isNegative;
+  boolean isNegative => unscaledVal.isNegative;
 
   /** Returns `-1`, `0`, or `+1`. */
-  public int signum => unscaledVal.signum;
+  int signum => unscaledVal.signum;
 
   /**
    * Returns `|this|` preserving scale.
    *
    * @return The resulting `BigDec` value.
    */
-  public BigDec abs() {
+  BigDec abs() {
     return unscaledVal.neg ? new BigDec(unscaledVal.abs(), scaleVal) : this;
   }
 
@@ -360,7 +360,7 @@ public class BigDec implements Comparable<BigDec> {
    *
    * @return The resulting `BigDec` value.
    */
-  public BigDec negate() {
+  BigDec negate() {
     return unscaledVal.isZero ? this : new BigDec(unscaledVal.negate(), scaleVal);
   }
 
@@ -371,7 +371,7 @@ public class BigDec implements Comparable<BigDec> {
    * @param mode The mode (`RoundingMode`).
    * @return The resulting `BigDec` value.
    */
-  public BigDec setScale(int newScale, RoundingMode mode) {
+  BigDec setScale(int newScale, RoundingMode mode) {
     if (newScale == scaleVal) {
       return this;
     }
@@ -395,7 +395,7 @@ public class BigDec implements Comparable<BigDec> {
    * @param newScale The new scale (`int`).
    * @return The resulting `BigDec` value.
    */
-  public BigDec setScale(int newScale) {
+  BigDec setScale(int newScale) {
     return setScale(newScale, RoundingMode.UNNECESSARY);
   }
 
@@ -404,7 +404,7 @@ public class BigDec implements Comparable<BigDec> {
    *
    * @return The resulting `BigDec` value.
    */
-  public BigDec stripTrailingZeros() {
+  BigDec stripTrailingZeros() {
     if (unscaledVal.isZero) {
       return ZERO;
     }
@@ -428,7 +428,7 @@ public class BigDec implements Comparable<BigDec> {
    * @param n Number of items, bytes, or iterations.
    * @return The resulting `BigDec` value.
    */
-  public BigDec scaleByPowerOfTen(int n) {
+  BigDec scaleByPowerOfTen(int n) {
     return new BigDec(unscaledVal, bd_checked_scale((long) scaleVal - (long) n));
   }
 
@@ -438,7 +438,7 @@ public class BigDec implements Comparable<BigDec> {
    * @param n Number of items, bytes, or iterations.
    * @return The resulting `BigDec` value.
    */
-  public BigDec movePointLeft(int n) {
+  BigDec movePointLeft(int n) {
     return new BigDec(unscaledVal, bd_checked_scale((long) scaleVal + (long) n));
   }
 
@@ -448,7 +448,7 @@ public class BigDec implements Comparable<BigDec> {
    * @param n Number of items, bytes, or iterations.
    * @return The resulting `BigDec` value.
    */
-  public BigDec movePointRight(int n) {
+  BigDec movePointRight(int n) {
     return new BigDec(unscaledVal, bd_checked_scale((long) scaleVal - (long) n));
   }
 
@@ -461,7 +461,7 @@ public class BigDec implements Comparable<BigDec> {
    * @return The resulting `BigDec` value.
    * @throws NullPointerException If other must not be null.
    */
-  public BigDec add(BigDec other) {
+  BigDec add(BigDec other) {
     if (other == null) throw new NullPointerException("other must not be null.");
     if (this.scaleVal == other.scaleVal) {
       return new BigDec(this.unscaledVal.add(other.unscaledVal), this.scaleVal);
@@ -483,7 +483,7 @@ public class BigDec implements Comparable<BigDec> {
    * @return The resulting `BigDec` value.
    * @throws NullPointerException If other must not be null.
    */
-  public BigDec sub(BigDec other) {
+  BigDec sub(BigDec other) {
     if (other == null) throw new NullPointerException("other must not be null.");
     return add(other.negate());
   }
@@ -495,7 +495,7 @@ public class BigDec implements Comparable<BigDec> {
    * @return The resulting `BigDec` value.
    * @throws NullPointerException If other must not be null.
    */
-  public BigDec mul(BigDec other) {
+  BigDec mul(BigDec other) {
     if (other == null) throw new NullPointerException("other must not be null.");
     int newScale = bd_checked_scale((long) this.scaleVal + (long) other.scaleVal);
     return new BigDec(this.unscaledVal.mul(other.unscaledVal), newScale);
@@ -511,7 +511,7 @@ public class BigDec implements Comparable<BigDec> {
    * @return The resulting `BigDec` value.
    * @throws NullPointerException If divisor must not be null.
    */
-  public BigDec div(BigDec divisor, int targetScale, RoundingMode mode) {
+  BigDec div(BigDec divisor, int targetScale, RoundingMode mode) {
     if (divisor == null) throw new NullPointerException("divisor must not be null.");
     if (divisor.isZero) {
       throw new ArithmeticException("BigDec division by zero");
@@ -542,7 +542,7 @@ public class BigDec implements Comparable<BigDec> {
    * @param mode The mode (`RoundingMode`).
    * @return The resulting `BigDec` value.
    */
-  public BigDec div(BigDec divisor, RoundingMode mode) {
+  BigDec div(BigDec divisor, RoundingMode mode) {
     return div(divisor, this.scaleVal, mode);
   }
 
@@ -554,7 +554,7 @@ public class BigDec implements Comparable<BigDec> {
    * @return The resulting `BigDec` value.
    * @throws NullPointerException If divisor must not be null.
    */
-  public BigDec divExact(BigDec divisor) {
+  BigDec divExact(BigDec divisor) {
     if (divisor == null) throw new NullPointerException("divisor must not be null.");
     if (divisor.isZero) {
       throw new ArithmeticException("BigDec division by zero");
@@ -588,7 +588,7 @@ public class BigDec implements Comparable<BigDec> {
    * @param divisor The divisor (`BigDec`).
    * @return The resulting `BigDec` value.
    */
-  public BigDec divIntegral(BigDec divisor) {
+  BigDec divIntegral(BigDec divisor) {
     return div(divisor, 0, RoundingMode.DOWN);
   }
 
@@ -598,7 +598,7 @@ public class BigDec implements Comparable<BigDec> {
    * @param divisor The divisor (`BigDec`).
    * @return The resulting `BigDec` value.
    */
-  public BigDec rem(BigDec divisor) {
+  BigDec rem(BigDec divisor) {
     BigDec q = divIntegral(divisor);
     return sub(q.mul(divisor));
   }
@@ -610,7 +610,7 @@ public class BigDec implements Comparable<BigDec> {
    * @param exponent The exponent (`int`).
    * @return The resulting `BigDec` value.
    */
-  public BigDec pow(int exponent) {
+  BigDec pow(int exponent) {
     if (exponent < 0) {
       throw new IllegalArgumentException("Negative BigDec exponent requires targetScale and RoundingMode");
     }
@@ -630,7 +630,7 @@ public class BigDec implements Comparable<BigDec> {
    * @param mode The mode (`RoundingMode`).
    * @return The resulting `BigDec` value.
    */
-  public BigDec pow(int exponent, int targetScale, RoundingMode mode) {
+  BigDec pow(int exponent, int targetScale, RoundingMode mode) {
     if (exponent >= 0) {
       return pow(exponent).setScale(targetScale, mode);
     }
@@ -646,7 +646,7 @@ public class BigDec implements Comparable<BigDec> {
    * @param mode The mode (`RoundingMode`).
    * @return The resulting `BigDec` value.
    */
-  public BigDec sqrt(int targetScale, RoundingMode mode) {
+  BigDec sqrt(int targetScale, RoundingMode mode) {
     if (this.isNegative) {
       throw new ArithmeticException("Square root of negative BigDec");
     }
@@ -698,7 +698,7 @@ public class BigDec implements Comparable<BigDec> {
    * @return The resulting `BigDec` value.
    * @throws NullPointerException If other must not be null.
    */
-  public BigDec min(BigDec other) {
+  BigDec min(BigDec other) {
     if (other == null) throw new NullPointerException("other must not be null.");
     return compareTo(other) <= 0 ? this : other;
   }
@@ -710,7 +710,7 @@ public class BigDec implements Comparable<BigDec> {
    * @return The resulting `BigDec` value.
    * @throws NullPointerException If other must not be null.
    */
-  public BigDec max(BigDec other) {
+  BigDec max(BigDec other) {
     if (other == null) throw new NullPointerException("other must not be null.");
     return compareTo(other) >= 0 ? this : other;
   }
@@ -722,7 +722,7 @@ public class BigDec implements Comparable<BigDec> {
    *
    * @return The resulting `MutBigDec` value.
    */
-  public MutBigDec toMut() {
+  MutBigDec toMut() {
     return new MutBigDec(this);
   }
 
@@ -731,7 +731,7 @@ public class BigDec implements Comparable<BigDec> {
    *
    * @return The resulting `BigInt` value.
    */
-  public BigInt toBigInt() {
+  BigInt toBigInt() {
     return setScale(0, RoundingMode.DOWN).unscaledVal;
   }
 
@@ -740,7 +740,7 @@ public class BigDec implements Comparable<BigDec> {
    *
    * @return The resulting `long` value.
    */
-  public long toLong() {
+  long toLong() {
     return toBigInt().toLongExact();
   }
 
@@ -749,7 +749,7 @@ public class BigDec implements Comparable<BigDec> {
    *
    * @return The resulting `double` value.
    */
-  public double toDouble() {
+  double toDouble() {
     if (isZero) return 0.0;
     return double.parse(toPlainString());
   }
@@ -759,7 +759,7 @@ public class BigDec implements Comparable<BigDec> {
    *
    * @return The resulting `string` value.
    */
-  public string toPlainString() {
+  string toPlainString() {
     string digits = unscaledVal.mag.toString();
     string sign = unscaledVal.neg ? "-" : "";
     if (scaleVal == 0) {
@@ -808,13 +808,13 @@ public class BigDec implements Comparable<BigDec> {
    * @param other Other value to compare or combine with.
    * @return `true` if the operation succeeded or matched, `false` otherwise.
    */
-  public boolean strictEquals(BigDec other) {
+  boolean strictEquals(BigDec other) {
     if (other == null) return false;
     return this.scaleVal == other.scaleVal && this.unscaledVal.equals(other.unscaledVal);
   }
 
   @Override
-  public int compareTo(BigDec other) {
+  int compareTo(BigDec other) {
     if (other == null) throw new NullPointerException("other must not be null.");
     int s1 = this.signum;
     int s2 = other.signum;
@@ -844,7 +844,7 @@ public class BigDec implements Comparable<BigDec> {
    * @return `true` if the operation succeeded or matched, `false` otherwise.
    */
   @Override
-  public boolean equals(BigDec other) {
+  boolean equals(BigDec other) {
     if (other == null) return false;
     return compareTo(other) == 0;
   }
@@ -855,14 +855,14 @@ public class BigDec implements Comparable<BigDec> {
    * @return The resulting `long` value.
    */
   @Override
-  public long hashCode() {
+  long hashCode() {
     BigDec canon = stripTrailingZeros();
     long h = canon.unscaledVal.hashCode();
     return h * 31l + (long) canon.scaleVal;
   }
 
   @Override
-  public string toString() {
+  string toString() {
     return toPlainString();
   }
 }

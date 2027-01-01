@@ -26,13 +26,13 @@ private int url_hex_value(ubyte b) {
  *
  * @since 0.1.7
  */
-public string url_encode(string value) {
+string url_encode(string value) {
   const ubyte* ptr = (const ubyte*) value.buffer;
   ulong n = value.length;
   StringBuilder sb = new StringBuilder(n + 16ul);
   ubyte[3] esc;
   esc[0] = (ubyte) '%';
-  for (ulong i = 0ul; i < n; i++) {
+  for (ulong i = 0; i < n; i++) {
     ubyte b = ptr[i];
     if (url_is_unreserved(b)) {
       sb.appendBytes(ptr, i, 1ul);
@@ -51,7 +51,7 @@ public string url_encode(string value) {
  * @throws UrlException If a `%` sequence is truncated or contains non-hex digits.
  * @since 0.1.7
  */
-public string url_decode(string value) {
+string url_decode(string value) {
   return url_decode_internal(value, false);
 }
 
@@ -62,7 +62,7 @@ public string url_decode(string value) {
  * @throws UrlException If a `%` sequence is malformed.
  * @since 0.1.7
  */
-public string url_decode_form(string value) {
+string url_decode_form(string value) {
   return url_decode_internal(value, true);
 }
 
@@ -70,7 +70,7 @@ private string url_decode_internal(string value, boolean plusAsSpace) {
   const ubyte* ptr = (const ubyte*) value.buffer;
   ulong n = value.length;
   ByteArrayOutputStream out = new ByteArrayOutputStream(n);
-  ulong i = 0ul;
+  ulong i = 0;
   while (i < n) {
     ubyte b = ptr[i];
     if (plusAsSpace && b == (ubyte) '+') {
@@ -101,21 +101,21 @@ private string url_decode_internal(string value, boolean plusAsSpace) {
  *
  * @since 0.1.7
  */
-public struct QueryParam {
+struct QueryParam {
   /** Decoded parameter name. */
-  public string name;
+  string name;
 
   /** Decoded parameter value. */
-  public string value;
+  string value;
 
   /** Creates a `QueryParam` with `name` and `value`. */
-  public QueryParam(string name, string value) {
+  QueryParam(string name, string value) {
     this.name = name;
     this.value = value;
   }
 
   @Override
-  public string toString() {
+  string toString() {
     return "\{name}=\{value}";
   }
 }
@@ -125,7 +125,7 @@ public struct QueryParam {
  *
  * @since 0.1.7
  */
-public QueryParam[] parse_query_string(string query) {
+QueryParam[] parse_query_string(string query) {
   string q = query;
   if (q.length > 0ul && ((const ubyte*) q.buffer)[0] == (ubyte) '?') {
     q = slice_bytes(q, 1ul, q.length);
@@ -135,7 +135,7 @@ public QueryParam[] parse_query_string(string query) {
   }
   ArrayList<QueryParam> out = new ArrayList<QueryParam>();
   string[] pairs = split(q, "&");
-  for (ulong i = 0ul; i < pairs.length; i++) {
+  for (ulong i = 0; i < pairs.length; i++) {
     string pair = pairs[i];
     if (pair.length == 0ul) {
       continue;
@@ -159,12 +159,12 @@ public QueryParam[] parse_query_string(string query) {
  *
  * @since 0.1.7
  */
-public string encode_query_string(QueryParam[] params) {
+string encode_query_string(QueryParam[] params) {
   if (params.length == 0ul) {
     return "";
   }
   StringBuilder sb = new StringBuilder(params.length * 16ul);
-  for (ulong i = 0ul; i < params.length; i++) {
+  for (ulong i = 0; i < params.length; i++) {
     if (i > 0ul) {
       sb.append('&');
     }
@@ -190,8 +190,8 @@ private ushort url_parse_port(string text) {
     throw new UrlException("Invalid URL port '\{text}'");
   }
   const ubyte* ptr = (const ubyte*) text.buffer;
-  ulong val = 0ul;
-  for (ulong i = 0ul; i < text.length; i++) {
+  ulong val = 0;
+  for (ulong i = 0; i < text.length; i++) {
     ubyte b = ptr[i];
     if (b < (ubyte) '0' || b > (ubyte) '9') {
       throw new UrlException("Invalid non-numeric URL port '\{text}'");
@@ -254,7 +254,7 @@ private string url_normalize_path(string rawPath) {
     return "/";
   }
   StringBuilder sb = new StringBuilder(rawPath.length);
-  for (ulong i = 0ul; i < out.size(); i++) {
+  for (ulong i = 0; i < out.size(); i++) {
     sb.append(out[i]);
   }
   string res = sb.toString();
@@ -273,36 +273,36 @@ private string url_normalize_path(string rawPath) {
  *
  * @since 0.1.7
  */
-public class Url {
+class Url {
   /** Lowercased scheme (e.g. `"http"`, `"https"`, `"ws"`, `"wss"`). */
-  public const string scheme;
+  const string scheme;
 
   /** Optional username decoded from userinfo, or `""` if absent. */
-  public const string username;
+  const string username;
 
   /** Optional password decoded from userinfo, or `""` if absent. */
-  public const string password;
+  const string password;
 
   /** Hostname or IP literal (without brackets for IPv6). */
-  public const string host;
+  const string host;
 
   /** Effective TCP/UDP port (explicit port or scheme default). */
-  public const ushort port;
+  const ushort port;
 
   /** Whether an explicit `:port` was present in the URL. */
-  public const boolean hasExplicitPort;
+  const boolean hasExplicitPort;
 
   /** Raw path component (always starts with `"/"` for HTTP/WS URLs). */
-  public const string path;
+  const string path;
 
   /** Raw query string without leading `'?'` (`""` if absent). */
-  public const string query;
+  const string query;
 
   /** Raw fragment without leading `'#'` (`""` if absent). */
-  public const string fragment;
+  const string fragment;
 
   /** Constructs a `Url` from explicit components. */
-  public Url(
+  Url(
       string scheme,
       string username,
       string password,
@@ -325,13 +325,13 @@ public class Url {
   }
 
   /** Returns `true` if this URL uses TLS (`https`, `wss`, or `ftps`). */
-  public boolean isSecure => scheme == "https" || scheme == "wss" || scheme == "ftps";
+  boolean isSecure => scheme == "https" || scheme == "wss" || scheme == "ftps";
 
   /** Returns `true` if `host` is an IPv6 address containing `':'`. */
-  public boolean isIpv6Host => index_of(host, ":") != null;
+  boolean isIpv6Host => index_of(host, ":") != null;
 
   /** Formats `host` (bracketed if IPv6) plus `:port` when non-default. */
-  public string hostHeader() {
+  string hostHeader() {
     string formattedHost = isIpv6Host ? "[\{host}]" : host;
     ushort defPort = url_default_port(scheme);
     if (port != 0u16 && port != defPort) {
@@ -341,13 +341,13 @@ public class Url {
   }
 
   /** Returns the origin key `"scheme://host:port"` for connection pooling and security checks. */
-  public string originKey() {
+  string originKey() {
     string formattedHost = isIpv6Host ? "[\{host}]" : host;
     return "\{scheme}://\{formattedHost}:\{port}";
   }
 
   /** Returns the HTTP request-target (`path` + optional `?query`). */
-  public string requestTarget() {
+  string requestTarget() {
     string p = path.length == 0ul ? "/" : path;
     if (query.length > 0ul) {
       return "\{p}?\{query}";
@@ -356,14 +356,14 @@ public class Url {
   }
 
   /** Parses all query parameters from `query`. */
-  public QueryParam[] queryParams() {
+  QueryParam[] queryParams() {
     return parse_query_string(query);
   }
 
   /** Returns the first decoded value for query parameter `name`, or `null` if absent. */
-  public string? queryParam(string name) {
+  string? queryParam(string name) {
     QueryParam[] all = parse_query_string(query);
-    for (ulong i = 0ul; i < all.length; i++) {
+    for (ulong i = 0; i < all.length; i++) {
       if (all[i].name == name) {
         return all[i].value;
       }
@@ -376,7 +376,7 @@ public class Url {
    *
    * @throws UrlException If the URL is malformed or missing a scheme/host.
    */
-  public static Url parse(string raw) {
+  static Url parse(string raw) {
     string trimmed = trim(raw);
     if (trimmed.length == 0ul) {
       throw new UrlException("URL cannot be empty");
@@ -388,7 +388,7 @@ public class Url {
     ulong sep = sepOpt!;
     string rawScheme = to_lower_ascii(slice_bytes(trimmed, 0ul, sep));
     const ubyte* sPtr = (const ubyte*) rawScheme.buffer;
-    for (ulong i = 0ul; i < rawScheme.length; i++) {
+    for (ulong i = 0; i < rawScheme.length; i++) {
       ubyte c = sPtr[i];
       boolean ok = (c >= (ubyte) 'a' && c <= (ubyte) 'z')
         || (i > 0ul && ((c >= (ubyte) '0' && c <= (ubyte) '9') || c == (ubyte) '+' || c == (ubyte) '-' || c == (ubyte) '.'));
@@ -495,7 +495,7 @@ public class Url {
   }
 
   /** Attempts to parse `raw`, returning `Maybe<Url>.none()` on error. */
-  public static Maybe<Url> tryParse(string raw) {
+  static Maybe<Url> tryParse(string raw) {
     try {
       return Maybe<Url>(parse(raw));
     } catch (UrlException ex) {
@@ -507,7 +507,7 @@ public class Url {
    * Resolves a relative or absolute reference (e.g. an HTTP `Location` header)
    * against this base URL according to RFC 3986.
    */
-  public Url resolve(string reference) {
+  Url resolve(string reference) {
     string refTrim = trim(reference);
     if (refTrim.length == 0ul) {
       return this;
@@ -565,7 +565,7 @@ public class Url {
   }
 
   @Override
-  public string toString() {
+  string toString() {
     StringBuilder sb = new StringBuilder(64ul);
     sb.append(scheme);
     sb.append("://");

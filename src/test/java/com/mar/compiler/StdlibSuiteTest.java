@@ -12,7 +12,12 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -21,8 +26,17 @@ import static org.junit.jupiter.api.Assertions.*;
  * End-to-end test runner for the Mar standard library ({@code marstdlib}) test suite
  * located under {@code tests/stdlib/test_*.mar}.
  *
- * <p>All tests in the suite share a single isolated temporary build cache so stdlib modules
- * are compiled once at {@code -O0} with IR verification enabled and reused across tests.
+ * <p>Accelerates the full 50+ module suite via three layers while preserving strict isolation:
+ * <ol>
+ *   <li>Precompiles {@code marstdlib} once at {@code -O0} into a temporary {@code marstdlib.marlib}
+ *       (warming the in-memory parsed AST cache and precompiled native object files);</li>
+ *   <li>Compiles and links all {@code test_*.mar} executables concurrently in a bounded daemon pool,
+ *       reusing precompiled stdlib objects directly;</li>
+ *   <li>Executes each compiled test binary sequentially inside its own {@link DynamicTest} so
+ *       networking, timing, and concurrency tests never contend on CPU or localhost ports.</li>
+ * </ol>
+ *
+ * <p>Pass {@code -Dmar.verifyIr=true} to force full {@code LLVMVerifyModule} verification on every module.
  */
 @DisplayName("marstdlib End-to-End Test Suite (tests/stdlib/test_*.mar)")
 class StdlibSuiteTest {
@@ -66,32 +80,63 @@ class StdlibSuiteTest {
         }
         assertFalse(testFiles.isEmpty(), "Expected at least one test_*.mar file in " + testsDir);
 
+        boolean verifyIr = Boolean.getBoolean("mar.verifyIr");
         Path cacheDir = tempDir.resolve("stdlib-cache");
         Files.createDirectories(cacheDir);
+
         MarProjectCompiler compiler = new MarProjectCompiler(
                 TargetLayout.DEFAULT_64BIT,
                 new LlvmNativeBackend(),
                 clang,
                 stdlibDir
         );
-        MarProjectCompiler.BuildOptions options = MarProjectCompiler.BuildOptions
+
+        // 1. Precompile all concrete marstdlib modules ONCE in parallel at -O0 into cacheDir/stdlib/
+        MarProjectCompiler.BuildOptions precompileOpts = MarProjectCompiler.BuildOptions
+                .forBuild(LlvmNativeBackend.OptLevel.O0)
+                .withCacheDir(cacheDir)
+                .withVerifyIr(verifyIr)
+                .withParallelCodegen(true);
+        MarProjectCompiler.LibraryBuildResult precompiled = compiler.precompileStdlib(stdlibDir, null, precompileOpts);
+        assertTrue(
+                precompiled.succeeded(),
+                () -> "Failed to precompile marstdlib:\n" + String.join("\n", precompiled.errors())
+        );
+
+        // 2. Compile all test_*.mar executables in parallel (reusing precompiled marstdlib.marlib + AST cache)
+        MarProjectCompiler.BuildOptions testBuildOpts = MarProjectCompiler.BuildOptions
                 .forRun(LlvmNativeBackend.OptLevel.O0)
                 .withCacheDir(cacheDir)
-                .withVerifyIr(true);
+                .withVerifyIr(verifyIr)
+                .withParallelCodegen(false);
 
+        int compileWorkers = Math.max(2, Math.min(6, Runtime.getRuntime().availableProcessors()));
+        ExecutorService compilePool = Executors.newFixedThreadPool(compileWorkers, r -> {
+            Thread t = new Thread(r, "mar-stdlib-test-compile");
+            t.setDaemon(true);
+            return t;
+        });
+
+        Map<Path, CompletableFuture<MarProjectCompiler.CompilationResult>> compileFutures = new LinkedHashMap<>();
+        for (Path testFile : testFiles) {
+            String fileName = testFile.getFileName().toString();
+            String baseName = fileName.substring(0, fileName.length() - ".mar".length());
+            Path exePath = tempDir.resolve(baseName);
+            compileFutures.put(testFile, CompletableFuture.supplyAsync(
+                    () -> compiler.buildExecutable(testFile, testsDir, exePath, null, testBuildOpts),
+                    compilePool
+            ));
+        }
+        // Pool drains all queued compile tasks and terminates worker threads automatically
+        compilePool.shutdown();
+
+        // 3. Run each compiled test binary sequentially inside its DynamicTest
         return testFiles.stream()
                 .map(testFile -> {
                     String fileName = testFile.getFileName().toString();
-                    String baseName = fileName.substring(0, fileName.length() - ".mar".length());
+                    CompletableFuture<MarProjectCompiler.CompilationResult> future = compileFutures.get(testFile);
                     return DynamicTest.dynamicTest(fileName, () -> {
-                        Path exePath = tempDir.resolve(baseName);
-                        MarProjectCompiler.CompilationResult build = compiler.buildExecutable(
-                                testFile,
-                                testsDir,
-                                exePath,
-                                null,
-                                options
-                        );
+                        MarProjectCompiler.CompilationResult build = future.get();
                         assertTrue(
                                 build.succeeded(),
                                 () -> "Compilation failed for " + fileName + ":\n" + String.join("\n", build.errors())

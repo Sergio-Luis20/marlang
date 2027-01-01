@@ -15,18 +15,18 @@ internal class HashBiMapIterator<K, V> implements Iterator<MapEntry<K, V>> {
   }
 
   @Override
-  public boolean hasNext() {
+  boolean hasNext() {
     return innerIt.hasNext();
   }
 
   @UnsafeCall
   @Override
-  public boolean hasNext() {
+  boolean hasNext() {
     return innerIt.hasNext();
   }
 
   @Override
-  public MapEntry<K, V> next() {
+  MapEntry<K, V> next() {
     MapEntry<K, V> e = innerIt.next();
     lastKey = e.key;
     hasLast = true;
@@ -35,7 +35,7 @@ internal class HashBiMapIterator<K, V> implements Iterator<MapEntry<K, V>> {
 
   @UnsafeCall
   @Override
-  public MapEntry<K, V> next() {
+  MapEntry<K, V> next() {
     MapEntry<K, V> e = innerIt.next();
     lastKey = e.key;
     hasLast = true;
@@ -43,7 +43,7 @@ internal class HashBiMapIterator<K, V> implements Iterator<MapEntry<K, V>> {
   }
 
   @Override
-  public void remove() {
+  void remove() {
     if (!hasLast) {
       throw new IllegalStateException("remove() requires a preceding next() call");
     }
@@ -57,7 +57,7 @@ internal class HashBiMapIterator<K, V> implements Iterator<MapEntry<K, V>> {
 
   @UnsafeCall
   @Override
-  public void remove() {
+  void remove() {
     if (!hasLast) {
       throw new IllegalStateException("remove() requires a preceding next() call");
     }
@@ -83,18 +83,18 @@ internal class InverseBiMapIterator<V, K> implements Iterator<MapEntry<V, K>> {
   }
 
   @Override
-  public boolean hasNext() {
+  boolean hasNext() {
     return innerIt.hasNext();
   }
 
   @UnsafeCall
   @Override
-  public boolean hasNext() {
+  boolean hasNext() {
     return innerIt.hasNext();
   }
 
   @Override
-  public MapEntry<V, K> next() {
+  MapEntry<V, K> next() {
     MapEntry<V, K> e = innerIt.next();
     lastVal = e.key;
     hasLast = true;
@@ -103,7 +103,7 @@ internal class InverseBiMapIterator<V, K> implements Iterator<MapEntry<V, K>> {
 
   @UnsafeCall
   @Override
-  public MapEntry<V, K> next() {
+  MapEntry<V, K> next() {
     MapEntry<V, K> e = innerIt.next();
     lastVal = e.key;
     hasLast = true;
@@ -111,7 +111,7 @@ internal class InverseBiMapIterator<V, K> implements Iterator<MapEntry<V, K>> {
   }
 
   @Override
-  public void remove() {
+  void remove() {
     if (!hasLast) {
       throw new IllegalStateException("remove() requires a preceding next() call");
     }
@@ -125,7 +125,7 @@ internal class InverseBiMapIterator<V, K> implements Iterator<MapEntry<V, K>> {
 
   @UnsafeCall
   @Override
-  public void remove() {
+  void remove() {
     if (!hasLast) {
       throw new IllegalStateException("remove() requires a preceding next() call");
     }
@@ -145,18 +145,18 @@ internal class InverseHashBiMapView<V, K> implements BiMap<V, K> {
     this.owner = owner;
   }
 
-  @Override public ulong size() { return owner.size(); }
-  @Override public boolean isEmpty() { return owner.isEmpty(); }
-  @Override public K get(V value) { return owner.getKey(value); }
-  @Override public void set(V value, K key) { put(value, key); }
-  @Override public Maybe<K> tryGet(V value) { return owner.tryGetKey(value); }
-  @Override public boolean containsKey(V value) { return owner.containsValue(value); }
-  @Override public boolean containsValue(K key) { return owner.containsKey(key); }
-  @Override public V getKey(K key) { return owner.get(key); }
-  @Override public Maybe<V> tryGetKey(K key) { return owner.tryGet(key); }
+  @Override ulong size() { return owner.size(); }
+  @Override boolean isEmpty() { return owner.isEmpty(); }
+  @Override K get(V value) { return owner.getKey(value); }
+  @Override void set(V value, K key) { put(value, key); }
+  @Override Maybe<K> tryGet(V value) { return owner.tryGetKey(value); }
+  @Override boolean containsKey(V value) { return owner.containsValue(value); }
+  @Override boolean containsValue(K key) { return owner.containsKey(key); }
+  @Override V getKey(K key) { return owner.get(key); }
+  @Override Maybe<V> tryGetKey(K key) { return owner.tryGet(key); }
 
   @Override
-  public Maybe<K> put(V value, K key) {
+  Maybe<K> put(V value, K key) {
     Maybe<K> existingKeyForVal = owner.backward.tryGet(value);
     if (existingKeyForVal.isPresent && existingKeyForVal.unwrap() == key) {
       return existingKeyForVal;
@@ -173,7 +173,7 @@ internal class InverseHashBiMapView<V, K> implements BiMap<V, K> {
   }
 
   @Override
-  public Maybe<K> forcePut(V value, K key) {
+  Maybe<K> forcePut(V value, K key) {
     Maybe<K> prevKeyForVal = owner.backward.tryGet(value);
     if (prevKeyForVal.isPresent && prevKeyForVal.unwrap() == key) {
       return prevKeyForVal;
@@ -191,7 +191,7 @@ internal class InverseHashBiMapView<V, K> implements BiMap<V, K> {
   }
 
   @Override
-  public boolean putIfAbsent(V value, K key) {
+  boolean putIfAbsent(V value, K key) {
     if (owner.backward.containsKey(value)) {
       return false;
     }
@@ -200,25 +200,25 @@ internal class InverseHashBiMapView<V, K> implements BiMap<V, K> {
   }
 
   @Override
-  public Maybe<K> remove(V value) {
+  Maybe<K> remove(V value) {
     return owner.removeByValue(value);
   }
 
   @Override
-  public Maybe<V> removeByValue(K key) {
+  Maybe<V> removeByValue(K key) {
     return owner.remove(key);
   }
 
   @Override
-  public void clear() {
+  void clear() {
     owner.clear();
   }
 
-  @Override public V[] keys() { return owner.backward.keys(); }
-  @Override public K[] values() { return owner.backward.values(); }
-  @Override public MapEntry<V, K>[] entries() { return owner.backward.entries(); }
-  @Override public Iterator<MapEntry<V, K>> iterator() { return new InverseBiMapIterator<V, K>(owner); }
-  @Override public BiMap<K, V> inverse() { return owner; }
+  @Override V[] keys() { return owner.backward.keys(); }
+  @Override K[] values() { return owner.backward.values(); }
+  @Override MapEntry<V, K>[] entries() { return owner.backward.entries(); }
+  @Override Iterator<MapEntry<V, K>> iterator() { return new InverseBiMapIterator<V, K>(owner); }
+  @Override BiMap<K, V> inverse() { return owner; }
 }
 
 /**
@@ -237,67 +237,67 @@ class HashBiMap<K, V> implements BiMap<K, V>, Cloneable {
   internal HashMap<V, K> backward;
 
   /** Constructs an empty `HashBiMap<K, V>`. */
-  public HashBiMap() {
+  HashBiMap() {
     this.forward = new HashMap<K, V>();
     this.backward = new HashMap<V, K>();
   }
 
   /** Constructs an empty `HashBiMap<K, V>` sized for `expectedEntries`. */
-  public HashBiMap(ulong expectedEntries) {
+  HashBiMap(ulong expectedEntries) {
     this.forward = new HashMap<K, V>(expectedEntries);
     this.backward = new HashMap<V, K>(expectedEntries);
   }
 
   /** Number of key-value bijections currently stored. */
-  public ulong length => forward.size();
+  ulong length => forward.size();
 
   @Override
-  public ulong size() {
+  ulong size() {
     return forward.size();
   }
 
   @Override
-  public boolean isEmpty() {
+  boolean isEmpty() {
     return forward.isEmpty();
   }
 
   @Override
-  public V get(K key) {
+  V get(K key) {
     return forward.get(key);
   }
 
   @Override
-  public void set(K key, V value) {
+  void set(K key, V value) {
     put(key, value);
   }
 
   @Override
-  public Maybe<V> tryGet(K key) {
+  Maybe<V> tryGet(K key) {
     return forward.tryGet(key);
   }
 
   @Override
-  public K getKey(V value) {
+  K getKey(V value) {
     return backward.get(value);
   }
 
   @Override
-  public Maybe<K> tryGetKey(V value) {
+  Maybe<K> tryGetKey(V value) {
     return backward.tryGet(value);
   }
 
   @Override
-  public boolean containsKey(K key) {
+  boolean containsKey(K key) {
     return forward.containsKey(key);
   }
 
   @Override
-  public boolean containsValue(V value) {
+  boolean containsValue(V value) {
     return backward.containsKey(value);
   }
 
   @Override
-  public Maybe<V> put(K key, V value) {
+  Maybe<V> put(K key, V value) {
     Maybe<V> existingVal = forward.tryGet(key);
     if (existingVal.isPresent && existingVal.unwrap() == value) {
       return existingVal;
@@ -314,7 +314,7 @@ class HashBiMap<K, V> implements BiMap<K, V>, Cloneable {
   }
 
   @Override
-  public Maybe<V> forcePut(K key, V value) {
+  Maybe<V> forcePut(K key, V value) {
     Maybe<V> existingVal = forward.tryGet(key);
     if (existingVal.isPresent && existingVal.unwrap() == value) {
       return existingVal;
@@ -332,7 +332,7 @@ class HashBiMap<K, V> implements BiMap<K, V>, Cloneable {
   }
 
   @Override
-  public boolean putIfAbsent(K key, V value) {
+  boolean putIfAbsent(K key, V value) {
     if (forward.containsKey(key)) {
       return false;
     }
@@ -341,7 +341,7 @@ class HashBiMap<K, V> implements BiMap<K, V>, Cloneable {
   }
 
   @Override
-  public Maybe<V> remove(K key) {
+  Maybe<V> remove(K key) {
     Maybe<V> removed = forward.remove(key);
     if (removed.isPresent) {
       backward.remove(removed.unwrap());
@@ -350,7 +350,7 @@ class HashBiMap<K, V> implements BiMap<K, V>, Cloneable {
   }
 
   @Override
-  public Maybe<K> removeByValue(V value) {
+  Maybe<K> removeByValue(V value) {
     Maybe<K> removedKey = backward.remove(value);
     if (removedKey.isPresent) {
       forward.remove(removedKey.unwrap());
@@ -359,26 +359,26 @@ class HashBiMap<K, V> implements BiMap<K, V>, Cloneable {
   }
 
   @Override
-  public void clear() {
+  void clear() {
     forward.clear();
     backward.clear();
   }
 
-  @Override public K[] keys() { return forward.keys(); }
-  @Override public V[] values() { return forward.values(); }
-  @Override public MapEntry<K, V>[] entries() { return forward.entries(); }
-  @Override public Iterator<MapEntry<K, V>> iterator() { return new HashBiMapIterator<K, V>(this); }
+  @Override K[] keys() { return forward.keys(); }
+  @Override V[] values() { return forward.values(); }
+  @Override MapEntry<K, V>[] entries() { return forward.entries(); }
+  @Override Iterator<MapEntry<K, V>> iterator() { return new HashBiMapIterator<K, V>(this); }
 
   @Override
-  public BiMap<V, K> inverse() {
+  BiMap<V, K> inverse() {
     return new InverseHashBiMapView<V, K>(this);
   }
 
   /** Returns a shallow copy of this `HashBiMap<K, V>`. */
-  public HashBiMap<K, V> clone() {
+  HashBiMap<K, V> clone() {
     HashBiMap<K, V> copy = new HashBiMap<K, V>(size());
     MapEntry<K, V>[] ents = entries();
-    for (ulong i = 0ul; i < ents.length; i++) {
+    for (ulong i = 0; i < ents.length; i++) {
       copy.forward.put(ents[i].key, ents[i].value);
       copy.backward.put(ents[i].value, ents[i].key);
     }

@@ -2,8 +2,8 @@
 import parent security;
 
 private struct PosixSecTimespec {
-  public long tv_sec;
-  public long tv_nsec;
+  long tv_sec;
+  long tv_nsec;
 }
 
 private extern int clock_gettime(int clk_id, PosixSecTimespec* tp);

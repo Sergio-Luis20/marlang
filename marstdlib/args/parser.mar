@@ -5,7 +5,7 @@ import parent args;
  *
  * @since 0.1.7
  */
-public class ParsedArgs {
+class ParsedArgs {
   private string cmdName;
   private string? subName;
   private ParsedArgs subResult;
@@ -45,45 +45,45 @@ public class ParsedArgs {
   }
 
   /** Name of the command that produced this `ParsedArgs`. */
-  public string commandName => cmdName;
+  string commandName => cmdName;
 
   /** Matched subcommand name, or `null` if none was invoked. */
-  public string? subcommandName => subName;
+  string? subcommandName => subName;
 
   /** Parsed result of the matched subcommand, or `null` if none. */
-  public ParsedArgs subcommand => subResult;
+  ParsedArgs subcommand => subResult;
 
   /** `true` if `-h` / `--help` was requested on this command (or an active subcommand). */
-  public boolean helpRequested => helpFlag;
+  boolean helpRequested => helpFlag;
 
   /** `true` if `-V` / `--version` was requested. */
-  public boolean versionRequested => versionFlag;
+  boolean versionRequested => versionFlag;
 
   /** Pre-formatted help text for the command (or subcommand) where help was requested. */
-  public string helpText => helpStr;
+  string helpText => helpStr;
 
   /** Version text when `--version` was requested. */
-  public string versionText => versionStr;
+  string versionText => versionStr;
 
   /** Returns `true` if boolean flag `name` was specified at least once. */
-  public boolean hasFlag(string name) {
+  boolean hasFlag(string name) {
     return flagCount(name) > 0ul;
   }
 
   /** Returns how many times flag `name` was specified (e.g. `-vvv` -> `3`). */
-  public ulong flagCount(string name) {
+  ulong flagCount(string name) {
     Maybe<ulong> c = flagCounts.tryGet(name);
     return c.isPresent ? c.unwrap() : 0ul;
   }
 
   /** Returns `true` if option `name` has at least one value (provided or default). */
-  public boolean hasOption(string name) {
+  boolean hasOption(string name) {
     Maybe<ArrayList<string>> vals = optionValues.tryGet(name);
     return vals.isPresent && !vals.unwrap().isEmpty();
   }
 
   /** Returns the last value bound to option `name`, or `null` if absent. */
-  public string? getString(string name) {
+  string? getString(string name) {
     Maybe<ArrayList<string>> vals = optionValues.tryGet(name);
     if (vals.isEmpty) {
       return null;
@@ -96,7 +96,7 @@ public class ParsedArgs {
   }
 
   /** Returns the string value of option `name`, or `fallback` if absent. */
-  public string getStringOr(string name, string fallback) {
+  string getStringOr(string name, string fallback) {
     string? v = getString(name);
     return v != null ? v! : fallback;
   }
@@ -106,7 +106,7 @@ public class ParsedArgs {
    *
    * @throws ArgsException If option `name` has no value.
    */
-  public string requireString(string name) {
+  string requireString(string name) {
     string? v = getString(name);
     if (v == null) {
       throw new ArgsException("Missing required option '\{name}'", name);
@@ -115,7 +115,7 @@ public class ParsedArgs {
   }
 
   /** Returns all values passed to repeatable option `name` in order (empty if absent). */
-  public string[] getStrings(string name) {
+  string[] getStrings(string name) {
     Maybe<ArrayList<string>> vals = optionValues.tryGet(name);
     if (vals.isEmpty) {
       return new string[0];
@@ -124,7 +124,7 @@ public class ParsedArgs {
   }
 
   /** Parses option `name` as `int`, returning `null` if absent. */
-  public int? getInt(string name) {
+  int? getInt(string name) {
     string? v = getString(name);
     if (v == null) return null;
     try {
@@ -134,13 +134,13 @@ public class ParsedArgs {
     }
   }
 
-  public int getIntOr(string name, int fallback) {
+  int getIntOr(string name, int fallback) {
     int? v = getInt(name);
     return v != null ? v! : fallback;
   }
 
   /** Parses option `name` as `long`, returning `null` if absent. */
-  public long? getLong(string name) {
+  long? getLong(string name) {
     string? v = getString(name);
     if (v == null) return null;
     try {
@@ -150,13 +150,13 @@ public class ParsedArgs {
     }
   }
 
-  public long getLongOr(string name, long fallback) {
+  long getLongOr(string name, long fallback) {
     long? v = getLong(name);
     return v != null ? v! : fallback;
   }
 
   /** Parses option `name` as `ulong`, returning `null` if absent. */
-  public ulong? getULong(string name) {
+  ulong? getULong(string name) {
     string? v = getString(name);
     if (v == null) return null;
     try {
@@ -166,13 +166,13 @@ public class ParsedArgs {
     }
   }
 
-  public ulong getULongOr(string name, ulong fallback) {
+  ulong getULongOr(string name, ulong fallback) {
     ulong? v = getULong(name);
     return v != null ? v! : fallback;
   }
 
   /** Parses option `name` as `double`, returning `null` if absent. */
-  public double? getDouble(string name) {
+  double? getDouble(string name) {
     string? v = getString(name);
     if (v == null) return null;
     try {
@@ -182,13 +182,13 @@ public class ParsedArgs {
     }
   }
 
-  public double getDoubleOr(string name, double fallback) {
+  double getDoubleOr(string name, double fallback) {
     double? v = getDouble(name);
     return v != null ? v! : fallback;
   }
 
   /** Parses option `name` as `boolean` (`true`/`false`/`1`/`0`/`yes`/`no`), or `null` if absent. */
-  public boolean? getBool(string name) {
+  boolean? getBool(string name) {
     string? v = getString(name);
     if (v == null) return null;
     string norm = to_lower_ascii(trim(v!));
@@ -197,13 +197,13 @@ public class ParsedArgs {
     throw new ArgsException("Option '\{name}' expects a boolean value, got '\{v!}'", name);
   }
 
-  public boolean getBoolOr(string name, boolean fallback) {
+  boolean getBoolOr(string name, boolean fallback) {
     boolean? v = getBool(name);
     return v != null ? v! : fallback;
   }
 
   /** Returns the first value bound to named positional `name`, or `null` if absent. */
-  public string? getPositional(string name) {
+  string? getPositional(string name) {
     Maybe<ArrayList<string>> vals = positionalValues.tryGet(name);
     if (vals.isEmpty) return null;
     ArrayList<string> list = vals.unwrap();
@@ -211,20 +211,20 @@ public class ParsedArgs {
     return list[0];
   }
 
-  public string getPositionalOr(string name, string fallback) {
+  string getPositionalOr(string name, string fallback) {
     string? v = getPositional(name);
     return v != null ? v! : fallback;
   }
 
   /** Returns all values bound to a named (possibly variadic) positional argument. */
-  public string[] getPositionals(string name) {
+  string[] getPositionals(string name) {
     Maybe<ArrayList<string>> vals = positionalValues.tryGet(name);
     if (vals.isEmpty) return new string[0];
     return vals.unwrap().toArray();
   }
 
   /** Returns all positional arguments in the exact order received. */
-  public string[] allPositionals() {
+  string[] allPositionals() {
     return rawPositionals;
   }
 }
@@ -234,7 +234,7 @@ public class ParsedArgs {
  *
  * @since 0.1.7
  */
-public class ArgumentParser {
+class ArgumentParser {
   private string progName;
   private string desc;
   private string versionText;
@@ -248,11 +248,11 @@ public class ArgumentParser {
   private HashMap<char, ArgOptionSpec> byShort;
   private HashMap<string, ArgumentParser> subByName;
 
-  public ArgumentParser(string programName) {
+  ArgumentParser(string programName) {
     this(programName, "");
   }
 
-  public ArgumentParser(string programName, string description) {
+  ArgumentParser(string programName, string description) {
     if (programName.length == 0ul) {
       throw new IllegalArgumentException("Program name cannot be empty");
     }
@@ -270,29 +270,29 @@ public class ArgumentParser {
     this.subByName = new HashMap<string, ArgumentParser>();
   }
 
-  public string programName => progName;
-  public string description => desc;
+  string programName => progName;
+  string description => desc;
 
   /** Configures a version string and automatically enables `-V` / `--version`. */
-  public ArgumentParser withVersion(string version) {
+  ArgumentParser withVersion(string version) {
     this.versionText = version;
     return this;
   }
 
   /** Enables or disables automatic `-h` / `--help` handling (enabled by default). */
-  public ArgumentParser withAutoHelp(boolean enabled) {
+  ArgumentParser withAutoHelp(boolean enabled) {
     this.autoHelp = enabled;
     return this;
   }
 
   /** Marks that one of the registered subcommands must be provided. */
-  public ArgumentParser withSubcommandRequired(boolean required) {
+  ArgumentParser withSubcommandRequired(boolean required) {
     this.subcommandRequired = required;
     return this;
   }
 
   /** Registers an arbitrary `ArgOptionSpec`. */
-  public ArgumentParser addSpec(ArgOptionSpec spec) {
+  ArgumentParser addSpec(ArgOptionSpec spec) {
     if (spec == null) {
       throw new NullPointerException("spec must not be null.");
     }
@@ -319,17 +319,17 @@ public class ArgumentParser {
   }
 
   /** Registers a boolean flag (`-s`, `--long`). */
-  public ArgumentParser addFlag(string name, char shortName, string longName, string description) {
+  ArgumentParser addFlag(string name, char shortName, string longName, string description) {
     return addSpec(new ArgOptionSpec(name, shortName, longName, "", description, true, false, true, null, new string[0]));
   }
 
   /** Registers a long-only boolean flag (`--long`). */
-  public ArgumentParser addFlag(string name, string longName, string description) {
+  ArgumentParser addFlag(string name, string longName, string description) {
     return addFlag(name, '\0', longName, description);
   }
 
   /** Registers an optional value-taking option with an optional default value. */
-  public ArgumentParser addOption(
+  ArgumentParser addOption(
       string name,
       char shortName,
       string longName,
@@ -341,17 +341,17 @@ public class ArgumentParser {
   }
 
   /** Registers an optional value-taking option without a default value. */
-  public ArgumentParser addOption(string name, char shortName, string longName, string valueName, string description) {
+  ArgumentParser addOption(string name, char shortName, string longName, string valueName, string description) {
     return addOption(name, shortName, longName, valueName, description, null);
   }
 
   /** Registers a required value-taking option. */
-  public ArgumentParser addRequiredOption(string name, char shortName, string longName, string valueName, string description) {
+  ArgumentParser addRequiredOption(string name, char shortName, string longName, string valueName, string description) {
     return addSpec(new ArgOptionSpec(name, shortName, longName, valueName, description, false, true, false, null, new string[0]));
   }
 
   /** Registers a value-taking option restricted to a finite set of allowed values. */
-  public ArgumentParser addChoiceOption(
+  ArgumentParser addChoiceOption(
       string name,
       char shortName,
       string longName,
@@ -364,17 +364,17 @@ public class ArgumentParser {
   }
 
   /** Registers a repeatable option that can be supplied multiple times (e.g. `-I a -I b`). */
-  public ArgumentParser addMultiOption(string name, char shortName, string longName, string valueName, string description) {
+  ArgumentParser addMultiOption(string name, char shortName, string longName, string valueName, string description) {
     return addSpec(new ArgOptionSpec(name, shortName, longName, valueName, description, false, false, true, null, new string[0]));
   }
 
   /** Registers a single positional argument. */
-  public ArgumentParser addPositional(string name, string description, boolean required) {
+  ArgumentParser addPositional(string name, string description, boolean required) {
     return addPositional(name, description, required, null);
   }
 
   /** Registers a single positional argument with an optional default value. */
-  public ArgumentParser addPositional(string name, string description, boolean required, string? defaultValue) {
+  ArgumentParser addPositional(string name, string description, boolean required, string? defaultValue) {
     if (!positionals.isEmpty() && positionals[positionals.size() - 1ul].variadic) {
       throw new IllegalArgumentException("Cannot add positional '\{name}' after a variadic positional argument");
     }
@@ -383,7 +383,7 @@ public class ArgumentParser {
   }
 
   /** Registers a trailing variadic positional argument that captures all remaining positionals. */
-  public ArgumentParser addRestPositional(string name, string description, boolean required) {
+  ArgumentParser addRestPositional(string name, string description, boolean required) {
     if (!positionals.isEmpty() && positionals[positionals.size() - 1ul].variadic) {
       throw new IllegalArgumentException("Only one variadic positional argument is allowed");
     }
@@ -392,7 +392,7 @@ public class ArgumentParser {
   }
 
   /** Registers a nested subcommand parser (e.g. `mar build ...`). */
-  public ArgumentParser addSubcommand(ArgumentParser sub) {
+  ArgumentParser addSubcommand(ArgumentParser sub) {
     if (sub == null) {
       throw new NullPointerException("subcommand must not be null.");
     }
@@ -444,7 +444,7 @@ public class ArgumentParser {
    *
    * @throws ArgsException On unknown options, missing values/required arguments, or invalid choices.
    */
-  public ParsedArgs parse(string[] argv) {
+  ParsedArgs parse(string[] argv) {
     return parseSlice(argv, 0ul, progName);
   }
 
@@ -536,8 +536,8 @@ public class ArgumentParser {
           continue;
         }
 
-        ulong cIdx = 0ul;
-        ulong consumedExtra = 0ul;
+        ulong cIdx = 0;
+        ulong consumedExtra = 0;
         for (var ch : cluster) {
           if (autoHelp && ch == 'h' && !byShort.containsKey('h')) {
             return new ParsedArgs(
@@ -631,7 +631,7 @@ public class ArgumentParser {
 
     // Map positional values when no subcommand consumed the tail
     if (matchedSubName == null) {
-      ulong posCursor = 0ul;
+      ulong posCursor = 0;
       for (var pSpec : positionals) {
         ArrayList<string> bound = new ArrayList<string>(1ul);
         if (pSpec.variadic) {
@@ -677,7 +677,7 @@ public class ArgumentParser {
   }
 
   /** Renders formatted `--help` usage documentation for this command. */
-  public string formatHelp() {
+  string formatHelp() {
     return formatHelpWithPath(progName);
   }
 

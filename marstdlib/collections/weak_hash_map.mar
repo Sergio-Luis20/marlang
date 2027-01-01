@@ -37,19 +37,19 @@ internal class WeakHashMapIterator<K extends object, V> implements Iterator<MapE
   }
 
   @Override
-  public boolean hasNext() {
+  boolean hasNext() {
     checkForComodification();
     return cursor < snapshot.length;
   }
 
   @UnsafeCall
   @Override
-  public boolean hasNext() {
+  boolean hasNext() {
     return cursor < snapshot.length;
   }
 
   @Override
-  public MapEntry<K, V> next() {
+  MapEntry<K, V> next() {
     checkForComodification();
     if (cursor >= snapshot.length) {
       throw new NoSuchElementException("WeakHashMap iterator exhausted");
@@ -63,7 +63,7 @@ internal class WeakHashMapIterator<K extends object, V> implements Iterator<MapE
 
   @UnsafeCall
   @Override
-  public MapEntry<K, V> next() {
+  MapEntry<K, V> next() {
     if (cursor >= snapshot.length) {
       throw new NoSuchElementException("WeakHashMap iterator exhausted");
     }
@@ -75,7 +75,7 @@ internal class WeakHashMapIterator<K extends object, V> implements Iterator<MapE
   }
 
   @Override
-  public void remove() {
+  void remove() {
     checkForComodification();
     if (!hasLast) {
       throw new IllegalStateException("Cannot call remove() before next() or twice for the same element");
@@ -87,7 +87,7 @@ internal class WeakHashMapIterator<K extends object, V> implements Iterator<MapE
 
   @UnsafeCall
   @Override
-  public void remove() {
+  void remove() {
     if (!hasLast) {
       throw new IllegalStateException("Cannot call remove() before next() or twice for the same element");
     }
@@ -113,16 +113,16 @@ internal class WeakHashMapIterator<K extends object, V> implements Iterator<MapE
  * @since 0.1.6
  */
 class WeakHashMap<K extends object, V> implements Map<K, V>, Cloneable {
-  public static const ulong DEFAULT_INITIAL_CAPACITY = 16ul;
-  public static const ulong MAX_CAPACITY = 1ul << 62;
-  public static const ulong MAX_ENTRIES = (MAX_CAPACITY >> 2) * 3ul;
+  static const ulong DEFAULT_INITIAL_CAPACITY = 16;
+  static const ulong MAX_CAPACITY = 1ul << 62;
+  static const ulong MAX_ENTRIES = (MAX_CAPACITY >> 2) * 3ul;
 
   private WeakHashNode<K, V>[] buckets;
   private ulong count;
   internal ulong modCount;
 
   /** Approximate live entry count after expunging stale keys. */
-  public ulong length => size();
+  ulong length => size();
 
   private static ulong capacityForEntries(ulong expectedEntries) {
     return hash_table_capacity_for(expectedEntries, DEFAULT_INITIAL_CAPACITY, MAX_ENTRIES, "WeakHashMap");
@@ -149,12 +149,12 @@ class WeakHashMap<K extends object, V> implements Map<K, V>, Cloneable {
   }
 
   /** Creates an empty `WeakHashMap<K, V>` with default capacity. */
-  public WeakHashMap() {
+  WeakHashMap() {
     this(0ul);
   }
 
   /** Creates an empty `WeakHashMap<K, V>` pre-sized for `expectedEntries`. */
-  public WeakHashMap(ulong expectedEntries) {
+  WeakHashMap(ulong expectedEntries) {
     ulong cap = capacityForEntries(expectedEntries);
     this.buckets = new WeakHashNode<K, V>[cap];
     this.count = 0ul;
@@ -165,9 +165,9 @@ class WeakHashMap<K extends object, V> implements Map<K, V>, Cloneable {
    * Scans all buckets and removes entries whose weak keys have already been
    * collected by ARC, returning the number of purged entries.
    */
-  public ulong expungeStaleEntries() {
-    ulong removed = 0ul;
-    for (ulong i = 0ul; i < buckets.length; i++) {
+  ulong expungeStaleEntries() {
+    ulong removed = 0;
+    for (ulong i = 0; i < buckets.length; i++) {
       WeakHashNode<K, V> prev = null;
       WeakHashNode<K, V> cur = buckets[i];
       while (cur != null) {
@@ -194,7 +194,7 @@ class WeakHashMap<K extends object, V> implements Map<K, V>, Cloneable {
   private void rehash(ulong newCap) {
     WeakHashNode<K, V>[] nextBuckets = new WeakHashNode<K, V>[newCap];
     ulong mask = newCap - 1ul;
-    for (ulong i = 0ul; i < buckets.length; i++) {
+    for (ulong i = 0; i < buckets.length; i++) {
       WeakHashNode<K, V> cur = buckets[i];
       buckets[i] = null;
       while (cur != null) {
@@ -215,18 +215,18 @@ class WeakHashMap<K extends object, V> implements Map<K, V>, Cloneable {
   }
 
   @Override
-  public ulong size() {
+  ulong size() {
     expungeStaleEntries();
     return count;
   }
 
   @Override
-  public boolean isEmpty() {
+  boolean isEmpty() {
     return size() == 0ul;
   }
 
   @Override
-  public V get(K key) {
+  V get(K key) {
     Maybe<V> found = tryGet(key);
     if (!found.isPresent) {
       throw new NoSuchElementException("Key not found in WeakHashMap");
@@ -235,12 +235,12 @@ class WeakHashMap<K extends object, V> implements Map<K, V>, Cloneable {
   }
 
   @Override
-  public void set(K key, V value) {
+  void set(K key, V value) {
     put(key, value);
   }
 
   @Override
-  public Maybe<V> tryGet(K key) {
+  Maybe<V> tryGet(K key) {
     if (key == null) {
       return Maybe<V>();
     }
@@ -271,7 +271,7 @@ class WeakHashMap<K extends object, V> implements Map<K, V>, Cloneable {
   }
 
   @Override
-  public Maybe<V> put(K key, V value) {
+  Maybe<V> put(K key, V value) {
     checkNonNullKey(key);
     expungeStaleEntries();
     ulong h = hashOf(key);
@@ -302,7 +302,7 @@ class WeakHashMap<K extends object, V> implements Map<K, V>, Cloneable {
   }
 
   @Override
-  public boolean putIfAbsent(K key, V value) {
+  boolean putIfAbsent(K key, V value) {
     checkNonNullKey(key);
     if (containsKey(key)) {
       return false;
@@ -312,14 +312,14 @@ class WeakHashMap<K extends object, V> implements Map<K, V>, Cloneable {
   }
 
   @Override
-  public boolean containsKey(K key) {
+  boolean containsKey(K key) {
     return tryGet(key).isPresent;
   }
 
   @Override
-  public boolean containsValue(V value) {
+  boolean containsValue(V value) {
     expungeStaleEntries();
-    for (ulong i = 0ul; i < buckets.length; i++) {
+    for (ulong i = 0; i < buckets.length; i++) {
       WeakHashNode<K, V> cur = buckets[i];
       while (cur != null) {
         K live = cur.key;
@@ -333,7 +333,7 @@ class WeakHashMap<K extends object, V> implements Map<K, V>, Cloneable {
   }
 
   @Override
-  public Maybe<V> remove(K key) {
+  Maybe<V> remove(K key) {
     if (key == null) {
       return Maybe<V>();
     }
@@ -372,8 +372,8 @@ class WeakHashMap<K extends object, V> implements Map<K, V>, Cloneable {
   }
 
   @Override
-  public void clear() {
-    for (ulong i = 0ul; i < buckets.length; i++) {
+  void clear() {
+    for (ulong i = 0; i < buckets.length; i++) {
       WeakHashNode<K, V> cur = buckets[i];
       buckets[i] = null;
       while (cur != null) {
@@ -388,10 +388,10 @@ class WeakHashMap<K extends object, V> implements Map<K, V>, Cloneable {
   }
 
   @Override
-  public K[] keys() {
+  K[] keys() {
     ArrayList<K> acc = new ArrayList<K>();
     expungeStaleEntries();
-    for (ulong i = 0ul; i < buckets.length; i++) {
+    for (ulong i = 0; i < buckets.length; i++) {
       WeakHashNode<K, V> cur = buckets[i];
       while (cur != null) {
         K live = cur.key;
@@ -405,10 +405,10 @@ class WeakHashMap<K extends object, V> implements Map<K, V>, Cloneable {
   }
 
   @Override
-  public V[] values() {
+  V[] values() {
     ArrayList<V> acc = new ArrayList<V>();
     expungeStaleEntries();
-    for (ulong i = 0ul; i < buckets.length; i++) {
+    for (ulong i = 0; i < buckets.length; i++) {
       WeakHashNode<K, V> cur = buckets[i];
       while (cur != null) {
         K live = cur.key;
@@ -422,10 +422,10 @@ class WeakHashMap<K extends object, V> implements Map<K, V>, Cloneable {
   }
 
   @Override
-  public MapEntry<K, V>[] entries() {
+  MapEntry<K, V>[] entries() {
     ArrayList<MapEntry<K, V>> acc = new ArrayList<MapEntry<K, V>>();
     expungeStaleEntries();
-    for (ulong i = 0ul; i < buckets.length; i++) {
+    for (ulong i = 0; i < buckets.length; i++) {
       WeakHashNode<K, V> cur = buckets[i];
       while (cur != null) {
         K live = cur.key;
@@ -439,15 +439,15 @@ class WeakHashMap<K extends object, V> implements Map<K, V>, Cloneable {
   }
 
   @Override
-  public Iterator<MapEntry<K, V>> iterator() {
+  Iterator<MapEntry<K, V>> iterator() {
     return new WeakHashMapIterator<K, V>(this);
   }
 
   @Override
-  public WeakHashMap<K, V> clone() {
+  WeakHashMap<K, V> clone() {
     MapEntry<K, V>[] snap = entries();
     WeakHashMap<K, V> copy = new WeakHashMap<K, V>(snap.length);
-    for (ulong i = 0ul; i < snap.length; i++) {
+    for (ulong i = 0; i < snap.length; i++) {
       copy.put(snap[i].key, snap[i].value);
     }
     return copy;

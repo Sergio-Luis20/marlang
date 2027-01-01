@@ -22,7 +22,10 @@ import com.mar.compiler.ast.concrete.type.MemberType;
 import com.mar.compiler.ast.concrete.type.SimpleType;
 import com.mar.compiler.codegen.llvm.LlvmNativeBackend;
 import com.mar.compiler.driver.BuildCache;
+import com.mar.compiler.driver.BuildCache;
+import com.mar.compiler.driver.MarLibArchive;
 import com.mar.compiler.driver.MarProjectCompiler;
+import com.mar.compiler.driver.PackManifest;
 import com.mar.compiler.driver.StdlibResolver;
 import com.mar.compiler.driver.MarProjectCompiler.AnalyzedModule;
 import com.mar.compiler.driver.MarProjectCompiler.BuildOptions;
@@ -185,7 +188,9 @@ public final class MarWorkspaceService {
     private Map<Path, List<FrontendIssue>> analyzeFileAtVersion(Path file, long version) {
         Path norm = file.toAbsolutePath().normalize();
         Path root = effectiveSourceRoot(norm);
-        ProjectAnalysisResult result = compilerForFile(norm).analyzeProject(norm, root, openDocuments);
+        List<Path> depLibs = resolveManifestLibraries(norm);
+        List<Path> resDirs = resolveManifestResourceDirs(norm);
+        ProjectAnalysisResult result = compilerForFile(norm).analyzeProject(norm, root, openDocuments, depLibs, resDirs);
         CachedAnalysis cached = new CachedAnalysis(version, result);
         latestAnalyses.put(norm, cached);
         if (!result.modules().isEmpty()) {
@@ -213,7 +218,53 @@ public final class MarWorkspaceService {
         return diagnostics;
     }
 
+    private Optional<PackManifest> findManifestForFile(Path file) {
+        try {
+            Optional<Path> found = PackManifest.findInDirectoryOrAncestors(file);
+            if (found.isPresent()) {
+                return Optional.of(PackManifest.load(found.get()));
+            }
+        } catch (PackManifest.InvalidManifestException ignored) {
+        }
+        return Optional.empty();
+    }
+
+    private List<Path> resolveManifestLibraries(Path file) {
+        Optional<PackManifest> manifest = findManifestForFile(file);
+        if (manifest.isEmpty()) {
+            return List.of();
+        }
+        try {
+            return manifest.get().resolveDependencyArchives();
+        } catch (PackManifest.InvalidManifestException ignored) {
+            return List.of();
+        }
+    }
+
+    private List<String> resolveManifestLinks(Path file) {
+        return findManifestForFile(file).map(PackManifest::links).orElse(List.of());
+    }
+
+    private List<Path> resolveManifestResourceDirs(Path file) {
+        Optional<PackManifest> manifest = findManifestForFile(file);
+        if (manifest.isEmpty()) {
+            return List.of();
+        }
+        try {
+            return manifest.get().resolveResourceDirs();
+        } catch (PackManifest.InvalidManifestException ignored) {
+            return List.of();
+        }
+    }
+
     private Path effectiveSourceRoot(Path file) {
+        Optional<PackManifest> manifest = findManifestForFile(file);
+        if (manifest.isPresent()) {
+            Path manifestSrc = manifest.get().resolveSourceRoot();
+            if (file.startsWith(manifestSrc) && Files.isDirectory(manifestSrc)) {
+                return manifestSrc;
+            }
+        }
         if (workspaceRoot != null) {
             Path srcChild = workspaceRoot.resolve("src");
             if (file.startsWith(srcChild) && Files.isDirectory(srcChild)) {
@@ -255,7 +306,10 @@ public final class MarWorkspaceService {
                 .withVerifyIr(verifyIr)
                 .withUseFastLinker(useFastLinker)
                 .withReportTimings(reportTimings)
-                .withCacheDir(explicitCacheDir);
+                .withCacheDir(explicitCacheDir)
+                .withLibraryPaths(resolveManifestLibraries(norm))
+                .withExtraLinks(resolveManifestLinks(norm))
+                .withResourceDirs(resolveManifestResourceDirs(norm));
 
         Map<Path, String> overlays = Map.copyOf(openDocuments);
         ProjectAnalysisResult reusable = findReusableAnalysisForCompile(norm, effectiveRoot, overlays);
@@ -297,7 +351,10 @@ public final class MarWorkspaceService {
                 .withVerifyIr(verifyIr)
                 .withUseFastLinker(useFastLinker)
                 .withReportTimings(reportTimings)
-                .withCacheDir(explicitCacheDir);
+                .withCacheDir(explicitCacheDir)
+                .withLibraryPaths(resolveManifestLibraries(norm))
+                .withExtraLinks(resolveManifestLinks(norm))
+                .withResourceDirs(resolveManifestResourceDirs(norm));
 
         Map<Path, String> overlays = Map.copyOf(openDocuments);
         ProjectAnalysisResult reusable = findReusableAnalysisForCompile(norm, effectiveRoot, overlays);
@@ -1256,6 +1313,21 @@ public final class MarWorkspaceService {
         if (root != null && Files.isDirectory(root)) {
             collectImportCompletions(root, dirPart, itemPrefix, "package", "module", items);
         }
+        List<Path> depLibs = resolveManifestLibraries(file);
+        if (!depLibs.isEmpty()) {
+            BuildCache libCache = BuildCache.open(null).orElse(null);
+            for (Path libPath : depLibs) {
+                try {
+                    MarLibArchive.LoadedLibrary lib = MarLibArchive.load(libPath, libCache);
+                    String libTag = lib.manifest() != null ? lib.manifest().name() : "marlib";
+                    collectImportCompletions(
+                            lib.sourcesRoot(), dirPart, itemPrefix,
+                            libTag + " package", libTag + " module", items
+                    );
+                } catch (IOException ignored) {
+                }
+            }
+        }
         try {
             StdlibResolver.resolve(compiler.explicitStdlibRoot(), root).ifPresent(stdlibRoot ->
                     collectImportCompletions(stdlibRoot, dirPart, itemPrefix, "stdlib package", "stdlib module", items)
@@ -1396,7 +1468,7 @@ public final class MarWorkspaceService {
             boolean publicOnly
     ) {
         for (FieldSymbol f : staticType.staticFields()) {
-            if (publicOnly && !f.modifiers().contains(TokenType.KW_PUBLIC)) {
+            if (publicOnly && !isPublicMember(f.modifiers())) {
                 continue;
             }
             if (f.name().startsWith(memberPrefix)) {
@@ -1406,13 +1478,13 @@ public final class MarWorkspaceService {
         }
         for (CompositeSemanticType.PropertyInfo prop : staticType.allDeclaredProperties()) {
             if (!prop.isStatic()) continue;
-            if (publicOnly && !prop.modifiers().contains(TokenType.KW_PUBLIC)) continue;
+            if (publicOnly && !isPublicMember(prop.modifiers())) continue;
             if (prop.name().startsWith(memberPrefix)) {
                 items.putIfAbsent(prop.name(), makeCompletionItem(prop.name(), 10, prop.type().displayName(), findDocComment(prop, model, analysis)));
             }
         }
         for (FunctionSymbol m : staticType.allDeclaredStaticMethods()) {
-            if (publicOnly && !m.modifiers().contains(TokenType.KW_PUBLIC)) {
+            if (publicOnly && !isPublicMember(m.modifiers())) {
                 continue;
             }
             if (m.name().startsWith(memberPrefix)) {
@@ -1425,6 +1497,13 @@ public final class MarWorkspaceService {
                 items.putIfAbsent(evName, makeCompletionItem(evName, 20, staticType.name(), findDocComment(ev, model, analysis)));
             }
         }
+    }
+
+    private static boolean isPublicMember(Set<TokenType> modifiers) {
+        return !modifiers.contains(TokenType.KW_PRIVATE)
+                && !modifiers.contains(TokenType.KW_INTERNAL)
+                && !modifiers.contains(TokenType.KW_PROTECTED)
+                && !modifiers.contains(TokenType.KW_FAMILY);
     }
 
     private static PrimitiveType resolvePrimitiveByName(String name) {
@@ -1517,12 +1596,12 @@ public final class MarWorkspaceService {
             CompositeSemanticType strComp = BuiltinTypes.primitiveCompanionOf(StringSemanticType.INSTANCE);
             if (strComp != null) {
                 for (FunctionSymbol m : strComp.allDeclaredInstanceMethods()) {
-                    if (m.modifiers().contains(TokenType.KW_PUBLIC) && m.name().startsWith(prefix)) {
+                    if (isPublicMember(m.modifiers()) && m.name().startsWith(prefix)) {
                         items.putIfAbsent(m.name(), makeCompletionItem(m.name(), 2, formatSignatureDetail(m), findDocComment(m, model, analysis)));
                     }
                 }
                 for (CompositeSemanticType.PropertyInfo prop : strComp.allDeclaredProperties()) {
-                    if (!prop.isStatic() && prop.modifiers().contains(TokenType.KW_PUBLIC) && prop.name().startsWith(prefix)) {
+                    if (!prop.isStatic() && isPublicMember(prop.modifiers()) && prop.name().startsWith(prefix)) {
                         items.putIfAbsent(prop.name(), makeCompletionItem(prop.name(), 10, prop.type().displayName(), findDocComment(prop, model, analysis)));
                     }
                 }
@@ -1556,12 +1635,12 @@ public final class MarWorkspaceService {
             CompositeSemanticType primComp = BuiltinTypes.primitiveCompanionOf(p);
             if (primComp != null) {
                 for (FunctionSymbol m : primComp.allDeclaredInstanceMethods()) {
-                    if (m.modifiers().contains(TokenType.KW_PUBLIC) && m.name().startsWith(prefix)) {
+                    if (isPublicMember(m.modifiers()) && m.name().startsWith(prefix)) {
                         items.putIfAbsent(m.name(), makeCompletionItem(m.name(), 2, formatSignatureDetail(m), findDocComment(m, model, analysis)));
                     }
                 }
                 for (CompositeSemanticType.PropertyInfo prop : primComp.allDeclaredProperties()) {
-                    if (!prop.isStatic() && prop.modifiers().contains(TokenType.KW_PUBLIC) && prop.name().startsWith(prefix)) {
+                    if (!prop.isStatic() && isPublicMember(prop.modifiers()) && prop.name().startsWith(prefix)) {
                         items.putIfAbsent(prop.name(), makeCompletionItem(prop.name(), 10, prop.type().displayName(), findDocComment(prop, model, analysis)));
                     }
                 }

@@ -7,7 +7,7 @@ private const string WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
  *
  * @since 0.1.7
  */
-public enum WsOpcode : ubyte {
+enum WsOpcode : ubyte {
   CONTINUATION = 0x0u8,
   TEXT = 0x1u8,
   BINARY = 0x2u8,
@@ -21,32 +21,32 @@ public enum WsOpcode : ubyte {
  *
  * @since 0.1.7
  */
-public class WsMessage {
+class WsMessage {
   /** Message opcode (`TEXT`, `BINARY`, `CLOSE`, `PING`, or `PONG`). */
-  public const WsOpcode opcode;
+  const WsOpcode opcode;
 
   /** Raw message payload bytes. */
-  public ubyte[] data;
+  ubyte[] data;
 
   /** Creates a `WsMessage`. */
-  public WsMessage(WsOpcode opcode, ubyte[] data) {
+  WsMessage(WsOpcode opcode, ubyte[] data) {
     this.opcode = opcode;
     this.data = data;
   }
 
-  public boolean isText => opcode == WsOpcode.TEXT;
-  public boolean isBinary => opcode == WsOpcode.BINARY;
-  public boolean isClose => opcode == WsOpcode.CLOSE;
-  public boolean isPing => opcode == WsOpcode.PING;
-  public boolean isPong => opcode == WsOpcode.PONG;
+  boolean isText => opcode == WsOpcode.TEXT;
+  boolean isBinary => opcode == WsOpcode.BINARY;
+  boolean isClose => opcode == WsOpcode.CLOSE;
+  boolean isPing => opcode == WsOpcode.PING;
+  boolean isPong => opcode == WsOpcode.PONG;
 
   /** Decodes `data` as a UTF-8 `string`. */
-  public string text() {
+  string text() {
     return string.fromBytes(data);
   }
 
   /** Extracts the 2-byte big-endian RFC 6455 close status code (or `1005` if absent). */
-  public ushort closeCode() {
+  ushort closeCode() {
     if (opcode != WsOpcode.CLOSE || data.length < 2ul) {
       return 1005u16;
     }
@@ -54,7 +54,7 @@ public class WsMessage {
   }
 
   /** Extracts the optional UTF-8 close reason following the 2-byte close code. */
-  public string closeReason() {
+  string closeReason() {
     if (opcode != WsOpcode.CLOSE || data.length <= 2ul) {
       return "";
     }
@@ -63,7 +63,7 @@ public class WsMessage {
 }
 
 /** Computes RFC 6455 `Sec-WebSocket-Accept = Base64(SHA-1(key + GUID))`. */
-public string ws_compute_accept_key(string clientKey) {
+string ws_compute_accept_key(string clientKey) {
   ubyte[] digest = sha1("\{clientKey}\{WS_GUID}");
   return bytes.base64_encode(digest);
 }
@@ -85,9 +85,9 @@ private WsOpcode ws_opcode_from_byte(ubyte raw) {
  *
  * @since 0.1.7
  */
-public class WebSocket implements Closeable {
+class WebSocket implements Closeable {
   /** Default maximum reassembled message size (`16 MiB`). */
-  public static const ulong DEFAULT_MAX_MESSAGE_BYTES = 16ul * 1024ul * 1024ul;
+  static const ulong DEFAULT_MAX_MESSAGE_BYTES = 16ul * 1024ul * 1024ul;
 
   private BufferedInputStream inStream;
   private BufferedOutputStream outStream;
@@ -114,21 +114,21 @@ public class WebSocket implements Closeable {
   }
 
   /** Returns `true` if this WebSocket connection has been closed. */
-  public boolean isClosed => closedVal;
+  boolean isClosed => closedVal;
 
   /**
    * Opens a WebSocket client connection to `urlText` (`ws://` or `wss://`).
    *
    * @throws WebSocketException If the URL scheme is invalid or the RFC 6455 handshake fails.
    */
-  public static WebSocket connect(string urlText) {
+  static WebSocket connect(string urlText) {
     return connect(urlText, null, TlsConfig.defaultConfig());
   }
 
   /**
    * Opens a WebSocket client connection with optional `extraHeaders` and `tlsConfig`.
    */
-  public static WebSocket connect(string urlText, HttpHeaders extraHeaders, TlsConfig tlsConfig) {
+  static WebSocket connect(string urlText, HttpHeaders extraHeaders, TlsConfig tlsConfig) {
     Url url = Url.parse(urlText);
     if (url.scheme != "ws" && url.scheme != "wss" && url.scheme != "http" && url.scheme != "https") {
       throw new WebSocketException("Unsupported WebSocket URL scheme '\{url.scheme}'");
@@ -262,7 +262,7 @@ public class WebSocket implements Closeable {
   }
 
   /** Sends a single RFC 6455 frame (client frames are always masked). */
-  public synchronized void sendFrame(boolean fin, WsOpcode opcode, ubyte[] payload) {
+  synchronized void sendFrame(boolean fin, WsOpcode opcode, ubyte[] payload) {
     if (closedVal) {
       throw new WebSocketException("Cannot send frame on closed WebSocket");
     }
@@ -299,7 +299,7 @@ public class WebSocket implements Closeable {
       outStream.write(maskKey);
       if (len > 0ul) {
         ubyte[] masked = new ubyte[len];
-        for (ulong i = 0ul; i < len; i++) {
+        for (ulong i = 0; i < len; i++) {
           masked[i] = payload[i] ^ maskKey[i & 3ul];
         }
         outStream.write(masked);
@@ -311,17 +311,17 @@ public class WebSocket implements Closeable {
   }
 
   /** Sends a complete UTF-8 text message. */
-  public void sendText(string text) {
+  void sendText(string text) {
     sendFrame(true, WsOpcode.TEXT, text.toBytes());
   }
 
   /** Sends a complete binary message. */
-  public void sendBinary(ubyte[] data) {
+  void sendBinary(ubyte[] data) {
     sendFrame(true, WsOpcode.BINARY, data);
   }
 
   /** Sends a `PING` control frame (`payload.length <= 125`). */
-  public void sendPing(ubyte[] payload) {
+  void sendPing(ubyte[] payload) {
     if (payload.length > 125ul) {
       throw new WebSocketException("Control frame payload cannot exceed 125 bytes", 1002u16);
     }
@@ -329,7 +329,7 @@ public class WebSocket implements Closeable {
   }
 
   /** Sends a `PONG` control frame (`payload.length <= 125`). */
-  public void sendPong(ubyte[] payload) {
+  void sendPong(ubyte[] payload) {
     if (payload.length > 125ul) {
       throw new WebSocketException("Control frame payload cannot exceed 125 bytes", 1002u16);
     }
@@ -342,7 +342,7 @@ public class WebSocket implements Closeable {
    *
    * Returns `null` on clean EOF or after closing.
    */
-  public WsMessage receive() {
+  WsMessage receive() {
     if (closedVal) {
       return null;
     }
@@ -421,7 +421,7 @@ public class WebSocket implements Closeable {
         : new ubyte[0];
 
       if (masked && payloadLen > 0ul) {
-        for (ulong i = 0ul; i < payloadLen; i++) {
+        for (ulong i = 0; i < payloadLen; i++) {
           payload[i] = payload[i] ^ maskKey[i & 3ul];
         }
       }
@@ -500,7 +500,7 @@ public class WebSocket implements Closeable {
   }
 
   /** Sends an RFC 6455 `CLOSE` frame with `statusCode` and `reason`, then closes the socket. */
-  public synchronized void close(ushort statusCode, string reason) {
+  synchronized void close(ushort statusCode, string reason) {
     if (closedVal) {
       return;
     }
@@ -524,7 +524,7 @@ public class WebSocket implements Closeable {
 
   /** Closes this WebSocket normally (`1000 Normal Closure`). */
   @Override
-  public void close() {
+  void close() {
     close(1000u16, "");
   }
 }

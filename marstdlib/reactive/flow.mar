@@ -16,13 +16,13 @@ internal class MapSubscriber<T, R> implements Subscriber<T>, Subscription {
   }
 
   @Override
-  public void onSubscribe(Subscription subscription) {
+  void onSubscribe(Subscription subscription) {
     this.upstream = subscription;
     downstream.onSubscribe(this);
   }
 
   @Override
-  public void onNext(T item) {
+  void onNext(T item) {
     if (done) return;
     try {
       downstream.onNext(mapper.apply(item));
@@ -34,26 +34,26 @@ internal class MapSubscriber<T, R> implements Subscriber<T>, Subscription {
   }
 
   @Override
-  public void onError(Throwable error) {
+  void onError(Throwable error) {
     if (done) return;
     done = true;
     downstream.onError(error);
   }
 
   @Override
-  public void onComplete() {
+  void onComplete() {
     if (done) return;
     done = true;
     downstream.onComplete();
   }
 
   @Override
-  public void request(ulong n) {
+  void request(ulong n) {
     if (upstream != null) upstream.request(n);
   }
 
   @Override
-  public void cancel() {
+  void cancel() {
     done = true;
     if (upstream != null) upstream.cancel();
   }
@@ -69,7 +69,7 @@ internal class MapPublisher<T, R> implements Publisher<R> {
   }
 
   @Override
-  public void subscribe(Subscriber<R> subscriber) {
+  void subscribe(Subscriber<R> subscriber) {
     if (subscriber == null) throw new NullPointerException("subscriber must not be null.");
     source.subscribe(new MapSubscriber<T, R>(subscriber, mapper));
   }
@@ -117,7 +117,7 @@ internal class FilterSubscriber<T> implements Subscriber<T>, Subscription {
     }
     try {
       while (true) {
-        ulong batch = 0ul;
+        ulong batch = 0;
         synchronized (this) {
           if (done || pendingRequests == 0ul || upstream == null) {
             drainingRequests = false;
@@ -138,7 +138,7 @@ internal class FilterSubscriber<T> implements Subscriber<T>, Subscription {
   }
 
   @Override
-  public void onSubscribe(Subscription subscription) {
+  void onSubscribe(Subscription subscription) {
     synchronized (this) {
       this.upstream = subscription;
     }
@@ -146,7 +146,7 @@ internal class FilterSubscriber<T> implements Subscriber<T>, Subscription {
   }
 
   @Override
-  public void onNext(T item) {
+  void onNext(T item) {
     synchronized (this) {
       if (done) return;
     }
@@ -173,7 +173,7 @@ internal class FilterSubscriber<T> implements Subscriber<T>, Subscription {
   }
 
   @Override
-  public void onError(Throwable error) {
+  void onError(Throwable error) {
     synchronized (this) {
       if (done) return;
       done = true;
@@ -182,7 +182,7 @@ internal class FilterSubscriber<T> implements Subscriber<T>, Subscription {
   }
 
   @Override
-  public void onComplete() {
+  void onComplete() {
     synchronized (this) {
       if (done) return;
       done = true;
@@ -191,12 +191,12 @@ internal class FilterSubscriber<T> implements Subscriber<T>, Subscription {
   }
 
   @Override
-  public void request(ulong n) {
+  void request(ulong n) {
     requestUpstream(n);
   }
 
   @Override
-  public void cancel() {
+  void cancel() {
     Subscription up = null;
     synchronized (this) {
       if (done) return;
@@ -218,7 +218,7 @@ internal class FilterPublisher<T> implements Publisher<T> {
   }
 
   @Override
-  public void subscribe(Subscriber<T> subscriber) {
+  void subscribe(Subscriber<T> subscriber) {
     if (subscriber == null) throw new NullPointerException("subscriber must not be null.");
     source.subscribe(new FilterSubscriber<T>(subscriber, pred));
   }
@@ -240,7 +240,7 @@ internal class TakeSubscriber<T> implements Subscriber<T>, Subscription {
   }
 
   @Override
-  public void onSubscribe(Subscription subscription) {
+  void onSubscribe(Subscription subscription) {
     this.upstream = subscription;
     if (remaining == 0ul) {
       done = true;
@@ -253,7 +253,7 @@ internal class TakeSubscriber<T> implements Subscriber<T>, Subscription {
   }
 
   @Override
-  public void onNext(T item) {
+  void onNext(T item) {
     if (done) return;
     if (remaining > 0ul) {
       remaining--;
@@ -270,21 +270,21 @@ internal class TakeSubscriber<T> implements Subscriber<T>, Subscription {
   }
 
   @Override
-  public void onError(Throwable error) {
+  void onError(Throwable error) {
     if (done) return;
     done = true;
     downstream.onError(error);
   }
 
   @Override
-  public void onComplete() {
+  void onComplete() {
     if (done) return;
     done = true;
     downstream.onComplete();
   }
 
   @Override
-  public void request(ulong n) {
+  void request(ulong n) {
     if (done) return;
     if (n == 0ul) {
       done = true;
@@ -292,7 +292,7 @@ internal class TakeSubscriber<T> implements Subscriber<T>, Subscription {
       downstream.onError(new IllegalArgumentException("Reactive Streams Rule 3.9: request(n) requires n > 0"));
       return;
     }
-    ulong toAsk = 0ul;
+    ulong toAsk = 0;
     synchronized (this) {
       if (requestedCap == 0ul) {
         return;
@@ -306,7 +306,7 @@ internal class TakeSubscriber<T> implements Subscriber<T>, Subscription {
   }
 
   @Override
-  public void cancel() {
+  void cancel() {
     done = true;
     if (upstream != null) upstream.cancel();
   }
@@ -322,7 +322,7 @@ internal class TakePublisher<T> implements Publisher<T> {
   }
 
   @Override
-  public void subscribe(Subscriber<T> subscriber) {
+  void subscribe(Subscriber<T> subscriber) {
     if (subscriber == null) throw new NullPointerException("subscriber must not be null.");
     source.subscribe(new TakeSubscriber<T>(subscriber, count));
   }
@@ -370,7 +370,7 @@ internal class SkipSubscriber<T> implements Subscriber<T>, Subscription {
     }
     try {
       while (true) {
-        ulong batch = 0ul;
+        ulong batch = 0;
         synchronized (this) {
           if (done || pendingRequests == 0ul || upstream == null) {
             drainingRequests = false;
@@ -391,7 +391,7 @@ internal class SkipSubscriber<T> implements Subscriber<T>, Subscription {
   }
 
   @Override
-  public void onSubscribe(Subscription subscription) {
+  void onSubscribe(Subscription subscription) {
     synchronized (this) {
       this.upstream = subscription;
     }
@@ -399,7 +399,7 @@ internal class SkipSubscriber<T> implements Subscriber<T>, Subscription {
   }
 
   @Override
-  public void onNext(T item) {
+  void onNext(T item) {
     boolean shouldSkip = false;
     synchronized (this) {
       if (done) return;
@@ -416,7 +416,7 @@ internal class SkipSubscriber<T> implements Subscriber<T>, Subscription {
   }
 
   @Override
-  public void onError(Throwable error) {
+  void onError(Throwable error) {
     synchronized (this) {
       if (done) return;
       done = true;
@@ -425,7 +425,7 @@ internal class SkipSubscriber<T> implements Subscriber<T>, Subscription {
   }
 
   @Override
-  public void onComplete() {
+  void onComplete() {
     synchronized (this) {
       if (done) return;
       done = true;
@@ -434,12 +434,12 @@ internal class SkipSubscriber<T> implements Subscriber<T>, Subscription {
   }
 
   @Override
-  public void request(ulong n) {
+  void request(ulong n) {
     requestUpstream(n);
   }
 
   @Override
-  public void cancel() {
+  void cancel() {
     Subscription up = null;
     synchronized (this) {
       if (done) return;
@@ -461,7 +461,7 @@ internal class SkipPublisher<T> implements Publisher<T> {
   }
 
   @Override
-  public void subscribe(Subscriber<T> subscriber) {
+  void subscribe(Subscriber<T> subscriber) {
     if (subscriber == null) throw new NullPointerException("subscriber must not be null.");
     source.subscribe(new SkipSubscriber<T>(subscriber, count));
   }
@@ -481,13 +481,13 @@ internal class PeekSubscriber<T> implements Subscriber<T>, Subscription {
   }
 
   @Override
-  public void onSubscribe(Subscription subscription) {
+  void onSubscribe(Subscription subscription) {
     this.upstream = subscription;
     downstream.onSubscribe(this);
   }
 
   @Override
-  public void onNext(T item) {
+  void onNext(T item) {
     if (done) return;
     try {
       action.accept(item);
@@ -501,26 +501,26 @@ internal class PeekSubscriber<T> implements Subscriber<T>, Subscription {
   }
 
   @Override
-  public void onError(Throwable error) {
+  void onError(Throwable error) {
     if (done) return;
     done = true;
     downstream.onError(error);
   }
 
   @Override
-  public void onComplete() {
+  void onComplete() {
     if (done) return;
     done = true;
     downstream.onComplete();
   }
 
   @Override
-  public void request(ulong n) {
+  void request(ulong n) {
     if (upstream != null) upstream.request(n);
   }
 
   @Override
-  public void cancel() {
+  void cancel() {
     done = true;
     if (upstream != null) upstream.cancel();
   }
@@ -536,7 +536,7 @@ internal class PeekPublisher<T> implements Publisher<T> {
   }
 
   @Override
-  public void subscribe(Subscriber<T> subscriber) {
+  void subscribe(Subscriber<T> subscriber) {
     if (subscriber == null) throw new NullPointerException("subscriber must not be null.");
     source.subscribe(new PeekSubscriber<T>(subscriber, action));
   }
@@ -561,13 +561,13 @@ internal class OnErrorReturnSubscriber<T> implements Subscriber<T>, Subscription
   }
 
   @Override
-  public void onSubscribe(Subscription subscription) {
+  void onSubscribe(Subscription subscription) {
     this.upstream = subscription;
     downstream.onSubscribe(this);
   }
 
   @Override
-  public void onNext(T item) {
+  void onNext(T item) {
     synchronized (this) {
       if (done) return;
       if (demand > 0ul && demand != UNBOUNDED_DEMAND) {
@@ -578,7 +578,7 @@ internal class OnErrorReturnSubscriber<T> implements Subscriber<T>, Subscription
   }
 
   @Override
-  public void onError(Throwable error) {
+  void onError(Throwable error) {
     T fallbackVal;
     try {
       fallbackVal = fallbackFn.apply(error);
@@ -609,7 +609,7 @@ internal class OnErrorReturnSubscriber<T> implements Subscriber<T>, Subscription
   }
 
   @Override
-  public void onComplete() {
+  void onComplete() {
     synchronized (this) {
       if (done) return;
       done = true;
@@ -618,7 +618,7 @@ internal class OnErrorReturnSubscriber<T> implements Subscriber<T>, Subscription
   }
 
   @Override
-  public void request(ulong n) {
+  void request(ulong n) {
     if (n == 0ul) {
       synchronized (this) {
         if (done) return;
@@ -652,7 +652,7 @@ internal class OnErrorReturnSubscriber<T> implements Subscriber<T>, Subscription
   }
 
   @Override
-  public void cancel() {
+  void cancel() {
     synchronized (this) {
       done = true;
       hasFallbackPending = false;
@@ -671,7 +671,7 @@ internal class OnErrorReturnPublisher<T> implements Publisher<T> {
   }
 
   @Override
-  public void subscribe(Subscriber<T> subscriber) {
+  void subscribe(Subscriber<T> subscriber) {
     if (subscriber == null) throw new NullPointerException("subscriber must not be null.");
     source.subscribe(new OnErrorReturnSubscriber<T>(subscriber, fallbackFn));
   }
@@ -707,14 +707,14 @@ internal class BufferOperatorSubscriber<T> implements Subscriber<T>, Subscriptio
   }
 
   @Override
-  public void onSubscribe(Subscription subscription) {
+  void onSubscribe(Subscription subscription) {
     this.upstream = subscription;
     downstream.onSubscribe(this);
     subscription.request(UNBOUNDED_DEMAND);
   }
 
   @Override
-  public void onNext(T item) {
+  void onNext(T item) {
     while (true) {
       boolean needWait = false;
       boolean triggerDrain = false;
@@ -763,7 +763,7 @@ internal class BufferOperatorSubscriber<T> implements Subscriber<T>, Subscriptio
   }
 
   @Override
-  public void onError(Throwable error) {
+  void onError(Throwable error) {
     boolean triggerDrain = false;
     synchronized (this) {
       if (cancelled || terminated || upstreamDone) return;
@@ -779,7 +779,7 @@ internal class BufferOperatorSubscriber<T> implements Subscriber<T>, Subscriptio
   }
 
   @Override
-  public void onComplete() {
+  void onComplete() {
     boolean triggerDrain = false;
     synchronized (this) {
       if (cancelled || terminated || upstreamDone) return;
@@ -794,7 +794,7 @@ internal class BufferOperatorSubscriber<T> implements Subscriber<T>, Subscriptio
   }
 
   @Override
-  public void request(ulong n) {
+  void request(ulong n) {
     boolean triggerDrain = false;
     synchronized (this) {
       if (cancelled || terminated) return;
@@ -813,7 +813,7 @@ internal class BufferOperatorSubscriber<T> implements Subscriber<T>, Subscriptio
   }
 
   @Override
-  public void cancel() {
+  void cancel() {
     Subscription up = null;
     synchronized (this) {
       cancelled = true;
@@ -885,7 +885,7 @@ internal class BufferOperatorPublisher<T> implements Publisher<T> {
   }
 
   @Override
-  public void subscribe(Subscriber<T> subscriber) {
+  void subscribe(Subscriber<T> subscriber) {
     if (subscriber == null) throw new NullPointerException("subscriber must not be null.");
     source.subscribe(new BufferOperatorSubscriber<T>(subscriber, capacity, strategy));
   }
@@ -900,22 +900,22 @@ internal class FlatMapInnerSubscriber<T, R> implements Subscriber<R> {
   }
 
   @Override
-  public void onSubscribe(Subscription subscription) {
+  void onSubscribe(Subscription subscription) {
     parentSub.onInnerSubscribe(subscription);
   }
 
   @Override
-  public void onNext(R item) {
+  void onNext(R item) {
     parentSub.onInnerNext(item);
   }
 
   @Override
-  public void onError(Throwable error) {
+  void onError(Throwable error) {
     parentSub.onInnerError(error);
   }
 
   @Override
-  public void onComplete() {
+  void onComplete() {
     parentSub.onInnerComplete();
   }
 }
@@ -944,13 +944,13 @@ internal class FlatMapSubscriber<T, R> implements Subscriber<T>, Subscription {
   }
 
   @Override
-  public void onSubscribe(Subscription subscription) {
+  void onSubscribe(Subscription subscription) {
     this.outerSub = subscription;
     downstream.onSubscribe(this);
   }
 
   @Override
-  public void onNext(T item) {
+  void onNext(T item) {
     synchronized (this) {
       if (cancelled || terminated) return;
       innerActive = true;
@@ -970,7 +970,7 @@ internal class FlatMapSubscriber<T, R> implements Subscriber<T>, Subscription {
   }
 
   internal void onInnerSubscribe(Subscription sub) {
-    ulong toRequest = 0ul;
+    ulong toRequest = 0;
     boolean shouldCancel = false;
     synchronized (this) {
       if (cancelled || terminated) {
@@ -1037,7 +1037,7 @@ internal class FlatMapSubscriber<T, R> implements Subscriber<T>, Subscription {
   }
 
   @Override
-  public void onError(Throwable error) {
+  void onError(Throwable error) {
     Subscription inn = null;
     synchronized (this) {
       if (cancelled || terminated) return;
@@ -1050,7 +1050,7 @@ internal class FlatMapSubscriber<T, R> implements Subscriber<T>, Subscription {
   }
 
   @Override
-  public void onComplete() {
+  void onComplete() {
     boolean finishNow = false;
     synchronized (this) {
       if (cancelled || terminated) return;
@@ -1066,7 +1066,7 @@ internal class FlatMapSubscriber<T, R> implements Subscriber<T>, Subscription {
   }
 
   @Override
-  public void request(ulong n) {
+  void request(ulong n) {
     if (n == 0ul) {
       cancel();
       downstream.onError(new IllegalArgumentException("Reactive Streams Rule 3.9: request(n) requires n > 0"));
@@ -1092,7 +1092,7 @@ internal class FlatMapSubscriber<T, R> implements Subscriber<T>, Subscription {
   }
 
   @Override
-  public void cancel() {
+  void cancel() {
     Subscription out = null;
     Subscription inn = null;
     synchronized (this) {
@@ -1119,7 +1119,7 @@ internal class FlatMapPublisher<T, R> implements Publisher<R> {
   }
 
   @Override
-  public void subscribe(Subscriber<R> subscriber) {
+  void subscribe(Subscriber<R> subscriber) {
     if (subscriber == null) throw new NullPointerException("subscriber must not be null.");
     source.subscribe(new FlatMapSubscriber<T, R>(subscriber, mapper));
   }
@@ -1139,19 +1139,19 @@ internal class BlockingCollectSubscriber<T> implements Subscriber<T> {
   }
 
   @Override
-  public void onSubscribe(Subscription subscription) {
+  void onSubscribe(Subscription subscription) {
     subscription.request(UNBOUNDED_DEMAND);
   }
 
   @Override
-  public void onNext(T item) {
+  void onNext(T item) {
     synchronized (this) {
       items.add(item);
     }
   }
 
   @Override
-  public void onError(Throwable error) {
+  void onError(Throwable error) {
     synchronized (this) {
       err = error;
     }
@@ -1159,7 +1159,7 @@ internal class BlockingCollectSubscriber<T> implements Subscriber<T> {
   }
 
   @Override
-  public void onComplete() {
+  void onComplete() {
     done.signal();
   }
 }
@@ -1179,13 +1179,13 @@ internal class BlockingFirstSubscriber<T> implements Subscriber<T> {
   }
 
   @Override
-  public void onSubscribe(Subscription subscription) {
+  void onSubscribe(Subscription subscription) {
     this.sub = subscription;
     subscription.request(1ul);
   }
 
   @Override
-  public void onNext(T item) {
+  void onNext(T item) {
     Subscription s = null;
     synchronized (this) {
       if (found) return;
@@ -1199,7 +1199,7 @@ internal class BlockingFirstSubscriber<T> implements Subscriber<T> {
   }
 
   @Override
-  public void onError(Throwable error) {
+  void onError(Throwable error) {
     synchronized (this) {
       if (found) return;
       err = error;
@@ -1208,7 +1208,7 @@ internal class BlockingFirstSubscriber<T> implements Subscriber<T> {
   }
 
   @Override
-  public void onComplete() {
+  void onComplete() {
     done.signal();
   }
 }
@@ -1229,7 +1229,7 @@ internal class BlockingFirstSubscriber<T> implements Subscriber<T> {
  * @see SubmissionPublisher
  * @since 0.1.6
  */
-public class Flow<T> implements Publisher<T> {
+class Flow<T> implements Publisher<T> {
   private Publisher<T> source;
 
   internal Flow(Publisher<T> source) {
@@ -1245,7 +1245,7 @@ public class Flow<T> implements Publisher<T> {
    * @param source Source value or stream.
    * @return A `Flow<T>` applying this stage.
    */
-  public static Flow<T> from(Publisher<T> source) {
+  static Flow<T> from(Publisher<T> source) {
     return new Flow<T>(source);
   }
 
@@ -1255,7 +1255,7 @@ public class Flow<T> implements Publisher<T> {
    * @param value Value to process or store.
    * @return A `Flow<T>` applying this stage.
    */
-  public static Flow<T> just(T value) {
+  static Flow<T> just(T value) {
     return new Flow<T>(new JustPublisher<T>(value));
   }
 
@@ -1266,7 +1266,7 @@ public class Flow<T> implements Publisher<T> {
    * @return A `Flow<T>` applying this stage.
    * @throws NullPointerException If iterable must not be null.
    */
-  public static Flow<T> fromIterable(ReadOnlyIterable<T> iterable) {
+  static Flow<T> fromIterable(ReadOnlyIterable<T> iterable) {
     if (iterable == null) throw new NullPointerException("iterable must not be null.");
     return new Flow<T>(new IterablePublisher<T>(iterable));
   }
@@ -1277,7 +1277,7 @@ public class Flow<T> implements Publisher<T> {
    * @param slice Input slice view.
    * @return A `Flow<T>` applying this stage.
    */
-  public static Flow<T> fromSlice(Slice<T> slice) {
+  static Flow<T> fromSlice(Slice<T> slice) {
     return new Flow<T>(new SlicePublisher<T>(slice));
   }
 
@@ -1286,7 +1286,7 @@ public class Flow<T> implements Publisher<T> {
    *
    * @return A `Flow<T>` applying this stage.
    */
-  public static Flow<T> empty() {
+  static Flow<T> empty() {
     return new Flow<T>(new EmptyPublisher<T>());
   }
 
@@ -1297,13 +1297,13 @@ public class Flow<T> implements Publisher<T> {
    * @return A `Flow<T>` applying this stage.
    * @throws NullPointerException If err must not be null.
    */
-  public static Flow<T> error(Throwable err) {
+  static Flow<T> error(Throwable err) {
     if (err == null) throw new NullPointerException("err must not be null.");
     return new Flow<T>(new ErrorPublisher<T>(err));
   }
 
   @Override
-  public void subscribe(Subscriber<T> subscriber) {
+  void subscribe(Subscriber<T> subscriber) {
     source.subscribe(subscriber);
   }
 
@@ -1316,7 +1316,7 @@ public class Flow<T> implements Publisher<T> {
    * @return A `Flow<R>` applying this stage.
    * @throws NullPointerException If mapper must not be null.
    */
-  public <R> Flow<R> map(Function<T, R> mapper) {
+  <R> Flow<R> map(Function<T, R> mapper) {
     if (mapper == null) throw new NullPointerException("mapper must not be null.");
     return new Flow<R>(new MapPublisher<T, R>(source, mapper));
   }
@@ -1328,7 +1328,7 @@ public class Flow<T> implements Publisher<T> {
    * @return A `Flow<T>` applying this stage.
    * @throws NullPointerException If predicate must not be null.
    */
-  public Flow<T> filter(Predicate<T> predicate) {
+  Flow<T> filter(Predicate<T> predicate) {
     if (predicate == null) throw new NullPointerException("predicate must not be null.");
     return new Flow<T>(new FilterPublisher<T>(source, predicate));
   }
@@ -1340,7 +1340,7 @@ public class Flow<T> implements Publisher<T> {
    * @return A `Flow<R>` applying this stage.
    * @throws NullPointerException If mapper must not be null.
    */
-  public <R> Flow<R> flatMap(Function<T, Publisher<R>> mapper) {
+  <R> Flow<R> flatMap(Function<T, Publisher<R>> mapper) {
     if (mapper == null) throw new NullPointerException("mapper must not be null.");
     return new Flow<R>(new FlatMapPublisher<T, R>(source, mapper));
   }
@@ -1351,7 +1351,7 @@ public class Flow<T> implements Publisher<T> {
    * @param count Number of items or bytes.
    * @return A `Flow<T>` applying this stage.
    */
-  public Flow<T> take(ulong count) {
+  Flow<T> take(ulong count) {
     return new Flow<T>(new TakePublisher<T>(source, count));
   }
 
@@ -1361,7 +1361,7 @@ public class Flow<T> implements Publisher<T> {
    * @param count Number of items or bytes.
    * @return A `Flow<T>` applying this stage.
    */
-  public Flow<T> skip(ulong count) {
+  Flow<T> skip(ulong count) {
     return new Flow<T>(new SkipPublisher<T>(source, count));
   }
 
@@ -1372,7 +1372,7 @@ public class Flow<T> implements Publisher<T> {
    * @return A `Flow<T>` applying this stage.
    * @throws NullPointerException If action must not be null.
    */
-  public Flow<T> peek(Consumer<T> action) {
+  Flow<T> peek(Consumer<T> action) {
     if (action == null) throw new NullPointerException("action must not be null.");
     return new Flow<T>(new PeekPublisher<T>(source, action));
   }
@@ -1384,7 +1384,7 @@ public class Flow<T> implements Publisher<T> {
    * @return A `Flow<T>` applying this stage.
    * @throws NullPointerException If fallbackFn must not be null.
    */
-  public Flow<T> onErrorReturn(Function<Throwable, T> fallbackFn) {
+  Flow<T> onErrorReturn(Function<Throwable, T> fallbackFn) {
     if (fallbackFn == null) throw new NullPointerException("fallbackFn must not be null.");
     return new Flow<T>(new OnErrorReturnPublisher<T>(source, fallbackFn));
   }
@@ -1397,7 +1397,7 @@ public class Flow<T> implements Publisher<T> {
    * @return A `Flow<T>` applying this stage.
    * @throws IllegalArgumentException If buffer capacity must be greater than 0.
    */
-  public Flow<T> buffer(ulong capacity, BackpressureStrategy strategy) {
+  Flow<T> buffer(ulong capacity, BackpressureStrategy strategy) {
     if (strategy != BackpressureStrategy.BUFFER && capacity == 0ul) {
       throw new IllegalArgumentException("buffer capacity must be greater than 0.");
     }
@@ -1411,7 +1411,7 @@ public class Flow<T> implements Publisher<T> {
    * @return A `Flow<T>` applying this stage.
    * @throws NullPointerException If executor must not be null.
    */
-  public Flow<T> subscribeOn(Executor executor) {
+  Flow<T> subscribeOn(Executor executor) {
     if (executor == null) throw new NullPointerException("executor must not be null.");
     return new Flow<T>(new SubscribeOnPublisher<T>(source, executor));
   }
@@ -1422,7 +1422,7 @@ public class Flow<T> implements Publisher<T> {
    * @param executor Target `Executor` instance.
    * @return A `Flow<T>` applying this stage.
    */
-  public Flow<T> publishOn(Executor executor) {
+  Flow<T> publishOn(Executor executor) {
     return publishOn(executor, 64ul);
   }
 
@@ -1435,7 +1435,7 @@ public class Flow<T> implements Publisher<T> {
    * @throws NullPointerException If executor must not be null.
    * @throws IllegalArgumentException If prefetchCapacity must be greater than 0.
    */
-  public Flow<T> publishOn(Executor executor, ulong prefetchCapacity) {
+  Flow<T> publishOn(Executor executor, ulong prefetchCapacity) {
     if (executor == null) throw new NullPointerException("executor must not be null.");
     if (prefetchCapacity == 0ul) throw new IllegalArgumentException("prefetchCapacity must be greater than 0.");
     return new Flow<T>(new PublishOnPublisher<T>(source, executor, prefetchCapacity));
@@ -1449,7 +1449,7 @@ public class Flow<T> implements Publisher<T> {
    * @param onNextFn The on next fn (`Consumer<T>`).
    * @return The resulting `LambdaSubscriber<T>` value.
    */
-  public LambdaSubscriber<T> subscribe(Consumer<T> onNextFn) {
+  LambdaSubscriber<T> subscribe(Consumer<T> onNextFn) {
     return subscribe(onNextFn, null, null);
   }
 
@@ -1461,7 +1461,7 @@ public class Flow<T> implements Publisher<T> {
    * @param onCompleteFn The on complete fn (`Runnable`).
    * @return The resulting `LambdaSubscriber<T>` value.
    */
-  public LambdaSubscriber<T> subscribe(Consumer<T> onNextFn, Consumer<Throwable> onErrorFn, Runnable onCompleteFn) {
+  LambdaSubscriber<T> subscribe(Consumer<T> onNextFn, Consumer<Throwable> onErrorFn, Runnable onCompleteFn) {
     LambdaSubscriber<T> sub = new LambdaSubscriber<T>(onNextFn, onErrorFn, onCompleteFn, UNBOUNDED_DEMAND);
     source.subscribe(sub);
     return sub;
@@ -1472,7 +1472,7 @@ public class Flow<T> implements Publisher<T> {
    *
    * @return The resulting `ArrayList<T>` value.
    */
-  public ArrayList<T> collectList() {
+  ArrayList<T> collectList() {
     BlockingCollectSubscriber<T> sub = new BlockingCollectSubscriber<T>();
     source.subscribe(sub);
     try {
@@ -1491,7 +1491,7 @@ public class Flow<T> implements Publisher<T> {
    *
    * @return A `Maybe<T>` containing the result if present, or `Maybe.none()` otherwise.
    */
-  public Maybe<T> first() {
+  Maybe<T> first() {
     BlockingFirstSubscriber<T> sub = new BlockingFirstSubscriber<T>();
     source.subscribe(sub);
     try {
@@ -1510,7 +1510,7 @@ public class Flow<T> implements Publisher<T> {
    *
    * @return The resulting `ulong` value.
    */
-  public ulong count() {
+  ulong count() {
     return collectList().size();
   }
 
@@ -1521,7 +1521,7 @@ public class Flow<T> implements Publisher<T> {
    *
    * @return A lazy `Promise<ArrayList<T>>` resolving to the asynchronous result.
    */
-  public Promise<ArrayList<T>> collectListAsync() {
+  Promise<ArrayList<T>> collectListAsync() {
     OneshotChannel<ArrayList<T>> ch = async_oneshot<ArrayList<T>>();
     source.subscribe(new CollectListAsyncSubscriber<T>(ch.sender));
     return ch.receiver;
@@ -1532,7 +1532,7 @@ public class Flow<T> implements Publisher<T> {
    *
    * @return A lazy `Promise<Maybe<T>>` resolving to the asynchronous result.
    */
-  public Promise<Maybe<T>> firstAsync() {
+  Promise<Maybe<T>> firstAsync() {
     OneshotChannel<Maybe<T>> ch = async_oneshot<Maybe<T>>();
     source.subscribe(new FirstAsyncSubscriber<T>(ch.sender));
     return ch.receiver;
@@ -1543,7 +1543,7 @@ public class Flow<T> implements Publisher<T> {
    *
    * @return A lazy `Promise<T>` resolving to the asynchronous result.
    */
-  public Promise<T> singleAsync() {
+  Promise<T> singleAsync() {
     OneshotChannel<T> ch = async_oneshot<T>();
     source.subscribe(new SingleAsyncSubscriber<T>(ch.sender));
     return ch.receiver;
@@ -1557,7 +1557,7 @@ public class Flow<T> implements Publisher<T> {
    * @return A lazy `Promise<R>` resolving to the asynchronous result.
    * @throws NullPointerException If accumulator must not be null.
    */
-  public <R> Promise<R> foldAsync(R initial, BiFunction<R, T, R> accumulator) {
+  <R> Promise<R> foldAsync(R initial, BiFunction<R, T, R> accumulator) {
     if (accumulator == null) throw new NullPointerException("accumulator must not be null.");
     OneshotChannel<R> ch = async_oneshot<R>();
     source.subscribe(new FoldAsyncSubscriber<T, R>(initial, accumulator, ch.sender));
@@ -1571,7 +1571,7 @@ public class Flow<T> implements Publisher<T> {
    * @return A lazy `Promise<Maybe<T>>` resolving to the asynchronous result.
    * @throws NullPointerException If accumulator must not be null.
    */
-  public Promise<Maybe<T>> reduceAsync(BiFunction<T, T, T> accumulator) {
+  Promise<Maybe<T>> reduceAsync(BiFunction<T, T, T> accumulator) {
     if (accumulator == null) throw new NullPointerException("accumulator must not be null.");
     OneshotChannel<Maybe<T>> ch = async_oneshot<Maybe<T>>();
     source.subscribe(new ReduceAsyncSubscriber<T>(accumulator, ch.sender));
@@ -1585,7 +1585,7 @@ public class Flow<T> implements Publisher<T> {
    * @return A lazy `Promise<Unit>` resolving to the asynchronous result.
    * @throws NullPointerException If action must not be null.
    */
-  public Promise<Unit> forEachAsync(Consumer<T> action) {
+  Promise<Unit> forEachAsync(Consumer<T> action) {
     if (action == null) throw new NullPointerException("action must not be null.");
     OneshotChannel<Unit> ch = async_oneshot<Unit>();
     source.subscribe(new ForEachAsyncSubscriber<T>(action, ch.sender));
@@ -1601,7 +1601,7 @@ public class Flow<T> implements Publisher<T> {
  * @param source Source value or stream.
  * @return A `Flow<T>` applying this stage.
  */
-public <T> Flow<T> flow(Publisher<T> source) {
+<T> Flow<T> flow(Publisher<T> source) {
   return Flow<T>.from(source);
 }
 
@@ -1611,7 +1611,7 @@ public <T> Flow<T> flow(Publisher<T> source) {
  * @param value Value to process or store.
  * @return A `Flow<T>` applying this stage.
  */
-public <T> Flow<T> flow_just(T value) {
+<T> Flow<T> flow_just(T value) {
   return Flow<T>.just(value);
 }
 
@@ -1621,7 +1621,7 @@ public <T> Flow<T> flow_just(T value) {
  * @param iterable The iterable (`ReadOnlyIterable<T>`).
  * @return A `Flow<T>` applying this stage.
  */
-public <T> Flow<T> flow_from(ReadOnlyIterable<T> iterable) {
+<T> Flow<T> flow_from(ReadOnlyIterable<T> iterable) {
   return Flow<T>.fromIterable(iterable);
 }
 
@@ -1631,7 +1631,7 @@ public <T> Flow<T> flow_from(ReadOnlyIterable<T> iterable) {
  * @param slice Input slice view.
  * @return A `Flow<T>` applying this stage.
  */
-public <T> Flow<T> flow_slice(Slice<T> slice) {
+<T> Flow<T> flow_slice(Slice<T> slice) {
   return Flow<T>.fromSlice(slice);
 }
 
@@ -1642,7 +1642,7 @@ public <T> Flow<T> flow_slice(Slice<T> slice) {
  * @param endExclusive The end exclusive (`long`).
  * @return A `Flow<long>` applying this stage.
  */
-public Flow<long> flow_range(long startInclusive, long endExclusive) {
+Flow<long> flow_range(long startInclusive, long endExclusive) {
   return flow_range(startInclusive, endExclusive, 1l);
 }
 
@@ -1655,7 +1655,7 @@ public Flow<long> flow_range(long startInclusive, long endExclusive) {
  * @return A `Flow<long>` applying this stage.
  * @throws IllegalArgumentException If flow_range step must not be 0.
  */
-public Flow<long> flow_range(long startInclusive, long endExclusive, long step) {
+Flow<long> flow_range(long startInclusive, long endExclusive, long step) {
   if (step == 0l) throw new IllegalArgumentException("flow_range step must not be 0.");
   return new Flow<long>(new RangePublisher(startInclusive, endExclusive, step));
 }
@@ -1665,7 +1665,7 @@ public Flow<long> flow_range(long startInclusive, long endExclusive, long step) 
  *
  * @return A `Flow<T>` applying this stage.
  */
-public <T> Flow<T> flow_empty() {
+<T> Flow<T> flow_empty() {
   return Flow<T>.empty();
 }
 
@@ -1675,7 +1675,7 @@ public <T> Flow<T> flow_empty() {
  * @param err Error or exception instance.
  * @return A `Flow<T>` applying this stage.
  */
-public <T> Flow<T> flow_error(Throwable err) {
+<T> Flow<T> flow_error(Throwable err) {
   return Flow<T>.error(err);
 }
 
@@ -1686,7 +1686,7 @@ public <T> Flow<T> flow_error(Throwable err) {
  * @param pred Predicate used to test elements.
  * @return A `Flow<T>` applying this stage.
  */
-public <T> Flow<T> flow_filter(Publisher<T> source, Predicate<T> pred) {
+<T> Flow<T> flow_filter(Publisher<T> source, Predicate<T> pred) {
   return Flow<T>.from(source).filter(pred);
 }
 
@@ -1697,7 +1697,7 @@ public <T> Flow<T> flow_filter(Publisher<T> source, Predicate<T> pred) {
  * @param mapper Transformation function applied to each element.
  * @return A `Flow<R>` applying this stage.
  */
-public <T, R> Flow<R> flow_map(Publisher<T> source, Function<T, R> mapper) {
+<T, R> Flow<R> flow_map(Publisher<T> source, Function<T, R> mapper) {
   return Flow<T>.from(source).map<R>(mapper);
 }
 
@@ -1708,7 +1708,7 @@ public <T, R> Flow<R> flow_map(Publisher<T> source, Function<T, R> mapper) {
  * @param mapper Transformation function applied to each element.
  * @return A `Flow<R>` applying this stage.
  */
-public <T, R> Flow<R> flow_flat_map(Publisher<T> source, Function<T, Publisher<R>> mapper) {
+<T, R> Flow<R> flow_flat_map(Publisher<T> source, Function<T, Publisher<R>> mapper) {
   return Flow<T>.from(source).flatMap<R>(mapper);
 }
 
@@ -1719,7 +1719,7 @@ public <T, R> Flow<R> flow_flat_map(Publisher<T> source, Function<T, Publisher<R
  * @param count Number of items or bytes.
  * @return A `Flow<T>` applying this stage.
  */
-public <T> Flow<T> flow_take(Publisher<T> source, ulong count) {
+<T> Flow<T> flow_take(Publisher<T> source, ulong count) {
   return Flow<T>.from(source).take(count);
 }
 
@@ -1730,7 +1730,7 @@ public <T> Flow<T> flow_take(Publisher<T> source, ulong count) {
  * @param count Number of items or bytes.
  * @return A `Flow<T>` applying this stage.
  */
-public <T> Flow<T> flow_skip(Publisher<T> source, ulong count) {
+<T> Flow<T> flow_skip(Publisher<T> source, ulong count) {
   return Flow<T>.from(source).skip(count);
 }
 
@@ -1741,7 +1741,7 @@ public <T> Flow<T> flow_skip(Publisher<T> source, ulong count) {
  * @param action Action to execute.
  * @return A `Flow<T>` applying this stage.
  */
-public <T> Flow<T> flow_peek(Publisher<T> source, Consumer<T> action) {
+<T> Flow<T> flow_peek(Publisher<T> source, Consumer<T> action) {
   return Flow<T>.from(source).peek(action);
 }
 
@@ -1752,7 +1752,7 @@ public <T> Flow<T> flow_peek(Publisher<T> source, Consumer<T> action) {
  * @param fallbackFn The fallback fn (`Function<Throwable, T>`).
  * @return A `Flow<T>` applying this stage.
  */
-public <T> Flow<T> flow_on_error_return(Publisher<T> source, Function<Throwable, T> fallbackFn) {
+<T> Flow<T> flow_on_error_return(Publisher<T> source, Function<Throwable, T> fallbackFn) {
   return Flow<T>.from(source).onErrorReturn(fallbackFn);
 }
 
@@ -1764,7 +1764,7 @@ public <T> Flow<T> flow_on_error_return(Publisher<T> source, Function<Throwable,
  * @param strategy The strategy (`BackpressureStrategy`).
  * @return A `Flow<T>` applying this stage.
  */
-public <T> Flow<T> flow_buffer(Publisher<T> source, ulong capacity, BackpressureStrategy strategy) {
+<T> Flow<T> flow_buffer(Publisher<T> source, ulong capacity, BackpressureStrategy strategy) {
   return Flow<T>.from(source).buffer(capacity, strategy);
 }
 
@@ -1775,7 +1775,7 @@ public <T> Flow<T> flow_buffer(Publisher<T> source, ulong capacity, Backpressure
  * @param executor Target `Executor` instance.
  * @return A `Flow<T>` applying this stage.
  */
-public <T> Flow<T> flow_subscribe_on(Publisher<T> source, Executor executor) {
+<T> Flow<T> flow_subscribe_on(Publisher<T> source, Executor executor) {
   return Flow<T>.from(source).subscribeOn(executor);
 }
 
@@ -1787,7 +1787,7 @@ public <T> Flow<T> flow_subscribe_on(Publisher<T> source, Executor executor) {
  * @param prefetchCapacity The prefetch capacity (`ulong`).
  * @return A `Flow<T>` applying this stage.
  */
-public <T> Flow<T> flow_publish_on(Publisher<T> source, Executor executor, ulong prefetchCapacity) {
+<T> Flow<T> flow_publish_on(Publisher<T> source, Executor executor, ulong prefetchCapacity) {
   return Flow<T>.from(source).publishOn(executor, prefetchCapacity);
 }
 
@@ -1797,7 +1797,7 @@ public <T> Flow<T> flow_publish_on(Publisher<T> source, Executor executor, ulong
  * @param source Source value or stream.
  * @return The resulting `ArrayList<T>` value.
  */
-public <T> ArrayList<T> flow_collect_list(Publisher<T> source) {
+<T> ArrayList<T> flow_collect_list(Publisher<T> source) {
   return Flow<T>.from(source).collectList();
 }
 
@@ -1807,7 +1807,7 @@ public <T> ArrayList<T> flow_collect_list(Publisher<T> source) {
  * @param source Source value or stream.
  * @return A lazy `Promise<ArrayList<T>>` resolving to the asynchronous result.
  */
-public <T> Promise<ArrayList<T>> flow_collect_list_async(Publisher<T> source) {
+<T> Promise<ArrayList<T>> flow_collect_list_async(Publisher<T> source) {
   return Flow<T>.from(source).collectListAsync();
 }
 
@@ -1817,7 +1817,7 @@ public <T> Promise<ArrayList<T>> flow_collect_list_async(Publisher<T> source) {
  * @param source Source value or stream.
  * @return A `Maybe<T>` containing the result if present, or `Maybe.none()` otherwise.
  */
-public <T> Maybe<T> flow_first(Publisher<T> source) {
+<T> Maybe<T> flow_first(Publisher<T> source) {
   return Flow<T>.from(source).first();
 }
 
@@ -1827,6 +1827,6 @@ public <T> Maybe<T> flow_first(Publisher<T> source) {
  * @param source Source value or stream.
  * @return A lazy `Promise<Maybe<T>>` resolving to the asynchronous result.
  */
-public <T> Promise<Maybe<T>> flow_first_async(Publisher<T> source) {
+<T> Promise<Maybe<T>> flow_first_async(Publisher<T> source) {
   return Flow<T>.from(source).firstAsync();
 }

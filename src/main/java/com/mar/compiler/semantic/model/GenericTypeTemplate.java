@@ -24,7 +24,7 @@ public final class GenericTypeTemplate {
     private final ModuleId ownerModule;
     private final SemanticModel declaringModel;
     private boolean builtin;
-    private boolean hasKnownSubclasses;
+    private volatile boolean hasKnownSubclasses;
 
     public GenericTypeTemplate(
             String name,

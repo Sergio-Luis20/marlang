@@ -6,17 +6,17 @@ internal class NoopSubscription implements Subscription {
   internal NoopSubscription() {}
 
   @Override
-  public void request(ulong n) {}
+  void request(ulong n) {}
 
   @Override
-  public void cancel() {}
+  void cancel() {}
 }
 
 internal class EmptyPublisher<T> implements Publisher<T> {
   internal EmptyPublisher() {}
 
   @Override
-  public void subscribe(Subscriber<T> subscriber) {
+  void subscribe(Subscriber<T> subscriber) {
     if (subscriber == null) {
       throw new NullPointerException("subscriber must not be null.");
     }
@@ -33,7 +33,7 @@ internal class ErrorPublisher<T> implements Publisher<T> {
   }
 
   @Override
-  public void subscribe(Subscriber<T> subscriber) {
+  void subscribe(Subscriber<T> subscriber) {
     if (subscriber == null) {
       throw new NullPointerException("subscriber must not be null.");
     }
@@ -54,7 +54,7 @@ internal class JustSubscription<T> implements Subscription {
   }
 
   @Override
-  public void request(ulong n) {
+  void request(ulong n) {
     boolean emitNow = false;
     boolean invalid = false;
     synchronized (this) {
@@ -80,7 +80,7 @@ internal class JustSubscription<T> implements Subscription {
   }
 
   @Override
-  public synchronized void cancel() {
+  synchronized void cancel() {
     done = true;
   }
 }
@@ -93,7 +93,7 @@ internal class JustPublisher<T> implements Publisher<T> {
   }
 
   @Override
-  public void subscribe(Subscriber<T> subscriber) {
+  void subscribe(Subscriber<T> subscriber) {
     if (subscriber == null) {
       throw new NullPointerException("subscriber must not be null.");
     }
@@ -119,7 +119,7 @@ internal class IterableSubscription<T> implements Subscription {
   }
 
   @Override
-  public void request(ulong n) {
+  void request(ulong n) {
     boolean invalid = false;
     synchronized (this) {
       if (cancelled || completed) {
@@ -226,7 +226,7 @@ internal class IterableSubscription<T> implements Subscription {
   }
 
   @Override
-  public synchronized void cancel() {
+  synchronized void cancel() {
     cancelled = true;
   }
 }
@@ -239,7 +239,7 @@ internal class IterablePublisher<T> implements Publisher<T> {
   }
 
   @Override
-  public void subscribe(Subscriber<T> subscriber) {
+  void subscribe(Subscriber<T> subscriber) {
     if (subscriber == null) {
       throw new NullPointerException("subscriber must not be null.");
     }
@@ -280,7 +280,7 @@ internal class SliceSubscription<T> implements Subscription {
   }
 
   @Override
-  public void request(ulong n) {
+  void request(ulong n) {
     boolean invalid = false;
     synchronized (this) {
       if (cancelled || completed) {
@@ -349,7 +349,7 @@ internal class SliceSubscription<T> implements Subscription {
   }
 
   @Override
-  public synchronized void cancel() {
+  synchronized void cancel() {
     cancelled = true;
   }
 }
@@ -362,7 +362,7 @@ internal class SlicePublisher<T> implements Publisher<T> {
   }
 
   @Override
-  public void subscribe(Subscriber<T> subscriber) {
+  void subscribe(Subscriber<T> subscriber) {
     if (subscriber == null) {
       throw new NullPointerException("subscriber must not be null.");
     }
@@ -401,7 +401,7 @@ internal class RangeSubscription implements Subscription {
   }
 
   @Override
-  public void request(ulong n) {
+  void request(ulong n) {
     boolean invalid = false;
     synchronized (this) {
       if (cancelled || completed) {
@@ -423,7 +423,7 @@ internal class RangeSubscription implements Subscription {
       return;
     }
     while (true) {
-      long val = 0l;
+      long val = 0;
       boolean emit = false;
       boolean doneNow = false;
       synchronized (this) {
@@ -470,7 +470,7 @@ internal class RangeSubscription implements Subscription {
   }
 
   @Override
-  public synchronized void cancel() {
+  synchronized void cancel() {
     cancelled = true;
   }
 }
@@ -487,7 +487,7 @@ internal class RangePublisher implements Publisher<long> {
   }
 
   @Override
-  public void subscribe(Subscriber<long> subscriber) {
+  void subscribe(Subscriber<long> subscriber) {
     if (subscriber == null) {
       throw new NullPointerException("subscriber must not be null.");
     }
@@ -641,7 +641,7 @@ internal class SubmissionSubscription<T> implements Subscription {
   }
 
   @Override
-  public void request(ulong n) {
+  void request(ulong n) {
     boolean shouldSchedule = false;
     synchronized (this) {
       if (cancelled || terminated) {
@@ -664,7 +664,7 @@ internal class SubmissionSubscription<T> implements Subscription {
   }
 
   @Override
-  public void cancel() {
+  void cancel() {
     boolean removed = false;
     synchronized (this) {
       if (!cancelled) {
@@ -757,8 +757,8 @@ internal class SubmissionSubscription<T> implements Subscription {
  * @see BackpressureStrategy
  * @since 0.1.6
  */
-public class SubmissionPublisher<T> implements Publisher<T>, Closeable {
-  public static const ulong DEFAULT_BUFFER_CAPACITY = 256ul;
+class SubmissionPublisher<T> implements Publisher<T>, Closeable {
+  static const ulong DEFAULT_BUFFER_CAPACITY = 256;
 
   private ulong bufferCapacity;
   private BackpressureStrategy strategy;
@@ -771,7 +771,7 @@ public class SubmissionPublisher<T> implements Publisher<T>, Closeable {
   /**
    * Constructs a new `SubmissionPublisher` instance.
    */
-  public SubmissionPublisher() {
+  SubmissionPublisher() {
     this(DEFAULT_BUFFER_CAPACITY, BackpressureStrategy.BLOCK, null);
   }
 
@@ -781,7 +781,7 @@ public class SubmissionPublisher<T> implements Publisher<T>, Closeable {
    * @param bufferCapacity The buffer capacity (`ulong`).
    * @param strategy The strategy (`BackpressureStrategy`).
    */
-  public SubmissionPublisher(ulong bufferCapacity, BackpressureStrategy strategy) {
+  SubmissionPublisher(ulong bufferCapacity, BackpressureStrategy strategy) {
     this(bufferCapacity, strategy, null);
   }
 
@@ -793,7 +793,7 @@ public class SubmissionPublisher<T> implements Publisher<T>, Closeable {
    * @param executor Target `Executor` instance.
    * @throws IllegalArgumentException If bufferCapacity must be greater than 0.
    */
-  public SubmissionPublisher(ulong bufferCapacity, BackpressureStrategy strategy, Executor executor) {
+  SubmissionPublisher(ulong bufferCapacity, BackpressureStrategy strategy, Executor executor) {
     if (strategy != BackpressureStrategy.BUFFER && bufferCapacity == 0ul) {
       throw new IllegalArgumentException("bufferCapacity must be greater than 0.");
     }
@@ -806,7 +806,7 @@ public class SubmissionPublisher<T> implements Publisher<T>, Closeable {
     this.droppedCounter = new AtomicULong(0ul);
   }
 
-  public ulong subscriberCount {
+  ulong subscriberCount {
     get {
       synchronized (this) {
         return subs.size();
@@ -814,7 +814,7 @@ public class SubmissionPublisher<T> implements Publisher<T>, Closeable {
     }
   }
 
-  public boolean isClosed {
+  boolean isClosed {
     get {
       synchronized (this) {
         return closed;
@@ -822,7 +822,7 @@ public class SubmissionPublisher<T> implements Publisher<T>, Closeable {
     }
   }
 
-  public ulong droppedCount => droppedCounter.load();
+  ulong droppedCount => droppedCounter.load();
 
   internal void recordDrop() {
     droppedCounter.incrementAndGet();
@@ -835,7 +835,7 @@ public class SubmissionPublisher<T> implements Publisher<T>, Closeable {
   }
 
   @Override
-  public void subscribe(Subscriber<T> subscriber) {
+  void subscribe(Subscriber<T> subscriber) {
     if (subscriber == null) {
       throw new NullPointerException("subscriber must not be null.");
     }
@@ -871,7 +871,7 @@ public class SubmissionPublisher<T> implements Publisher<T>, Closeable {
    * @return `true` if the operation succeeded or matched, `false` otherwise.
    * @throws IllegalStateException If submissionPublisher is closed.
    */
-  public boolean submit(T item) {
+  boolean submit(T item) {
     SubmissionSubscription<T>[] snap = new SubmissionSubscription<T>[0];
     synchronized (this) {
       if (closed) {
@@ -880,7 +880,7 @@ public class SubmissionPublisher<T> implements Publisher<T>, Closeable {
       snap = subs.toArray();
     }
     boolean anyAccepted = false;
-    for (ulong i = 0ul; i < snap.length; i++) {
+    for (ulong i = 0; i < snap.length; i++) {
       if (snap[i].enqueueItem(item, true)) {
         anyAccepted = true;
       }
@@ -895,7 +895,7 @@ public class SubmissionPublisher<T> implements Publisher<T>, Closeable {
    * @param item Element to process.
    * @return `true` if the operation succeeded or matched, `false` otherwise.
    */
-  public boolean offer(T item) {
+  boolean offer(T item) {
     SubmissionSubscription<T>[] snap = new SubmissionSubscription<T>[0];
     synchronized (this) {
       if (closed) {
@@ -904,7 +904,7 @@ public class SubmissionPublisher<T> implements Publisher<T>, Closeable {
       snap = subs.toArray();
     }
     boolean anyAccepted = false;
-    for (ulong i = 0ul; i < snap.length; i++) {
+    for (ulong i = 0; i < snap.length; i++) {
       if (snap[i].enqueueItem(item, false)) {
         anyAccepted = true;
       }
@@ -914,7 +914,7 @@ public class SubmissionPublisher<T> implements Publisher<T>, Closeable {
 
   /** Signals normal completion (`onComplete`) to all current subscribers once buffered items drain. */
   @Override
-  public void close() {
+  void close() {
     SubmissionSubscription<T>[] snap = new SubmissionSubscription<T>[0];
     synchronized (this) {
       if (closed) {
@@ -923,7 +923,7 @@ public class SubmissionPublisher<T> implements Publisher<T>, Closeable {
       closed = true;
       snap = subs.toArray();
     }
-    for (ulong i = 0ul; i < snap.length; i++) {
+    for (ulong i = 0; i < snap.length; i++) {
       snap[i].completeFromUpstream();
     }
   }
@@ -934,7 +934,7 @@ public class SubmissionPublisher<T> implements Publisher<T>, Closeable {
    * @param error Error or exception instance.
    * @throws NullPointerException If error must not be null.
    */
-  public void closeExceptionally(Throwable error) {
+  void closeExceptionally(Throwable error) {
     if (error == null) {
       throw new NullPointerException("error must not be null.");
     }
@@ -947,7 +947,7 @@ public class SubmissionPublisher<T> implements Publisher<T>, Closeable {
       closeError = error;
       snap = subs.toArray();
     }
-    for (ulong i = 0ul; i < snap.length; i++) {
+    for (ulong i = 0; i < snap.length; i++) {
       snap[i].failFromUpstream(error);
     }
   }
@@ -962,7 +962,7 @@ public class SubmissionPublisher<T> implements Publisher<T>, Closeable {
  * @see Processor
  * @since 0.1.6
  */
-public class TransformProcessor<T, R> implements Processor<T, R> {
+class TransformProcessor<T, R> implements Processor<T, R> {
   private Function<T, R> mapper;
   private SubmissionPublisher<R> inner;
   private Subscription upstream;
@@ -973,7 +973,7 @@ public class TransformProcessor<T, R> implements Processor<T, R> {
    *
    * @param mapper Transformation function applied to each element.
    */
-  public TransformProcessor(Function<T, R> mapper) {
+  TransformProcessor(Function<T, R> mapper) {
     this(mapper, SubmissionPublisher<R>.DEFAULT_BUFFER_CAPACITY, BackpressureStrategy.BUFFER);
   }
 
@@ -985,7 +985,7 @@ public class TransformProcessor<T, R> implements Processor<T, R> {
    * @param strategy The strategy (`BackpressureStrategy`).
    * @throws NullPointerException If mapper must not be null.
    */
-  public TransformProcessor(Function<T, R> mapper, ulong bufferCapacity, BackpressureStrategy strategy) {
+  TransformProcessor(Function<T, R> mapper, ulong bufferCapacity, BackpressureStrategy strategy) {
     if (mapper == null) {
       throw new NullPointerException("mapper must not be null.");
     }
@@ -996,12 +996,12 @@ public class TransformProcessor<T, R> implements Processor<T, R> {
   }
 
   @Override
-  public void subscribe(Subscriber<R> subscriber) {
+  void subscribe(Subscriber<R> subscriber) {
     inner.subscribe(subscriber);
   }
 
   @Override
-  public void onSubscribe(Subscription subscription) {
+  void onSubscribe(Subscription subscription) {
     if (subscription == null) {
       throw new NullPointerException("subscription must not be null.");
     }
@@ -1016,7 +1016,7 @@ public class TransformProcessor<T, R> implements Processor<T, R> {
   }
 
   @Override
-  public void onNext(T item) {
+  void onNext(T item) {
     synchronized (this) {
       if (done) return;
     }
@@ -1040,7 +1040,7 @@ public class TransformProcessor<T, R> implements Processor<T, R> {
   }
 
   @Override
-  public void onError(Throwable error) {
+  void onError(Throwable error) {
     synchronized (this) {
       if (done) return;
       done = true;
@@ -1050,7 +1050,7 @@ public class TransformProcessor<T, R> implements Processor<T, R> {
   }
 
   @Override
-  public void onComplete() {
+  void onComplete() {
     synchronized (this) {
       if (done) return;
       done = true;

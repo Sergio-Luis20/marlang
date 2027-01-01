@@ -1,18 +1,18 @@
 import parent process;
 
 internal struct NativeSpawnConfig {
-  public string program;
-  public string[] args;
-  public string workingDir;
-  public boolean customEnv;
-  public string[] envKeys;
-  public string[] envValues;
-  public Stdio stdinCfg;
-  public Stdio stdoutCfg;
-  public Stdio stderrCfg;
-  public boolean mergeStderr;
+  string program;
+  string[] args;
+  string workingDir;
+  boolean customEnv;
+  string[] envKeys;
+  string[] envValues;
+  Stdio stdinCfg;
+  Stdio stdoutCfg;
+  Stdio stderrCfg;
+  boolean mergeStderr;
 
-  public NativeSpawnConfig(
+  NativeSpawnConfig(
       string program,
       string[] args,
       string workingDir,
@@ -38,13 +38,13 @@ internal struct NativeSpawnConfig {
 }
 
 internal struct NativeProcessHandle {
-  public long handleValue;
-  public uint pid;
-  public int stdinFd;
-  public int stdoutFd;
-  public int stderrFd;
+  long handleValue;
+  uint pid;
+  int stdinFd;
+  int stdoutFd;
+  int stderrFd;
 
-  public NativeProcessHandle() {
+  NativeProcessHandle() {
     this.handleValue = 0l;
     this.pid = 0u32;
     this.stdinFd = -1;
@@ -52,7 +52,7 @@ internal struct NativeProcessHandle {
     this.stderrFd = -1;
   }
 
-  public NativeProcessHandle(long handleValue, uint pid, int stdinFd, int stdoutFd, int stderrFd) {
+  NativeProcessHandle(long handleValue, uint pid, int stdinFd, int stdoutFd, int stderrFd) {
     this.handleValue = handleValue;
     this.pid = pid;
     this.stdinFd = stdinFd;

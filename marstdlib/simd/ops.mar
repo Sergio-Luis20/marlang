@@ -13,7 +13,7 @@ ulong? simd_find_byte(const ubyte* ptr, ulong len, ubyte needle) {
     return null;
   }
   unsafe {
-    ulong i = 0ul;
+    ulong i = 0;
     if (len >= 32ul) {
       U8x32 vn32 = U8x32.splat(needle);
       while (i + 32ul <= len) {
@@ -61,7 +61,7 @@ ulong? simd_find_any_byte2(Slice<const ubyte> data, ubyte a, ubyte b) {
     return null;
   }
   unsafe {
-    ulong i = 0ul;
+    ulong i = 0;
     if (len >= 16ul) {
       U8x16 va = U8x16.splat(a);
       U8x16 vb = U8x16.splat(b);
@@ -97,7 +97,7 @@ ulong? simd_find_any_byte3(Slice<const ubyte> data, ubyte a, ubyte b, ubyte c) {
     return null;
   }
   unsafe {
-    ulong i = 0ul;
+    ulong i = 0;
     if (len >= 16ul) {
       U8x16 va = U8x16.splat(a);
       U8x16 vb = U8x16.splat(b);
@@ -133,9 +133,9 @@ ulong simd_count_byte(Slice<const ubyte> data, ubyte needle) {
   if (ptr == null || len == 0ul) {
     return 0ul;
   }
-  ulong total = 0ul;
+  ulong total = 0;
   unsafe {
-    ulong i = 0ul;
+    ulong i = 0;
     if (len >= 32ul) {
       U8x32 vn32 = U8x32.splat(needle);
       while (i + 32ul <= len) {
@@ -173,7 +173,7 @@ boolean simd_equal_bytes(const ubyte* a, const ubyte* b, ulong len) {
     return false;
   }
   unsafe {
-    ulong i = 0ul;
+    ulong i = 0;
     while (i + 32ul <= len) {
       if (!U8x32.load(a + i).eq(U8x32.load(b + i)).all) {
         return false;
@@ -216,7 +216,7 @@ boolean simd_is_ascii(Slice<const ubyte> data) {
     return true;
   }
   unsafe {
-    ulong i = 0ul;
+    ulong i = 0;
     if (len >= 32ul) {
       U8x32 high32 = U8x32.splat(0x80u8);
       U8x32 zero32 = U8x32.zero();
@@ -270,7 +270,7 @@ void simd_xor_bytes(Slice<ubyte> dst, Slice<const ubyte> a, Slice<const ubyte> b
   const ubyte* ap = a.buffer;
   const ubyte* bp = b.buffer;
   unsafe {
-    ulong i = 0ul;
+    ulong i = 0;
     while (i + 32ul <= len) {
       U8x32.load(ap + i).xor(U8x32.load(bp + i)).store(dp + i);
       i += 32ul;
@@ -299,7 +299,7 @@ int simd_sum_i32(Slice<const int> data) {
   }
   int total = 0;
   unsafe {
-    ulong i = 0ul;
+    ulong i = 0;
     if (len >= 8ul) {
       I32x8 acc8 = I32x8.zero();
       while (i + 8ul <= len) {
@@ -333,7 +333,7 @@ float simd_sum_f32(Slice<const float> data) {
   }
   float total = 0.0f;
   unsafe {
-    ulong i = 0ul;
+    ulong i = 0;
     if (len >= 8ul) {
       F32x8 acc8 = F32x8.zero();
       while (i + 8ul <= len) {
@@ -367,7 +367,7 @@ double simd_sum_f64(Slice<const double> data) {
   }
   double total = 0.0;
   unsafe {
-    ulong i = 0ul;
+    ulong i = 0;
     if (len >= 4ul) {
       F64x4 acc4 = F64x4.zero();
       while (i + 4ul <= len) {
@@ -410,7 +410,7 @@ float simd_dot_f32(Slice<const float> a, Slice<const float> b) {
   const float* bp = b.buffer;
   float total = 0.0f;
   unsafe {
-    ulong i = 0ul;
+    ulong i = 0;
     if (len >= 8ul) {
       F32x8 acc8 = F32x8.zero();
       while (i + 8ul <= len) {
@@ -453,7 +453,7 @@ double simd_dot_f64(Slice<const double> a, Slice<const double> b) {
   const double* bp = b.buffer;
   double total = 0.0;
   unsafe {
-    ulong i = 0ul;
+    ulong i = 0;
     if (len >= 4ul) {
       F64x4 acc4 = F64x4.zero();
       while (i + 4ul <= len) {

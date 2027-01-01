@@ -58,7 +58,7 @@ internal struct TraceBuffer {
     }
     reserve(n);
     const ubyte* src = text.buffer;
-    for (ulong i = 0ul; i < n; i++) {
+    for (ulong i = 0; i < n; i++) {
       data[length + i] = src[i];
     }
     length += n;
@@ -75,7 +75,7 @@ internal struct TraceBuffer {
       return;
     }
     reserve(count);
-    for (ulong i = 0ul; i < count; i++) {
+    for (ulong i = 0; i < count; i++) {
       data[length + i] = (ubyte) ' ';
     }
     length += count;
@@ -94,7 +94,7 @@ internal struct TraceBuffer {
       mag = (ulong) value;
     }
     ubyte[20] digits;
-    ulong n = 0ul;
+    ulong n = 0;
     while (mag > 0ul) {
       digits[n] = (ubyte) (48ul + (mag % 10ul));
       mag = mag / 10ul;
@@ -359,7 +359,7 @@ class Throwable {
     }
     buf.append(toString());
     buf.appendByte((ubyte) '\n');
-    for (ulong i = 0ul; i < _stackTrace.length; i++) {
+    for (ulong i = 0; i < _stackTrace.length; i++) {
       StackTraceElement frame = _stackTrace[i];
       if (frame != null) {
         buf.appendSpaces(indentLevel * 4ul);
@@ -368,7 +368,7 @@ class Throwable {
         buf.appendByte((ubyte) '\n');
       }
     }
-    for (ulong i = 0ul; i < _suppressedCount; i++) {
+    for (ulong i = 0; i < _suppressedCount; i++) {
       Throwable sup = _suppressed[i];
       if (sup != null) {
         sup.formatRecursive(buf, indentLevel + 1ul, "Suppressed: ", depth + 1);

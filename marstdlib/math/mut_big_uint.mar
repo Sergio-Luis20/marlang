@@ -14,12 +14,12 @@ import parent math;
  * @see MutBigDec
  * @since 0.1.6
  */
-public class MutBigUInt implements Comparable<MutBigUInt>, Cloneable {
+class MutBigUInt implements Comparable<MutBigUInt>, Cloneable {
   internal uint[] buf;
   internal ulong len;
 
   /** Creates a mutable unsigned integer initialized to `0`. */
-  public MutBigUInt() {
+  MutBigUInt() {
     this.buf = bu_alloc_zero(4);
     this.len = 0;
   }
@@ -29,7 +29,7 @@ public class MutBigUInt implements Comparable<MutBigUInt>, Cloneable {
    *
    * @param value Value to process or store.
    */
-  public MutBigUInt(ulong value) {
+  MutBigUInt(ulong value) {
     this.buf = bu_alloc_zero(4);
     this.len = 0;
     set(value);
@@ -41,7 +41,7 @@ public class MutBigUInt implements Comparable<MutBigUInt>, Cloneable {
    * @param value Value to process or store.
    * @throws NullPointerException If value must not be null.
    */
-  public MutBigUInt(BigUInt value) {
+  MutBigUInt(BigUInt value) {
     if (value == null) throw new NullPointerException("value must not be null.");
     ulong cap = value.limbs.length < 4 ? 4ul : value.limbs.length;
     this.buf = bu_alloc_zero(cap);
@@ -57,7 +57,7 @@ public class MutBigUInt implements Comparable<MutBigUInt>, Cloneable {
    * @param limbCapacity The limb capacity (`ulong`).
    * @return The resulting `MutBigUInt` value.
    */
-  public static MutBigUInt withCapacity(ulong limbCapacity) {
+  static MutBigUInt withCapacity(ulong limbCapacity) {
     MutBigUInt m = new MutBigUInt();
     m.reserve(limbCapacity);
     return m;
@@ -69,7 +69,7 @@ public class MutBigUInt implements Comparable<MutBigUInt>, Cloneable {
    * @param value Value to process or store.
    * @return The resulting `MutBigUInt` value.
    */
-  public static MutBigUInt of(ulong value) {
+  static MutBigUInt of(ulong value) {
     return new MutBigUInt(value);
   }
 
@@ -79,7 +79,7 @@ public class MutBigUInt implements Comparable<MutBigUInt>, Cloneable {
    * @param value Value to process or store.
    * @return The resulting `MutBigUInt` value.
    */
-  public static MutBigUInt ofUCent(ucent value) {
+  static MutBigUInt ofUCent(ucent value) {
     return new MutBigUInt(BigUInt.ofUCent(value));
   }
 
@@ -89,7 +89,7 @@ public class MutBigUInt implements Comparable<MutBigUInt>, Cloneable {
    * @param value Value to process or store.
    * @return The resulting `MutBigUInt` value.
    */
-  public static MutBigUInt of(BigUInt value) {
+  static MutBigUInt of(BigUInt value) {
     return new MutBigUInt(value);
   }
 
@@ -99,7 +99,7 @@ public class MutBigUInt implements Comparable<MutBigUInt>, Cloneable {
    * @param text Input text string.
    * @return The resulting `MutBigUInt` value.
    */
-  public static MutBigUInt parse(string text) {
+  static MutBigUInt parse(string text) {
     return new MutBigUInt(BigUInt.parse(text));
   }
 
@@ -110,7 +110,7 @@ public class MutBigUInt implements Comparable<MutBigUInt>, Cloneable {
    * @param radix The radix (`uint`).
    * @return The resulting `MutBigUInt` value.
    */
-  public static MutBigUInt parse(string text, uint radix) {
+  static MutBigUInt parse(string text, uint radix) {
     return new MutBigUInt(BigUInt.parse(text, radix));
   }
 
@@ -120,7 +120,7 @@ public class MutBigUInt implements Comparable<MutBigUInt>, Cloneable {
    * @param hex The hex (`string`).
    * @return The resulting `MutBigUInt` value.
    */
-  public static MutBigUInt fromHex(string hex) {
+  static MutBigUInt fromHex(string hex) {
     return new MutBigUInt(BigUInt.fromHex(hex));
   }
 
@@ -130,7 +130,7 @@ public class MutBigUInt implements Comparable<MutBigUInt>, Cloneable {
    * @param data Input byte data.
    * @return The resulting `MutBigUInt` value.
    */
-  public static MutBigUInt fromBytesBE(Slice<const ubyte> data) {
+  static MutBigUInt fromBytesBE(Slice<const ubyte> data) {
     return new MutBigUInt(BigUInt.fromBytesBE(data));
   }
 
@@ -140,7 +140,7 @@ public class MutBigUInt implements Comparable<MutBigUInt>, Cloneable {
    * @param data Input byte data.
    * @return The resulting `MutBigUInt` value.
    */
-  public static MutBigUInt fromBytesLE(Slice<const ubyte> data) {
+  static MutBigUInt fromBytesLE(Slice<const ubyte> data) {
     return new MutBigUInt(BigUInt.fromBytesLE(data));
   }
 
@@ -151,7 +151,7 @@ public class MutBigUInt implements Comparable<MutBigUInt>, Cloneable {
    *
    * @param minLimbs The min limbs (`ulong`).
    */
-  public void reserve(ulong minLimbs) {
+  void reserve(ulong minLimbs) {
     if (minLimbs <= buf.length) {
       return;
     }
@@ -275,7 +275,7 @@ public class MutBigUInt implements Comparable<MutBigUInt>, Cloneable {
    *
    * @return The resulting `MutBigUInt` value.
    */
-  public MutBigUInt setZero() {
+  MutBigUInt setZero() {
     for (ulong i = 0; i < len; i++) {
       buf[i] = 0u32;
     }
@@ -289,7 +289,7 @@ public class MutBigUInt implements Comparable<MutBigUInt>, Cloneable {
    * @param value Value to process or store.
    * @return The resulting `MutBigUInt` value.
    */
-  public MutBigUInt set(ulong value) {
+  MutBigUInt set(ulong value) {
     if (value == 0) {
       return setZero();
     }
@@ -317,7 +317,7 @@ public class MutBigUInt implements Comparable<MutBigUInt>, Cloneable {
    * @return The resulting `MutBigUInt` value.
    * @throws NullPointerException If value must not be null.
    */
-  public MutBigUInt set(BigUInt value) {
+  MutBigUInt set(BigUInt value) {
     if (value == null) throw new NullPointerException("value must not be null.");
     setFromLimbs(value.limbs.buffer, value.limbs.length);
     return this;
@@ -330,7 +330,7 @@ public class MutBigUInt implements Comparable<MutBigUInt>, Cloneable {
    * @return The resulting `MutBigUInt` value.
    * @throws NullPointerException If other must not be null.
    */
-  public MutBigUInt set(MutBigUInt other) {
+  MutBigUInt set(MutBigUInt other) {
     if (other == null) throw new NullPointerException("other must not be null.");
     if (other === this) return this;
     setFromLimbs(other.buf.buffer, other.len);
@@ -342,7 +342,7 @@ public class MutBigUInt implements Comparable<MutBigUInt>, Cloneable {
    *
    * @return The resulting `MutBigUInt` value.
    */
-  public MutBigUInt inc() {
+  MutBigUInt inc() {
     return addAssign(1);
   }
 
@@ -351,7 +351,7 @@ public class MutBigUInt implements Comparable<MutBigUInt>, Cloneable {
    *
    * @return The resulting `MutBigUInt` value.
    */
-  public MutBigUInt dec() {
+  MutBigUInt dec() {
     return subAssign(1);
   }
 
@@ -361,7 +361,7 @@ public class MutBigUInt implements Comparable<MutBigUInt>, Cloneable {
    * @param other Other value to compare or combine with.
    * @return The resulting `MutBigUInt` value.
    */
-  public MutBigUInt addAssign(ulong other) {
+  MutBigUInt addAssign(ulong other) {
     if (other == 0) return this;
     uint[2] tmp = { (uint) other, (uint) (other >> 32) };
     ulong tLen = tmp[1] == 0u32 ? 1ul : 2ul;
@@ -376,7 +376,7 @@ public class MutBigUInt implements Comparable<MutBigUInt>, Cloneable {
    * @return The resulting `MutBigUInt` value.
    * @throws NullPointerException If other must not be null.
    */
-  public MutBigUInt addAssign(BigUInt other) {
+  MutBigUInt addAssign(BigUInt other) {
     if (other == null) throw new NullPointerException("other must not be null.");
     addLimbsInPlace(other.limbs.buffer, other.limbs.length);
     return this;
@@ -389,7 +389,7 @@ public class MutBigUInt implements Comparable<MutBigUInt>, Cloneable {
    * @return The resulting `MutBigUInt` value.
    * @throws NullPointerException If other must not be null.
    */
-  public MutBigUInt addAssign(MutBigUInt other) {
+  MutBigUInt addAssign(MutBigUInt other) {
     if (other == null) throw new NullPointerException("other must not be null.");
     if (other === this) {
       return shlAssign(1);
@@ -404,7 +404,7 @@ public class MutBigUInt implements Comparable<MutBigUInt>, Cloneable {
    * @param other Other value to compare or combine with.
    * @return The resulting `MutBigUInt` value.
    */
-  public MutBigUInt subAssign(ulong other) {
+  MutBigUInt subAssign(ulong other) {
     if (other == 0) return this;
     uint[2] tmp = { (uint) other, (uint) (other >> 32) };
     ulong tLen = tmp[1] == 0u32 ? 1ul : 2ul;
@@ -419,7 +419,7 @@ public class MutBigUInt implements Comparable<MutBigUInt>, Cloneable {
    * @return The resulting `MutBigUInt` value.
    * @throws NullPointerException If other must not be null.
    */
-  public MutBigUInt subAssign(BigUInt other) {
+  MutBigUInt subAssign(BigUInt other) {
     if (other == null) throw new NullPointerException("other must not be null.");
     subLimbsInPlace(other.limbs.buffer, other.limbs.length);
     return this;
@@ -432,7 +432,7 @@ public class MutBigUInt implements Comparable<MutBigUInt>, Cloneable {
    * @return The resulting `MutBigUInt` value.
    * @throws NullPointerException If other must not be null.
    */
-  public MutBigUInt subAssign(MutBigUInt other) {
+  MutBigUInt subAssign(MutBigUInt other) {
     if (other == null) throw new NullPointerException("other must not be null.");
     if (other === this) {
       return setZero();
@@ -447,7 +447,7 @@ public class MutBigUInt implements Comparable<MutBigUInt>, Cloneable {
    * @param other Other value to compare or combine with.
    * @return The resulting `MutBigUInt` value.
    */
-  public MutBigUInt mulAssign(ulong other) {
+  MutBigUInt mulAssign(ulong other) {
     if (len == 0 || other == 1) return this;
     if (other == 0) return setZero();
     if (other <= 0xFFFF_FFFFul) {
@@ -474,7 +474,7 @@ public class MutBigUInt implements Comparable<MutBigUInt>, Cloneable {
    * @return The resulting `MutBigUInt` value.
    * @throws NullPointerException If other must not be null.
    */
-  public MutBigUInt mulAssign(BigUInt other) {
+  MutBigUInt mulAssign(BigUInt other) {
     if (other == null) throw new NullPointerException("other must not be null.");
     if (len == 0 || other.isZero) return setZero();
     if (other.isOne) return this;
@@ -490,7 +490,7 @@ public class MutBigUInt implements Comparable<MutBigUInt>, Cloneable {
    * @return The resulting `MutBigUInt` value.
    * @throws NullPointerException If other must not be null.
    */
-  public MutBigUInt mulAssign(MutBigUInt other) {
+  MutBigUInt mulAssign(MutBigUInt other) {
     if (other == null) throw new NullPointerException("other must not be null.");
     if (len == 0 || other.len == 0) return setZero();
     if (other === this) {
@@ -509,7 +509,7 @@ public class MutBigUInt implements Comparable<MutBigUInt>, Cloneable {
    *
    * @return The resulting `MutBigUInt` value.
    */
-  public MutBigUInt squareInPlace() {
+  MutBigUInt squareInPlace() {
     if (len == 0 || isOne) return this;
     uint[] a = bu_normalize_copy(buf, len);
     uint[] prod = bu_square_limbs(a);
@@ -525,7 +525,7 @@ public class MutBigUInt implements Comparable<MutBigUInt>, Cloneable {
    * @param d The d (`uint`).
    * @return The resulting `uint` value.
    */
-  public uint divRemU32Assign(uint d) {
+  uint divRemU32Assign(uint d) {
     if (d == 0u32) {
       throw new ArithmeticException("MutBigUInt division by zero");
     }
@@ -544,7 +544,7 @@ public class MutBigUInt implements Comparable<MutBigUInt>, Cloneable {
    * @return The resulting `MutBigUInt` value.
    * @throws NullPointerException If divisor must not be null.
    */
-  public MutBigUInt divAssign(BigUInt divisor) {
+  MutBigUInt divAssign(BigUInt divisor) {
     if (divisor == null) throw new NullPointerException("divisor must not be null.");
     BigUInt q = toBigUInt().div(divisor);
     return set(q);
@@ -558,7 +558,7 @@ public class MutBigUInt implements Comparable<MutBigUInt>, Cloneable {
    * @throws NullPointerException If divisor must not be null.
    * @throws ArithmeticException If mutBigUInt division by zero.
    */
-  public MutBigUInt divAssign(MutBigUInt divisor) {
+  MutBigUInt divAssign(MutBigUInt divisor) {
     if (divisor == null) throw new NullPointerException("divisor must not be null.");
     if (divisor.isZero) throw new ArithmeticException("MutBigUInt division by zero");
     if (divisor === this) return set(1);
@@ -572,7 +572,7 @@ public class MutBigUInt implements Comparable<MutBigUInt>, Cloneable {
    * @return The resulting `MutBigUInt` value.
    * @throws NullPointerException If divisor must not be null.
    */
-  public MutBigUInt remAssign(BigUInt divisor) {
+  MutBigUInt remAssign(BigUInt divisor) {
     if (divisor == null) throw new NullPointerException("divisor must not be null.");
     BigUInt r = toBigUInt().rem(divisor);
     return set(r);
@@ -586,7 +586,7 @@ public class MutBigUInt implements Comparable<MutBigUInt>, Cloneable {
    * @throws NullPointerException If divisor must not be null.
    * @throws ArithmeticException If mutBigUInt division by zero.
    */
-  public MutBigUInt remAssign(MutBigUInt divisor) {
+  MutBigUInt remAssign(MutBigUInt divisor) {
     if (divisor == null) throw new NullPointerException("divisor must not be null.");
     if (divisor.isZero) throw new ArithmeticException("MutBigUInt division by zero");
     if (divisor === this) return setZero();
@@ -599,7 +599,7 @@ public class MutBigUInt implements Comparable<MutBigUInt>, Cloneable {
    * @param bits The bits (`ulong`).
    * @return The resulting `MutBigUInt` value.
    */
-  public MutBigUInt shlAssign(ulong bits) {
+  MutBigUInt shlAssign(ulong bits) {
     if (len == 0 || bits == 0) return this;
     ulong wordShift = bits >> 5;
     uint bitShift = (uint) (bits & 31);
@@ -634,7 +634,7 @@ public class MutBigUInt implements Comparable<MutBigUInt>, Cloneable {
    * @param bits The bits (`ulong`).
    * @return The resulting `MutBigUInt` value.
    */
-  public MutBigUInt shrAssign(ulong bits) {
+  MutBigUInt shrAssign(ulong bits) {
     if (len == 0 || bits == 0) return this;
     ulong wordShift = bits >> 5;
     if (wordShift >= len) {
@@ -669,7 +669,7 @@ public class MutBigUInt implements Comparable<MutBigUInt>, Cloneable {
    * @return The resulting `MutBigUInt` value.
    * @throws NullPointerException If other must not be null.
    */
-  public MutBigUInt andAssign(MutBigUInt other) {
+  MutBigUInt andAssign(MutBigUInt other) {
     if (other == null) throw new NullPointerException("other must not be null.");
     if (other === this) return this;
     ulong minLen = len < other.len ? len : other.len;
@@ -691,7 +691,7 @@ public class MutBigUInt implements Comparable<MutBigUInt>, Cloneable {
    * @return The resulting `MutBigUInt` value.
    * @throws NullPointerException If other must not be null.
    */
-  public MutBigUInt orAssign(MutBigUInt other) {
+  MutBigUInt orAssign(MutBigUInt other) {
     if (other == null) throw new NullPointerException("other must not be null.");
     if (other === this || other.len == 0) return this;
     reserve(other.len);
@@ -711,7 +711,7 @@ public class MutBigUInt implements Comparable<MutBigUInt>, Cloneable {
    * @return The resulting `MutBigUInt` value.
    * @throws NullPointerException If other must not be null.
    */
-  public MutBigUInt xorAssign(MutBigUInt other) {
+  MutBigUInt xorAssign(MutBigUInt other) {
     if (other == null) throw new NullPointerException("other must not be null.");
     if (other === this) return setZero();
     if (other.len == 0) return this;
@@ -731,7 +731,7 @@ public class MutBigUInt implements Comparable<MutBigUInt>, Cloneable {
    * @param bitIndex The bit index (`ulong`).
    * @return The resulting `MutBigUInt` value.
    */
-  public MutBigUInt setBitInPlace(ulong bitIndex) {
+  MutBigUInt setBitInPlace(ulong bitIndex) {
     ulong word = bitIndex >> 5;
     uint mask = 1u32 << (uint) (bitIndex & 31);
     if (word >= len) {
@@ -749,7 +749,7 @@ public class MutBigUInt implements Comparable<MutBigUInt>, Cloneable {
    * @param bitIndex The bit index (`ulong`).
    * @return The resulting `MutBigUInt` value.
    */
-  public MutBigUInt clearBitInPlace(ulong bitIndex) {
+  MutBigUInt clearBitInPlace(ulong bitIndex) {
     ulong word = bitIndex >> 5;
     if (word < len) {
       buf[word] &= ~(1u32 << (uint) (bitIndex & 31));
@@ -764,7 +764,7 @@ public class MutBigUInt implements Comparable<MutBigUInt>, Cloneable {
    * @param bitIndex The bit index (`ulong`).
    * @return The resulting `MutBigUInt` value.
    */
-  public MutBigUInt flipBitInPlace(ulong bitIndex) {
+  MutBigUInt flipBitInPlace(ulong bitIndex) {
     return testBit(bitIndex) ? clearBitInPlace(bitIndex) : setBitInPlace(bitIndex);
   }
 
@@ -774,7 +774,7 @@ public class MutBigUInt implements Comparable<MutBigUInt>, Cloneable {
    * @param exponent The exponent (`ulong`).
    * @return The resulting `MutBigUInt` value.
    */
-  public MutBigUInt powAssign(ulong exponent) {
+  MutBigUInt powAssign(ulong exponent) {
     return set(toBigUInt().pow(exponent));
   }
 
@@ -785,27 +785,27 @@ public class MutBigUInt implements Comparable<MutBigUInt>, Cloneable {
    * @param modulus The modulus (`BigUInt`).
    * @return The resulting `MutBigUInt` value.
    */
-  public MutBigUInt modPowAssign(BigUInt exponent, BigUInt modulus) {
+  MutBigUInt modPowAssign(BigUInt exponent, BigUInt modulus) {
     return set(toBigUInt().modPow(exponent, modulus));
   }
 
   // ==================== Properties, Snapshots & Standard Contracts ====================
 
   /** Whether this value is `0`. */
-  public boolean isZero => len == 0;
+  boolean isZero => len == 0;
   /** Whether this value is `1`. */
-  public boolean isOne => len == 1 && buf[0] == 1u32;
+  boolean isOne => len == 1 && buf[0] == 1u32;
   /** Whether this value is even. */
-  public boolean isEven => len == 0 || (buf[0] & 1u32) == 0u32;
+  boolean isEven => len == 0 || (buf[0] & 1u32) == 0u32;
   /** Whether this value is odd. */
-  public boolean isOdd => len > 0 && (buf[0] & 1u32) == 1u32;
+  boolean isOdd => len > 0 && (buf[0] & 1u32) == 1u32;
   /** Active number of 32-bit limbs. */
-  public ulong limbCount => len;
+  ulong limbCount => len;
   /** Allocated capacity in 32-bit limbs. */
-  public ulong capacity => buf.length;
+  ulong capacity => buf.length;
 
   /** Bit length of this value (`0` for zero). */
-  public ulong bitLength {
+  ulong bitLength {
     get {
       if (len == 0) return 0;
       return (len - 1) * 32 + (ulong) (32u32 - bu_leading_zeros_u32(buf[len - 1]));
@@ -813,7 +813,7 @@ public class MutBigUInt implements Comparable<MutBigUInt>, Cloneable {
   }
 
   /** Number of trailing zero bits (`0` for zero). */
-  public ulong trailingZeros {
+  ulong trailingZeros {
     get {
       for (ulong i = 0; i < len; i++) {
         if (buf[i] != 0u32) {
@@ -830,7 +830,7 @@ public class MutBigUInt implements Comparable<MutBigUInt>, Cloneable {
    * @param bitIndex The bit index (`ulong`).
    * @return `true` if the operation succeeded or matched, `false` otherwise.
    */
-  public boolean testBit(ulong bitIndex) {
+  boolean testBit(ulong bitIndex) {
     ulong word = bitIndex >> 5;
     if (word >= len) return false;
     return ((buf[word] >> (uint) (bitIndex & 31)) & 1u32) != 0u32;
@@ -841,7 +841,7 @@ public class MutBigUInt implements Comparable<MutBigUInt>, Cloneable {
    *
    * @return The resulting `BigUInt` value.
    */
-  public BigUInt toBigUInt() {
+  BigUInt toBigUInt() {
     if (len == 0) return BigUInt.ZERO;
     return new BigUInt(bu_normalize_copy(buf, len));
   }
@@ -851,7 +851,7 @@ public class MutBigUInt implements Comparable<MutBigUInt>, Cloneable {
    *
    * @return The resulting `ulong` value.
    */
-  public ulong toULong() {
+  ulong toULong() {
     if (len == 0) return 0;
     if (len == 1) return (ulong) buf[0];
     return (ulong) buf[0] | (((ulong) buf[1]) << 32);
@@ -863,7 +863,7 @@ public class MutBigUInt implements Comparable<MutBigUInt>, Cloneable {
    * @return The resulting `ulong` value.
    * @throws ArithmeticException If mutBigUInt exceeds ulong.MAX_VALUE.
    */
-  public ulong toULongExact() {
+  ulong toULongExact() {
     if (len > 2) throw new ArithmeticException("MutBigUInt exceeds ulong.MAX_VALUE");
     return toULong();
   }
@@ -873,7 +873,7 @@ public class MutBigUInt implements Comparable<MutBigUInt>, Cloneable {
    *
    * @return The resulting `ucent` value.
    */
-  public ucent toUCent() {
+  ucent toUCent() {
     return toBigUInt().toUCent();
   }
 
@@ -882,55 +882,55 @@ public class MutBigUInt implements Comparable<MutBigUInt>, Cloneable {
    *
    * @return The resulting `ubyte[]` value.
    */
-  public ubyte[] toBytesBE() { return toBigUInt().toBytesBE(); }
+  ubyte[] toBytesBE() { return toBigUInt().toBytesBE(); }
   /**
    * Encodes as fixed-width big-endian unsigned bytes.
    *
    * @param fixedLen The fixed len (`ulong`).
    * @return The resulting `ubyte[]` value.
    */
-  public ubyte[] toBytesBE(ulong fixedLen) { return toBigUInt().toBytesBE(fixedLen); }
+  ubyte[] toBytesBE(ulong fixedLen) { return toBigUInt().toBytesBE(fixedLen); }
   /**
    * Encodes as little-endian unsigned bytes.
    *
    * @return The resulting `ubyte[]` value.
    */
-  public ubyte[] toBytesLE() { return toBigUInt().toBytesLE(); }
+  ubyte[] toBytesLE() { return toBigUInt().toBytesLE(); }
   /**
    * Formats in lowercase hexadecimal.
    *
    * @return The resulting `string` value.
    */
-  public string toHex() { return toBigUInt().toHex(); }
+  string toHex() { return toBigUInt().toHex(); }
   /**
    * Formats in base `radix` (`2..36`).
    *
    * @param radix The radix (`uint`).
    * @return The resulting `string` value.
    */
-  public string toString(uint radix) { return toBigUInt().toString(radix); }
+  string toString(uint radix) { return toBigUInt().toString(radix); }
 
   @Override
-  public MutBigUInt clone() {
+  MutBigUInt clone() {
     MutBigUInt copy = MutBigUInt.withCapacity(len < 4 ? 4ul : len);
     copy.setFromLimbs(buf.buffer, len);
     return copy;
   }
 
   @Override
-  public int compareTo(MutBigUInt other) {
+  int compareTo(MutBigUInt other) {
     if (other == null) throw new NullPointerException("other must not be null.");
     return cmpWithLimbs(other.buf.buffer, other.len);
   }
 
   @Override
-  public boolean equals(MutBigUInt other) {
+  boolean equals(MutBigUInt other) {
     if (other == null) return false;
     return cmpWithLimbs(other.buf.buffer, other.len) == 0;
   }
 
   @Override
-  public long hashCode() {
+  long hashCode() {
     ulong h = 0xCBF2_9CE4_8422_2325ul;
     for (ulong i = 0; i < len; i++) {
       h ^= (ulong) buf[i];
@@ -940,7 +940,7 @@ public class MutBigUInt implements Comparable<MutBigUInt>, Cloneable {
   }
 
   @Override
-  public string toString() {
+  string toString() {
     return toBigUInt().toString();
   }
 }

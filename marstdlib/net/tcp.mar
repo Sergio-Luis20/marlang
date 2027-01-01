@@ -14,7 +14,7 @@ private long duration_to_timeout_ms(Duration timeout) {
 private class TcpSocketInputStream extends InputStream {
   private TcpStream owner;
 
-  public TcpSocketInputStream(TcpStream owner) {
+  TcpSocketInputStream(TcpStream owner) {
     super(-1);
     this.ownsFd = false;
     this.owner = owner;
@@ -28,7 +28,7 @@ private class TcpSocketInputStream extends InputStream {
   }
 
   @Override
-  public ulong available {
+  ulong available {
     get {
       ensureOpen();
       return 0;
@@ -36,7 +36,7 @@ private class TcpSocketInputStream extends InputStream {
   }
 
   @Override
-  public synchronized ulong read(byte* ptr, ulong offset, ulong length) {
+  synchronized ulong read(byte* ptr, ulong offset, ulong length) {
     ensureOpen();
     if (length == 0) {
       return 0;
@@ -48,7 +48,7 @@ private class TcpSocketInputStream extends InputStream {
   }
 
   @Override
-  public synchronized ubyte? readByte() {
+  synchronized ubyte? readByte() {
     ensureOpen();
     ubyte b = 0;
     ulong n = owner.readRaw(&b, 1);
@@ -59,7 +59,7 @@ private class TcpSocketInputStream extends InputStream {
   }
 
   @Override
-  public synchronized void close() {
+  synchronized void close() {
     closed = true;
   }
 }
@@ -67,7 +67,7 @@ private class TcpSocketInputStream extends InputStream {
 private class TcpSocketOutputStream extends OutputStream {
   private TcpStream owner;
 
-  public TcpSocketOutputStream(TcpStream owner) {
+  TcpSocketOutputStream(TcpStream owner) {
     super(-1);
     this.ownsFd = false;
     this.owner = owner;
@@ -81,7 +81,7 @@ private class TcpSocketOutputStream extends OutputStream {
   }
 
   @Override
-  public synchronized ulong write(const byte* ptr, ulong offset, ulong length) {
+  synchronized ulong write(const byte* ptr, ulong offset, ulong length) {
     ensureOpen();
     if (length == 0) {
       return 0;
@@ -93,18 +93,18 @@ private class TcpSocketOutputStream extends OutputStream {
   }
 
   @Override
-  public synchronized void writeByte(ubyte value) {
+  synchronized void writeByte(ubyte value) {
     ensureOpen();
     owner.writeAllRaw(&value, 1);
   }
 
   @Override
-  public synchronized void flush() {
+  synchronized void flush() {
     ensureOpen();
   }
 
   @Override
-  public synchronized void close() {
+  synchronized void close() {
     closed = true;
   }
 }
@@ -118,7 +118,7 @@ private class TcpSocketOutputStream extends OutputStream {
  * @see SocketAddr
  * @since 0.1.6
  */
-public class TcpStream implements Closeable, IOSource {
+class TcpStream implements Closeable, IOSource {
   private long handle;
   private boolean closed;
   private SocketAddr cachedLocal;
@@ -145,7 +145,7 @@ public class TcpStream implements Closeable, IOSource {
    * @param addr Socket or network address.
    * @return The resulting `TcpStream` value.
    */
-  public static TcpStream connectNonBlocking(SocketAddr addr) {
+  static TcpStream connectNonBlocking(SocketAddr addr) {
     long h = native_socket_open(addr.ip.isV6, false);
     try {
       native_socket_connect_nb(h, addr);
@@ -164,7 +164,7 @@ public class TcpStream implements Closeable, IOSource {
    * @param addr Socket or network address.
    * @return The resulting `TcpStream` value.
    */
-  public static TcpStream connect(SocketAddr addr) {
+  static TcpStream connect(SocketAddr addr) {
     return connect(addr, Duration.ZERO);
   }
 
@@ -177,7 +177,7 @@ public class TcpStream implements Closeable, IOSource {
    * @param timeout Maximum duration to wait before timing out.
    * @return The resulting `TcpStream` value.
    */
-  public static TcpStream connect(SocketAddr addr, Duration timeout) {
+  static TcpStream connect(SocketAddr addr, Duration timeout) {
     long tms = duration_to_timeout_ms(timeout);
     long h = native_socket_open(addr.ip.isV6, false);
     try {
@@ -196,7 +196,7 @@ public class TcpStream implements Closeable, IOSource {
    * @param port TCP/UDP port number.
    * @return The resulting `TcpStream` value.
    */
-  public static TcpStream connect(string host, ushort port) {
+  static TcpStream connect(string host, ushort port) {
     return connect(host, port, Duration.ZERO);
   }
 
@@ -209,7 +209,7 @@ public class TcpStream implements Closeable, IOSource {
    * @return The resulting `TcpStream` value.
    * @throws ConnectException If the operation fails with `ConnectException`.
    */
-  public static TcpStream connect(string host, ushort port, Duration timeout) {
+  static TcpStream connect(string host, ushort port, Duration timeout) {
     SocketAddr[] candidates = resolve_socket_addr(host, port);
     Throwable lastErr = null;
     for (ulong i = 0; i < candidates.length; i++) {
@@ -226,23 +226,23 @@ public class TcpStream implements Closeable, IOSource {
   }
 
   /** Local endpoint bound to this TCP socket. */
-  public SocketAddr localAddr => cachedLocal;
+  SocketAddr localAddr => cachedLocal;
 
   /** Remote peer endpoint connected to this TCP socket. */
-  public SocketAddr peerAddr => cachedPeer;
+  SocketAddr peerAddr => cachedPeer;
 
   /** Whether this socket has already been closed. */
-  public boolean isClosed => closed;
+  boolean isClosed => closed;
 
   /** Whether this socket is currently configured in non-blocking mode. */
-  public boolean isNonBlocking => nonBlockingVal;
+  boolean isNonBlocking => nonBlockingVal;
 
   /**
    * Enables or disables OS non-blocking mode for use with `IOPoller` and `tryRead`/`tryWrite`.
    *
    * @param enabled Whether the option should be enabled.
    */
-  public void setNonBlocking(boolean enabled) {
+  void setNonBlocking(boolean enabled) {
     ensureOpen();
     native_socket_set_nonblocking(handle, enabled);
     nonBlockingVal = enabled;
@@ -253,7 +253,7 @@ public class TcpStream implements Closeable, IOSource {
    *
    * @return `true` if the operation succeeded or matched, `false` otherwise.
    */
-  public boolean finishConnect() {
+  boolean finishConnect() {
     ensureOpen();
     boolean done = native_socket_finish_connect(handle);
     if (done) {
@@ -263,12 +263,12 @@ public class TcpStream implements Closeable, IOSource {
   }
 
   @Override
-  public long ioRawHandle() {
+  long ioRawHandle() {
     return handle;
   }
 
   @Override
-  public boolean isIOSocket() {
+  boolean isIOSocket() {
     return true;
   }
 
@@ -276,13 +276,13 @@ public class TcpStream implements Closeable, IOSource {
    * Returns a `mario.InputStream` adapter reading from this TCP connection.
    * Closing the adapter does not close the underlying `TcpStream`.
    */
-  public InputStream inputStream => new TcpSocketInputStream(this);
+  InputStream inputStream => new TcpSocketInputStream(this);
 
   /**
    * Returns a `mario.OutputStream` adapter writing to this TCP connection.
    * Closing the adapter does not close the underlying `TcpStream`.
    */
-  public OutputStream outputStream => new TcpSocketOutputStream(this);
+  OutputStream outputStream => new TcpSocketOutputStream(this);
 
   private void ensureOpen() {
     if (closed || handle == -1) {
@@ -314,7 +314,7 @@ public class TcpStream implements Closeable, IOSource {
    * @param buffer Target buffer.
    * @return The resulting `ulong` value.
    */
-  public ulong read(Slice<ubyte> buffer) {
+  ulong read(Slice<ubyte> buffer) {
     ensureOpen();
     if (buffer.length == 0) {
       return 0;
@@ -327,7 +327,7 @@ public class TcpStream implements Closeable, IOSource {
    *
    * @return The resulting `ubyte[]` value.
    */
-  public ubyte[] readAllBytes() {
+  ubyte[] readAllBytes() {
     ensureOpen();
     ByteArrayOutputStream acc = new ByteArrayOutputStream(256);
     ubyte[] chunk = new ubyte[4096];
@@ -347,7 +347,7 @@ public class TcpStream implements Closeable, IOSource {
    * @param data Input byte data.
    * @return The resulting `ulong` value.
    */
-  public ulong write(Slice<const ubyte> data) {
+  ulong write(Slice<const ubyte> data) {
     ensureOpen();
     if (data.length == 0) {
       return 0;
@@ -362,7 +362,7 @@ public class TcpStream implements Closeable, IOSource {
    * @param buffer Target buffer.
    * @return A `Maybe<ulong>` containing the result if present, or `Maybe.none()` otherwise.
    */
-  public Maybe<ulong> tryRead(Slice<ubyte> buffer) {
+  Maybe<ulong> tryRead(Slice<ubyte> buffer) {
     ensureOpen();
     if (!nonBlockingVal) {
       setNonBlocking(true);
@@ -378,7 +378,7 @@ public class TcpStream implements Closeable, IOSource {
    * @param data Input byte data.
    * @return A `Maybe<ulong>` containing the result if present, or `Maybe.none()` otherwise.
    */
-  public Maybe<ulong> tryWrite(Slice<const ubyte> data) {
+  Maybe<ulong> tryWrite(Slice<const ubyte> data) {
     ensureOpen();
     if (!nonBlockingVal) {
       setNonBlocking(true);
@@ -393,7 +393,7 @@ public class TcpStream implements Closeable, IOSource {
    * @param text Input text string.
    * @return The resulting `ulong` value.
    */
-  public ulong write(string text) {
+  ulong write(string text) {
     ensureOpen();
     if (text.length == 0) {
       return 0;
@@ -406,14 +406,14 @@ public class TcpStream implements Closeable, IOSource {
    *
    * @param timeout Maximum duration to wait before timing out.
    */
-  public void setReadTimeout(Duration timeout) {
+  void setReadTimeout(Duration timeout) {
     ensureOpen();
     readTimeoutMs = duration_to_timeout_ms(timeout);
     native_socket_set_timeout(handle, true, readTimeoutMs);
   }
 
   /** Clears any read timeout (blocks indefinitely). */
-  public void clearReadTimeout() {
+  void clearReadTimeout() {
     ensureOpen();
     readTimeoutMs = 0l;
     native_socket_set_timeout(handle, true, 0);
@@ -424,14 +424,14 @@ public class TcpStream implements Closeable, IOSource {
    *
    * @param timeout Maximum duration to wait before timing out.
    */
-  public void setWriteTimeout(Duration timeout) {
+  void setWriteTimeout(Duration timeout) {
     ensureOpen();
     writeTimeoutMs = duration_to_timeout_ms(timeout);
     native_socket_set_timeout(handle, false, writeTimeoutMs);
   }
 
   /** Clears any write timeout (blocks indefinitely). */
-  public void clearWriteTimeout() {
+  void clearWriteTimeout() {
     ensureOpen();
     writeTimeoutMs = 0l;
     native_socket_set_timeout(handle, false, 0);
@@ -442,7 +442,7 @@ public class TcpStream implements Closeable, IOSource {
    *
    * @param enabled Whether the option should be enabled.
    */
-  public void setNoDelay(boolean enabled) {
+  void setNoDelay(boolean enabled) {
     ensureOpen();
     native_socket_set_nodelay(handle, enabled);
   }
@@ -452,7 +452,7 @@ public class TcpStream implements Closeable, IOSource {
    *
    * @return `true` if the operation succeeded or matched, `false` otherwise.
    */
-  public boolean isNoDelay() {
+  boolean isNoDelay() {
     ensureOpen();
     return native_socket_get_nodelay(handle);
   }
@@ -462,7 +462,7 @@ public class TcpStream implements Closeable, IOSource {
    *
    * @param enabled Whether the option should be enabled.
    */
-  public void setKeepAlive(boolean enabled) {
+  void setKeepAlive(boolean enabled) {
     ensureOpen();
     native_socket_set_keepalive(handle, enabled);
   }
@@ -472,14 +472,14 @@ public class TcpStream implements Closeable, IOSource {
    *
    * @param mode The mode (`ShutdownMode`).
    */
-  public void shutdown(ShutdownMode mode) {
+  void shutdown(ShutdownMode mode) {
     ensureOpen();
     native_socket_shutdown(handle, mode.value());
   }
 
   /** Closes the underlying OS socket handle (idempotent). */
   @Override
-  public synchronized void close() {
+  synchronized void close() {
     if (closed) {
       return;
     }
@@ -499,9 +499,9 @@ public class TcpStream implements Closeable, IOSource {
  * @see SocketAddr
  * @since 0.1.6
  */
-public class TcpListener implements Closeable, IOSource {
+class TcpListener implements Closeable, IOSource {
   /** Default listen backlog size. */
-  public static const int DEFAULT_BACKLOG = 128;
+  static const int DEFAULT_BACKLOG = 128;
 
   private long handle;
   private boolean closed;
@@ -523,7 +523,7 @@ public class TcpListener implements Closeable, IOSource {
    * @param addr Socket or network address.
    * @return The resulting `TcpListener` value.
    */
-  public static TcpListener bind(SocketAddr addr) {
+  static TcpListener bind(SocketAddr addr) {
     return bind(addr, DEFAULT_BACKLOG);
   }
 
@@ -535,7 +535,7 @@ public class TcpListener implements Closeable, IOSource {
    * @return The resulting `TcpListener` value.
    * @throws IllegalArgumentException If listen backlog must be positive.
    */
-  public static TcpListener bind(SocketAddr addr, int backlog) {
+  static TcpListener bind(SocketAddr addr, int backlog) {
     if (backlog <= 0) {
       throw new IllegalArgumentException("Listen backlog must be positive");
     }
@@ -557,7 +557,7 @@ public class TcpListener implements Closeable, IOSource {
    * @param port TCP/UDP port number.
    * @return The resulting `TcpListener` value.
    */
-  public static TcpListener bind(string host, ushort port) {
+  static TcpListener bind(string host, ushort port) {
     return bind(resolve_first(host, port), DEFAULT_BACKLOG);
   }
 
@@ -567,37 +567,37 @@ public class TcpListener implements Closeable, IOSource {
    * @param addrText The addr text (`string`).
    * @return The resulting `TcpListener` value.
    */
-  public static TcpListener bind(string addrText) {
+  static TcpListener bind(string addrText) {
     return bind(SocketAddr.parse(addrText), DEFAULT_BACKLOG);
   }
 
   /** Actual local endpoint bound by the OS (including resolved ephemeral port if `0` was requested). */
-  public SocketAddr localAddr => boundAddr;
+  SocketAddr localAddr => boundAddr;
 
   /** Whether this listener has already been closed. */
-  public boolean isClosed => closed;
+  boolean isClosed => closed;
 
   /** Whether this listener is currently configured in non-blocking mode. */
-  public boolean isNonBlocking => nonBlockingVal;
+  boolean isNonBlocking => nonBlockingVal;
 
   /**
    * Enables or disables OS non-blocking mode for use with `IOPoller` and `tryAccept()`.
    *
    * @param enabled Whether the option should be enabled.
    */
-  public void setNonBlocking(boolean enabled) {
+  void setNonBlocking(boolean enabled) {
     ensureOpen();
     native_socket_set_nonblocking(handle, enabled);
     nonBlockingVal = enabled;
   }
 
   @Override
-  public long ioRawHandle() {
+  long ioRawHandle() {
     return handle;
   }
 
   @Override
-  public boolean isIOSocket() {
+  boolean isIOSocket() {
     return true;
   }
 
@@ -612,13 +612,13 @@ public class TcpListener implements Closeable, IOSource {
    *
    * @param timeout Maximum duration to wait before timing out.
    */
-  public void setAcceptTimeout(Duration timeout) {
+  void setAcceptTimeout(Duration timeout) {
     ensureOpen();
     acceptTimeoutMs = duration_to_timeout_ms(timeout);
   }
 
   /** Clears any `accept()` timeout so `accept()` blocks indefinitely. */
-  public void clearAcceptTimeout() {
+  void clearAcceptTimeout() {
     ensureOpen();
     acceptTimeoutMs = 0;
   }
@@ -629,7 +629,7 @@ public class TcpListener implements Closeable, IOSource {
    *
    * @return The resulting `TcpStream` value.
    */
-  public TcpStream accept() {
+  TcpStream accept() {
     ensureOpen();
     NativeAcceptResult res = native_socket_accept(handle, acceptTimeoutMs, false);
     return new TcpStream(res.handle, res.peer);
@@ -641,7 +641,7 @@ public class TcpListener implements Closeable, IOSource {
    *
    * @return A `Maybe<TcpStream>` containing the result if present, or `Maybe.none()` otherwise.
    */
-  public Maybe<TcpStream> tryAccept() {
+  Maybe<TcpStream> tryAccept() {
     ensureOpen();
     NativeAcceptResult res = native_socket_accept(handle, 0, true);
     if (!res.hasResult) {
@@ -652,7 +652,7 @@ public class TcpListener implements Closeable, IOSource {
 
   /** Closes the listening socket (idempotent). */
   @Override
-  public synchronized void close() {
+  synchronized void close() {
     if (closed) {
       return;
     }

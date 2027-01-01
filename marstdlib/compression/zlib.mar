@@ -7,7 +7,7 @@ private ubyte[] zlib_compress_raw(const ubyte* data, ulong len, CompressionLevel
   uint checksum = adler32(data, len);
 
   // CMF: CM=8 (DEFLATE), CINFO=7 (32K window) -> 0x78
-  uint cmf = 0x78u32;
+  uint cmf = 0x78;
   int lv = level.value();
   uint flevel = lv <= 1 ? 0u32 : (lv <= 3 ? 1u32 : (lv <= 6 ? 2u32 : 3u32));
   uint flg = flevel << 6u32;
@@ -94,7 +94,7 @@ ubyte[] zlib_decompress(Slice<const ubyte> data, ulong maxOutputBytes) {
     throw new CompressionException("Zlib preset dictionaries (FDICT) are not supported");
   }
 
-  ulong consumedEnd = 0ul;
+  ulong consumedEnd = 0;
   ubyte[] plain = inflate_raw_ex(ptr, data.length, 2ul, maxOutputBytes, &consumedEnd);
   if (consumedEnd + 4ul > data.length) {
     throw new CompressionException("Truncated Zlib Adler-32 trailer");

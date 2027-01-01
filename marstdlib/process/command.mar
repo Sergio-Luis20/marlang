@@ -14,7 +14,7 @@ import parent process;
  * @see Stdio
  * @since 0.1.5
  */
-public class Command {
+class Command {
   private string prog;
   private ArrayList<string> argList;
   private string workDir;
@@ -34,7 +34,7 @@ public class Command {
    * @param program The program (`string`).
    * @throws IllegalArgumentException If program name cannot be empty.
    */
-  public Command(string program) {
+  Command(string program) {
     if (program.length == 0ul) {
       throw new IllegalArgumentException("Program name cannot be empty.");
     }
@@ -57,12 +57,12 @@ public class Command {
    *
    * @param program The program (`Path`).
    */
-  public Command(Path program) {
+  Command(Path program) {
     this(program.raw);
   }
 
   /** Program name or path configured for this command. */
-  public string program => prog;
+  string program => prog;
 
   // ==================== Arguments ====================
 
@@ -72,7 +72,7 @@ public class Command {
    * @param value Value to process or store.
    * @return The resulting `Command` value.
    */
-  public Command arg(string value) {
+  Command arg(string value) {
     argList.add(value);
     return this;
   }
@@ -83,8 +83,8 @@ public class Command {
    * @param values The values (`string...`).
    * @return The resulting `Command` value.
    */
-  public Command args(string... values) {
-    for (ulong i = 0ul; i < values.length; i++) {
+  Command args(string... values) {
+    for (ulong i = 0; i < values.length; i++) {
       argList.add(values[i]);
     }
     return this;
@@ -96,8 +96,8 @@ public class Command {
    * @param values The values (`string[]`).
    * @return The resulting `Command` value.
    */
-  public Command args(string[] values) {
-    for (ulong i = 0ul; i < values.length; i++) {
+  Command args(string[] values) {
+    for (ulong i = 0; i < values.length; i++) {
       argList.add(values[i]);
     }
     return this;
@@ -109,8 +109,8 @@ public class Command {
    * @param values The values (`Slice<string>`).
    * @return The resulting `Command` value.
    */
-  public Command args(Slice<string> values) {
-    for (ulong i = 0ul; i < values.length; i++) {
+  Command args(Slice<string> values) {
+    for (ulong i = 0; i < values.length; i++) {
       argList.add(values[i]);
     }
     return this;
@@ -123,7 +123,7 @@ public class Command {
    * @return The resulting `Command` value.
    * @throws NullPointerException If values cannot be null.
    */
-  public Command args(ReadOnlyIterable<string> values) {
+  Command args(ReadOnlyIterable<string> values) {
     if (values == null) {
       throw new NullPointerException("values cannot be null.");
     }
@@ -140,7 +140,7 @@ public class Command {
    * @return The resulting `Command` value.
    * @throws IllegalArgumentException If working directory cannot be empty.
    */
-  public Command workingDir(Path dir) {
+  Command workingDir(Path dir) {
     if (dir.isEmpty) {
       throw new IllegalArgumentException("Working directory cannot be empty.");
     }
@@ -154,7 +154,7 @@ public class Command {
    * @param dir The dir (`string`).
    * @return The resulting `Command` value.
    */
-  public Command workingDir(string dir) {
+  Command workingDir(string dir) {
     return workingDir(Path.of(dir));
   }
 
@@ -168,7 +168,7 @@ public class Command {
    * @return The resulting `Command` value.
    * @throws IllegalArgumentException If an argument is invalid or out of range.
    */
-  public Command env(string key, string value) {
+  Command env(string key, string value) {
     if (key.length == 0ul || contains(key, '=')) {
       throw new IllegalArgumentException("Invalid environment variable name: '\{key}'");
     }
@@ -184,7 +184,7 @@ public class Command {
    * @return The resulting `Command` value.
    * @throws NullPointerException If variables cannot be null.
    */
-  public Command envs(ReadOnlyMap<string, string> variables) {
+  Command envs(ReadOnlyMap<string, string> variables) {
     if (variables == null) {
       throw new NullPointerException("variables cannot be null.");
     }
@@ -199,7 +199,7 @@ public class Command {
    * @return The resulting `Command` value.
    * @throws IllegalArgumentException If environment variable name cannot be empty.
    */
-  public Command removeEnv(string key) {
+  Command removeEnv(string key) {
     if (key.length == 0ul) {
       throw new IllegalArgumentException("Environment variable name cannot be empty.");
     }
@@ -213,7 +213,7 @@ public class Command {
    *
    * @return The resulting `Command` value.
    */
-  public Command clearEnv() {
+  Command clearEnv() {
     clearEnvironment = true;
     envOverrides.clear();
     envRemovals.clear();
@@ -228,7 +228,7 @@ public class Command {
    * @param cfg The cfg (`Stdio`).
    * @return The resulting `Command` value.
    */
-  public Command stdin(Stdio cfg) {
+  Command stdin(Stdio cfg) {
     this.inCfg = cfg;
     return this;
   }
@@ -239,7 +239,7 @@ public class Command {
    * @param cfg The cfg (`Stdio`).
    * @return The resulting `Command` value.
    */
-  public Command stdout(Stdio cfg) {
+  Command stdout(Stdio cfg) {
     this.outCfg = cfg;
     return this;
   }
@@ -250,7 +250,7 @@ public class Command {
    * @param cfg The cfg (`Stdio`).
    * @return The resulting `Command` value.
    */
-  public Command stderr(Stdio cfg) {
+  Command stderr(Stdio cfg) {
     this.errCfg = cfg;
     return this;
   }
@@ -261,7 +261,7 @@ public class Command {
    * @param merge The merge (`boolean`).
    * @return The resulting `Command` value.
    */
-  public Command mergeStderr(boolean merge) {
+  Command mergeStderr(boolean merge) {
     this.mergeErr = merge;
     return this;
   }
@@ -272,7 +272,7 @@ public class Command {
    * @param data Input byte data.
    * @return The resulting `Command` value.
    */
-  public Command stdinBytes(ubyte[] data) {
+  Command stdinBytes(ubyte[] data) {
     this.hasStdinPayload = true;
     this.stdinPayload = data;
     return this;
@@ -284,7 +284,7 @@ public class Command {
    * @param text Input text string.
    * @return The resulting `Command` value.
    */
-  public Command stdinText(string text) {
+  Command stdinText(string text) {
     return stdinBytes(Charset.UTF_8.encode(text));
   }
 
@@ -307,7 +307,7 @@ public class Command {
       envKeys = new string[count];
       envValues = new string[count];
       MapEntry<string, string>[] entries = merged.entries();
-      for (ulong i = 0ul; i < entries.length; i++) {
+      for (ulong i = 0; i < entries.length; i++) {
         envKeys[i] = entries[i].key;
         envValues[i] = entries[i].value;
       }
@@ -332,7 +332,7 @@ public class Command {
    *
    * @return The resulting `Process` value.
    */
-  public Process spawn() {
+  Process spawn() {
     NativeSpawnConfig cfg = buildSpawnConfig(inCfg, outCfg, errCfg);
     return new Process(native_process_spawn(cfg));
   }
@@ -342,7 +342,7 @@ public class Command {
    *
    * @return The resulting `int` value.
    */
-  public int run() {
+  int run() {
     try (Process p = spawn()) {
       return p.waitFor();
     }
@@ -360,7 +360,7 @@ public class Command {
    *
    * @return The resulting `ProcessOutput` value.
    */
-  public ProcessOutput output() {
+  ProcessOutput output() {
     Stdio effIn = hasStdinPayload ? Stdio.piped() : inCfg;
     Stdio effOut = Stdio.piped();
     Stdio effErr = mergeErr ? Stdio.inherit() : Stdio.piped();

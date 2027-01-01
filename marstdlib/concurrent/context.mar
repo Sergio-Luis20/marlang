@@ -30,12 +30,12 @@ private class AmbientSnapshotImpl<T> implements AmbientSnapshot {
   }
 
   @Override
-  public void installOn(ulong childTaskId, ExecutionContext childCtx) {
+  void installOn(ulong childTaskId, ExecutionContext childCtx) {
     target.pushInherited(childTaskId, childCtx, captured);
   }
 
   @Override
-  public void uninstallFrom(ulong childTaskId, ExecutionContext childCtx) {
+  void uninstallFrom(ulong childTaskId, ExecutionContext childCtx) {
     target.popInherited(childTaskId, childCtx);
   }
 }
@@ -53,12 +53,12 @@ private class AmbientSnapshotImpl<T> implements AmbientSnapshot {
  * @see Ambient
  * @since 0.1.6
  */
-public class TaskLocal<T> {
+class TaskLocal<T> {
   private HashMap<ulong, T> slots;
   private Supplier<T> initialSupplier;
 
   /** Creates a `TaskLocal<T>` with no initial value (`tryGet()` returns `Maybe.none()`). */
-  public TaskLocal() {
+  TaskLocal() {
     this.slots = new HashMap<ulong, T>();
     this.initialSupplier = null;
   }
@@ -68,7 +68,7 @@ public class TaskLocal<T> {
    *
    * @param initializer The initializer (`Supplier<T>`).
    */
-  public TaskLocal(Supplier<T> initializer) {
+  TaskLocal(Supplier<T> initializer) {
     this.slots = new HashMap<ulong, T>();
     this.initialSupplier = initializer;
   }
@@ -80,7 +80,7 @@ public class TaskLocal<T> {
    * @return The resulting `TaskLocal<T>` value.
    * @throws NullPointerException If initializer must not be null.
    */
-  public static TaskLocal<T> withInitial(Supplier<T> initializer) {
+  static TaskLocal<T> withInitial(Supplier<T> initializer) {
     if (initializer == null) {
       throw new NullPointerException("initializer must not be null.");
     }
@@ -99,7 +99,7 @@ public class TaskLocal<T> {
    *
    * @return A `Maybe<T>` containing the result if present, or `Maybe.none()` otherwise.
    */
-  public Maybe<T> tryGet() {
+  Maybe<T> tryGet() {
     ulong tid = current_task_id();
     synchronized (this) {
       return slots.tryGet(tid);
@@ -114,7 +114,7 @@ public class TaskLocal<T> {
    * @return The resulting `T` value.
    * @throws NoSuchElementException If taskLocal has no value bound on the current thread.
    */
-  public T get() {
+  T get() {
     ulong tid = current_task_id();
     synchronized (this) {
       Maybe<T> found = slots.tryGet(tid);
@@ -136,7 +136,7 @@ public class TaskLocal<T> {
    * @param fallback Fallback value or producer.
    * @return The resulting `T` value.
    */
-  public T getOrElse(T fallback) {
+  T getOrElse(T fallback) {
     Maybe<T> found = tryGet();
     return found.isPresent ? found.unwrap() : fallback;
   }
@@ -146,7 +146,7 @@ public class TaskLocal<T> {
    *
    * @param value Value to process or store.
    */
-  public void set(T value) {
+  void set(T value) {
     ulong tid = current_task_id();
     boolean firstBind = false;
     synchronized (this) {
@@ -166,7 +166,7 @@ public class TaskLocal<T> {
    *
    * @return `true` if the operation succeeded or matched, `false` otherwise.
    */
-  public boolean remove() {
+  boolean remove() {
     ulong tid = current_task_id();
     synchronized (this) {
       return slots.remove(tid).isPresent;
@@ -174,7 +174,7 @@ public class TaskLocal<T> {
   }
 
   /** Returns `true` if the calling task currently has a value stored. */
-  public boolean isPresent {
+  boolean isPresent {
     get {
       ulong tid = current_task_id();
       synchronized (this) {
@@ -195,7 +195,7 @@ public class TaskLocal<T> {
  * @see Ambient
  * @since 0.1.6
  */
-public class AmbientBinding<T> implements Closeable {
+class AmbientBinding<T> implements Closeable {
   private Ambient<T> target;
   private ulong ownerTid;
   private boolean closed;
@@ -207,7 +207,7 @@ public class AmbientBinding<T> implements Closeable {
   }
 
   @Override
-  public void close() {
+  void close() {
     if (!closed) {
       closed = true;
       target.unbindForCurrentThread(ownerTid);
@@ -229,18 +229,18 @@ public class AmbientBinding<T> implements Closeable {
  * @see TaskLocal
  * @since 0.1.6
  */
-public class Ambient<T> implements AmbientCarrier {
+class Ambient<T> implements AmbientCarrier {
   private HashMap<ulong, ArrayList<T>> stacks;
 
   /**
    * Constructs a new `Ambient` instance.
    */
-  public Ambient() {
+  Ambient() {
     this.stacks = new HashMap<ulong, ArrayList<T>>();
   }
 
   /** Returns `true` if this `Ambient<T>` is currently bound on the calling thread. */
-  public boolean isBound {
+  boolean isBound {
     get {
       ulong tid = current_task_id();
       synchronized (this) {
@@ -255,7 +255,7 @@ public class Ambient<T> implements AmbientCarrier {
    *
    * @return A `Maybe<T>` containing the result if present, or `Maybe.none()` otherwise.
    */
-  public Maybe<T> tryGet() {
+  Maybe<T> tryGet() {
     ulong tid = current_task_id();
     synchronized (this) {
       Maybe<ArrayList<T>> st = stacks.tryGet(tid);
@@ -275,7 +275,7 @@ public class Ambient<T> implements AmbientCarrier {
    * @throws NoSuchElementException If this `Ambient<T>` is not bound in the current dynamic scope.
    * @return The resulting `T` value.
    */
-  public T get() {
+  T get() {
     Maybe<T> found = tryGet();
     if (!found.isPresent) {
       throw new NoSuchElementException("Ambient value is not bound in the current scope");
@@ -289,7 +289,7 @@ public class Ambient<T> implements AmbientCarrier {
    * @param fallback Fallback value or producer.
    * @return The resulting `T` value.
    */
-  public T orElse(T fallback) {
+  T orElse(T fallback) {
     Maybe<T> found = tryGet();
     return found.isPresent ? found.unwrap() : fallback;
   }
@@ -301,7 +301,7 @@ public class Ambient<T> implements AmbientCarrier {
    * @param value Value to process or store.
    * @return The resulting `AmbientBinding<T>` value.
    */
-  public AmbientBinding<T> bind(T value) {
+  AmbientBinding<T> bind(T value) {
     ulong tid = current_task_id();
     ExecutionContext state = current_execution_ctx();
     boolean firstOnThread = false;
@@ -330,7 +330,7 @@ public class Ambient<T> implements AmbientCarrier {
    * @param action Action to execute.
    * @throws NullPointerException If action must not be null.
    */
-  public void runWith(T value, Runnable action) {
+  void runWith(T value, Runnable action) {
     if (action == null) {
       throw new NullPointerException("action must not be null.");
     }
@@ -347,7 +347,7 @@ public class Ambient<T> implements AmbientCarrier {
    * @return The resulting `R` value.
    * @throws NullPointerException If supplier must not be null.
    */
-  public <R> R callWith(T value, Supplier<R> supplier) {
+  <R> R callWith(T value, Supplier<R> supplier) {
     if (supplier == null) {
       throw new NullPointerException("supplier must not be null.");
     }
@@ -420,7 +420,7 @@ public class Ambient<T> implements AmbientCarrier {
   }
 
   @Override
-  public AmbientSnapshot capture(ulong parentTid) {
+  AmbientSnapshot capture(ulong parentTid) {
     synchronized (this) {
       Maybe<ArrayList<T>> st = stacks.tryGet(parentTid);
       if (st.isPresent) {

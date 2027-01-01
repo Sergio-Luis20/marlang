@@ -13,7 +13,7 @@ private extern void* CreateFiberEx(
 private extern void DeleteFiber(void* lpFiber);
 private extern void __mar_fiber_switch_win(long* saveTls, long* loadTls, void* toCtx);
 
-private const uint WIN_FIBER_FLAG_FLOAT_SWITCH = 0x1u32;
+private const uint WIN_FIBER_FLAG_FLOAT_SWITCH = 0x1;
 
 private void win_fiber_trampoline(void* rawArg) {
   mar_fiber_entry((ulong) rawArg);

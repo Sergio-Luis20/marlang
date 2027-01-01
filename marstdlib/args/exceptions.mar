@@ -6,18 +6,18 @@ import parent args;
  *
  * @since 0.1.7
  */
-public class ArgsException extends Exception {
+class ArgsException extends Exception {
   private string optionNameVal;
 
   /** Option or argument name associated with the error (empty if general). */
-  public string optionName => optionNameVal;
+  string optionName => optionNameVal;
 
-  public ArgsException(string message) {
+  ArgsException(string message) {
     super(message);
     this.optionNameVal = "";
   }
 
-  public ArgsException(string message, string optionName) {
+  ArgsException(string message, string optionName) {
     super(message);
     this.optionNameVal = optionName;
   }

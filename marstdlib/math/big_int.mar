@@ -6,16 +6,16 @@ import parent math;
  * @see BigInt
  * @since 0.1.6
  */
-public struct BigIntDivRem {
+struct BigIntDivRem {
   /** Truncated quotient `this / divisor`. */
-  public BigInt quotient;
+  BigInt quotient;
   /** Signed remainder `this % divisor` (same sign as dividend, or zero). */
-  public BigInt remainder;
+  BigInt remainder;
 
   /**
    * Constructs a new `BigIntDivRem` instance.
    */
-  public BigIntDivRem() {
+  BigIntDivRem() {
     this.quotient = BigInt.ZERO;
     this.remainder = BigInt.ZERO;
   }
@@ -26,7 +26,7 @@ public struct BigIntDivRem {
    * @param quotient The quotient (`BigInt`).
    * @param remainder The remainder (`BigInt`).
    */
-  public BigIntDivRem(BigInt quotient, BigInt remainder) {
+  BigIntDivRem(BigInt quotient, BigInt remainder) {
     this.quotient = quotient;
     this.remainder = remainder;
   }
@@ -46,17 +46,17 @@ public struct BigIntDivRem {
  * @see BigDec
  * @since 0.1.6
  */
-public class BigInt implements Comparable<BigInt> {
+class BigInt implements Comparable<BigInt> {
   /** Signed `0`. */
-  public static const BigInt ZERO    = new BigInt(false, new BigUInt(new uint[0]));
+  static const BigInt ZERO    = new BigInt(false, new BigUInt(new uint[0]));
   /** Signed `1`. */
-  public static const BigInt ONE     = new BigInt(false, new BigUInt((uint[]) { 1u32 }));
+  static const BigInt ONE     = new BigInt(false, new BigUInt((uint[]) { 1u32 }));
   /** Signed `-1`. */
-  public static const BigInt NEG_ONE = new BigInt(true,  new BigUInt((uint[]) { 1u32 }));
+  static const BigInt NEG_ONE = new BigInt(true,  new BigUInt((uint[]) { 1u32 }));
   /** Signed `2`. */
-  public static const BigInt TWO     = new BigInt(false, new BigUInt((uint[]) { 2u32 }));
+  static const BigInt TWO     = new BigInt(false, new BigUInt((uint[]) { 2u32 }));
   /** Signed `10`. */
-  public static const BigInt TEN     = new BigInt(false, new BigUInt((uint[]) { 10u32 }));
+  static const BigInt TEN     = new BigInt(false, new BigUInt((uint[]) { 10u32 }));
 
   internal boolean neg;
   internal BigUInt mag;
@@ -74,7 +74,7 @@ public class BigInt implements Comparable<BigInt> {
    * @param value Value to process or store.
    * @return The resulting `BigInt` value.
    */
-  public static BigInt of(long value) {
+  static BigInt of(long value) {
     if (value == 0) return ZERO;
     if (value > 0) return new BigInt(false, BigUInt.of((ulong) value));
     ulong absVal = 0ul - (ulong) value;
@@ -87,7 +87,7 @@ public class BigInt implements Comparable<BigInt> {
    * @param value Value to process or store.
    * @return The resulting `BigInt` value.
    */
-  public static BigInt ofULong(ulong value) {
+  static BigInt ofULong(ulong value) {
     if (value == 0) return ZERO;
     return new BigInt(false, BigUInt.of(value));
   }
@@ -98,7 +98,7 @@ public class BigInt implements Comparable<BigInt> {
    * @param value Value to process or store.
    * @return The resulting `BigInt` value.
    */
-  public static BigInt ofCent(cent value) {
+  static BigInt ofCent(cent value) {
     if (value == 0i128) return ZERO;
     if (value > 0i128) return new BigInt(false, BigUInt.ofUCent((ucent) value));
     ucent absVal = 0u128 - (ucent) value;
@@ -111,7 +111,7 @@ public class BigInt implements Comparable<BigInt> {
    * @param value Value to process or store.
    * @return The resulting `BigInt` value.
    */
-  public static BigInt ofUCent(ucent value) {
+  static BigInt ofUCent(ucent value) {
     if (value == 0u128) return ZERO;
     return new BigInt(false, BigUInt.ofUCent(value));
   }
@@ -123,7 +123,7 @@ public class BigInt implements Comparable<BigInt> {
    * @return The resulting `BigInt` value.
    * @throws NullPointerException If magnitude must not be null.
    */
-  public static BigInt of(BigUInt magnitude) {
+  static BigInt of(BigUInt magnitude) {
     if (magnitude == null) throw new NullPointerException("magnitude must not be null.");
     return new BigInt(false, magnitude);
   }
@@ -136,7 +136,7 @@ public class BigInt implements Comparable<BigInt> {
    * @return The resulting `BigInt` value.
    * @throws NullPointerException If magnitude must not be null.
    */
-  public static BigInt fromSignAndMagnitude(boolean negative, BigUInt magnitude) {
+  static BigInt fromSignAndMagnitude(boolean negative, BigUInt magnitude) {
     if (magnitude == null) throw new NullPointerException("magnitude must not be null.");
     return new BigInt(negative, magnitude);
   }
@@ -148,7 +148,7 @@ public class BigInt implements Comparable<BigInt> {
    * @param data Input byte data.
    * @return The resulting `BigInt` value.
    */
-  public static BigInt fromSignedBytesBE(Slice<const ubyte> data) {
+  static BigInt fromSignedBytesBE(Slice<const ubyte> data) {
     if (data.length == 0) {
       return ZERO;
     }
@@ -171,7 +171,7 @@ public class BigInt implements Comparable<BigInt> {
    * @param data Input byte data.
    * @return The resulting `BigInt` value.
    */
-  public static BigInt fromUnsignedBytesBE(Slice<const ubyte> data) {
+  static BigInt fromUnsignedBytesBE(Slice<const ubyte> data) {
     return new BigInt(false, BigUInt.fromBytesBE(data));
   }
 
@@ -182,7 +182,7 @@ public class BigInt implements Comparable<BigInt> {
    * @param radix The radix (`uint`).
    * @return A `Maybe<BigInt>` containing the result if present, or `Maybe.none()` otherwise.
    */
-  public static Maybe<BigInt> tryParse(string text, uint radix) {
+  static Maybe<BigInt> tryParse(string text, uint radix) {
     if (radix < 2u32 || radix > 36u32 || text.length == 0) {
       return Maybe<BigInt>.none();
     }
@@ -218,7 +218,7 @@ public class BigInt implements Comparable<BigInt> {
    * @return The resulting `BigInt` value.
    * @throws IllegalArgumentException If an argument is invalid or out of range.
    */
-  public static BigInt parse(string text, uint radix) {
+  static BigInt parse(string text, uint radix) {
     Maybe<BigInt> parsed = tryParse(text, radix);
     if (!parsed.isPresent) {
       throw new IllegalArgumentException("Invalid BigInt literal for base \{radix}: '\{text}'");
@@ -232,7 +232,7 @@ public class BigInt implements Comparable<BigInt> {
    * @param text Input text string.
    * @return A `Maybe<BigInt>` containing the result if present, or `Maybe.none()` otherwise.
    */
-  public static Maybe<BigInt> tryParse(string text) {
+  static Maybe<BigInt> tryParse(string text) {
     return tryParse(text, 10u32);
   }
 
@@ -242,7 +242,7 @@ public class BigInt implements Comparable<BigInt> {
    * @param text Input text string.
    * @return The resulting `BigInt` value.
    */
-  public static BigInt parse(string text) {
+  static BigInt parse(string text) {
     return parse(text, 10u32);
   }
 
@@ -253,7 +253,7 @@ public class BigInt implements Comparable<BigInt> {
    * @return The resulting `BigInt` value.
    * @throws IllegalArgumentException If invalid hexadecimal BigInt: ''.
    */
-  public static BigInt fromHex(string hex) {
+  static BigInt fromHex(string hex) {
     if (hex.length == 0) {
       throw new IllegalArgumentException("Invalid hexadecimal BigInt: ''");
     }
@@ -275,32 +275,32 @@ public class BigInt implements Comparable<BigInt> {
   // ==================== Properties & Conversions ====================
 
   /** Whether this value is `0`. */
-  public boolean isZero => mag.isZero;
+  boolean isZero => mag.isZero;
 
   /** Whether this value is strictly `> 0`. */
-  public boolean isPositive => !neg && !mag.isZero;
+  boolean isPositive => !neg && !mag.isZero;
 
   /** Whether this value is strictly `< 0`. */
-  public boolean isNegative => neg;
+  boolean isNegative => neg;
 
   /** Returns `-1`, `0`, or `+1`. */
-  public int signum => mag.isZero ? 0 : (neg ? -1 : 1);
+  int signum => mag.isZero ? 0 : (neg ? -1 : 1);
 
   /** Whether this value is even. */
-  public boolean isEven => mag.isEven;
+  boolean isEven => mag.isEven;
 
   /** Whether this value is odd. */
-  public boolean isOdd => mag.isOdd;
+  boolean isOdd => mag.isOdd;
 
   /** Bit length of the magnitude (`0` for zero). */
-  public ulong bitLength => mag.bitLength;
+  ulong bitLength => mag.bitLength;
 
   /**
    * Returns a mutable copy (`MutBigInt`) initialized to this value.
    *
    * @return The resulting `MutBigInt` value.
    */
-  public MutBigInt toMut() {
+  MutBigInt toMut() {
     return new MutBigInt(this);
   }
 
@@ -309,7 +309,7 @@ public class BigInt implements Comparable<BigInt> {
    *
    * @return The resulting `BigUInt` value.
    */
-  public BigUInt magnitude() {
+  BigUInt magnitude() {
     return mag;
   }
 
@@ -318,7 +318,7 @@ public class BigInt implements Comparable<BigInt> {
    *
    * @return The resulting `BigInt` value.
    */
-  public BigInt abs() {
+  BigInt abs() {
     return neg ? new BigInt(false, mag) : this;
   }
 
@@ -327,7 +327,7 @@ public class BigInt implements Comparable<BigInt> {
    *
    * @return The resulting `BigInt` value.
    */
-  public BigInt negate() {
+  BigInt negate() {
     return mag.isZero ? ZERO : new BigInt(!neg, mag);
   }
 
@@ -336,7 +336,7 @@ public class BigInt implements Comparable<BigInt> {
    *
    * @return The resulting `long` value.
    */
-  public long toLong() {
+  long toLong() {
     ulong u = mag.toULong();
     return neg ? (long) (0ul - u) : (long) u;
   }
@@ -347,7 +347,7 @@ public class BigInt implements Comparable<BigInt> {
    * @return The resulting `long` value.
    * @throws ArithmeticException If bigInt out of long range.
    */
-  public long toLongExact() {
+  long toLongExact() {
     if (mag.limbs.length > 2) {
       throw new ArithmeticException("BigInt out of long range");
     }
@@ -370,7 +370,7 @@ public class BigInt implements Comparable<BigInt> {
    * @return The resulting `ulong` value.
    * @throws ArithmeticException If cannot convert negative BigInt to ulong.
    */
-  public ulong toULongExact() {
+  ulong toULongExact() {
     if (neg) {
       throw new ArithmeticException("Cannot convert negative BigInt to ulong");
     }
@@ -383,7 +383,7 @@ public class BigInt implements Comparable<BigInt> {
    * @return The resulting `cent` value.
    * @throws ArithmeticException If bigInt out of cent range.
    */
-  public cent toCentExact() {
+  cent toCentExact() {
     if (mag.limbs.length > 4) {
       throw new ArithmeticException("BigInt out of cent range");
     }
@@ -403,7 +403,7 @@ public class BigInt implements Comparable<BigInt> {
    *
    * @return The resulting `double` value.
    */
-  public double toDouble() {
+  double toDouble() {
     double v = mag.toDouble();
     return neg ? -v : v;
   }
@@ -414,7 +414,7 @@ public class BigInt implements Comparable<BigInt> {
    *
    * @return The resulting `ubyte[]` value.
    */
-  public ubyte[] toSignedBytesBE() {
+  ubyte[] toSignedBytesBE() {
     if (mag.isZero) {
       return (ubyte[]) { 0 };
     }
@@ -448,7 +448,7 @@ public class BigInt implements Comparable<BigInt> {
    * @return The resulting `BigInt` value.
    * @throws NullPointerException If other must not be null.
    */
-  public BigInt add(BigInt other) {
+  BigInt add(BigInt other) {
     if (other == null) throw new NullPointerException("other must not be null.");
     if (this.isZero) return other;
     if (other.isZero) return this;
@@ -469,7 +469,7 @@ public class BigInt implements Comparable<BigInt> {
    * @param other Other value to compare or combine with.
    * @return The resulting `BigInt` value.
    */
-  public BigInt add(long other) {
+  BigInt add(long other) {
     if (other == 0) return this;
     return add(BigInt.of(other));
   }
@@ -481,7 +481,7 @@ public class BigInt implements Comparable<BigInt> {
    * @return The resulting `BigInt` value.
    * @throws NullPointerException If other must not be null.
    */
-  public BigInt sub(BigInt other) {
+  BigInt sub(BigInt other) {
     if (other == null) throw new NullPointerException("other must not be null.");
     return add(other.negate());
   }
@@ -492,7 +492,7 @@ public class BigInt implements Comparable<BigInt> {
    * @param other Other value to compare or combine with.
    * @return The resulting `BigInt` value.
    */
-  public BigInt sub(long other) {
+  BigInt sub(long other) {
     if (other == 0) return this;
     return sub(BigInt.of(other));
   }
@@ -504,7 +504,7 @@ public class BigInt implements Comparable<BigInt> {
    * @return The resulting `BigInt` value.
    * @throws NullPointerException If other must not be null.
    */
-  public BigInt mul(BigInt other) {
+  BigInt mul(BigInt other) {
     if (other == null) throw new NullPointerException("other must not be null.");
     if (this.isZero || other.isZero) return ZERO;
     return new BigInt(this.neg != other.neg, this.mag.mul(other.mag));
@@ -516,7 +516,7 @@ public class BigInt implements Comparable<BigInt> {
    * @param other Other value to compare or combine with.
    * @return The resulting `BigInt` value.
    */
-  public BigInt mul(long other) {
+  BigInt mul(long other) {
     if (other == 0 || this.isZero) return ZERO;
     return mul(BigInt.of(other));
   }
@@ -526,7 +526,7 @@ public class BigInt implements Comparable<BigInt> {
    *
    * @return The resulting `BigInt` value.
    */
-  public BigInt square() {
+  BigInt square() {
     if (this.isZero) return ZERO;
     return new BigInt(false, this.mag.square());
   }
@@ -539,7 +539,7 @@ public class BigInt implements Comparable<BigInt> {
    * @return The resulting `BigIntDivRem` value.
    * @throws NullPointerException If divisor must not be null.
    */
-  public BigIntDivRem divRem(BigInt divisor) {
+  BigIntDivRem divRem(BigInt divisor) {
     if (divisor == null) throw new NullPointerException("divisor must not be null.");
     if (divisor.isZero) {
       throw new ArithmeticException("BigInt division by zero");
@@ -556,7 +556,7 @@ public class BigInt implements Comparable<BigInt> {
    * @param divisor The divisor (`BigInt`).
    * @return The resulting `BigInt` value.
    */
-  public BigInt div(BigInt divisor) {
+  BigInt div(BigInt divisor) {
     return divRem(divisor).quotient;
   }
 
@@ -566,7 +566,7 @@ public class BigInt implements Comparable<BigInt> {
    * @param divisor The divisor (`BigInt`).
    * @return The resulting `BigInt` value.
    */
-  public BigInt rem(BigInt divisor) {
+  BigInt rem(BigInt divisor) {
     return divRem(divisor).remainder;
   }
 
@@ -576,7 +576,7 @@ public class BigInt implements Comparable<BigInt> {
    * @param divisor The divisor (`BigInt`).
    * @return The resulting `BigInt` value.
    */
-  public BigInt floorDiv(BigInt divisor) {
+  BigInt floorDiv(BigInt divisor) {
     BigIntDivRem dr = divRem(divisor);
     if (!dr.remainder.isZero && (this.neg != divisor.neg)) {
       return dr.quotient.sub(ONE);
@@ -592,7 +592,7 @@ public class BigInt implements Comparable<BigInt> {
    * @return The resulting `BigInt` value.
    * @throws NullPointerException If modulus must not be null.
    */
-  public BigInt mod(BigInt modulus) {
+  BigInt mod(BigInt modulus) {
     if (modulus == null) throw new NullPointerException("modulus must not be null.");
     if (modulus.signum <= 0) {
       throw new ArithmeticException("BigInt mod requires positive modulus");
@@ -607,7 +607,7 @@ public class BigInt implements Comparable<BigInt> {
    * @param exponent The exponent (`ulong`).
    * @return The resulting `BigInt` value.
    */
-  public BigInt pow(ulong exponent) {
+  BigInt pow(ulong exponent) {
     if (exponent == 0) return ONE;
     if (this.isZero) return ZERO;
     boolean resNeg = this.neg && ((exponent & 1) != 0);
@@ -620,7 +620,7 @@ public class BigInt implements Comparable<BigInt> {
    * @throws ArithmeticException If `this < 0`.
    * @return The resulting `BigInt` value.
    */
-  public BigInt isqrt() {
+  BigInt isqrt() {
     if (neg) {
       throw new ArithmeticException("Square root of negative BigInt");
     }
@@ -635,7 +635,7 @@ public class BigInt implements Comparable<BigInt> {
    * @param bits The bits (`ulong`).
    * @return The resulting `BigInt` value.
    */
-  public BigInt shl(ulong bits) {
+  BigInt shl(ulong bits) {
     if (this.isZero || bits == 0) return this;
     return new BigInt(this.neg, this.mag.shl(bits));
   }
@@ -646,7 +646,7 @@ public class BigInt implements Comparable<BigInt> {
    * @param bits The bits (`ulong`).
    * @return The resulting `BigInt` value.
    */
-  public BigInt shr(ulong bits) {
+  BigInt shr(ulong bits) {
     if (this.isZero || bits == 0) return this;
     if (!this.neg) {
       return new BigInt(false, this.mag.shr(bits));
@@ -661,7 +661,7 @@ public class BigInt implements Comparable<BigInt> {
    *
    * @return The resulting `BigInt` value.
    */
-  public BigInt not() {
+  BigInt not() {
     return this.add(ONE).negate();
   }
 
@@ -672,7 +672,7 @@ public class BigInt implements Comparable<BigInt> {
    * @return The resulting `BigInt` value.
    * @throws NullPointerException If other must not be null.
    */
-  public BigInt and(BigInt other) {
+  BigInt and(BigInt other) {
     if (other == null) throw new NullPointerException("other must not be null.");
     if (!this.neg && !other.neg) {
       return new BigInt(false, this.mag.and(other.mag));
@@ -696,7 +696,7 @@ public class BigInt implements Comparable<BigInt> {
    * @return The resulting `BigInt` value.
    * @throws NullPointerException If other must not be null.
    */
-  public BigInt or(BigInt other) {
+  BigInt or(BigInt other) {
     if (other == null) throw new NullPointerException("other must not be null.");
     if (!this.neg && !other.neg) {
       return new BigInt(false, this.mag.or(other.mag));
@@ -712,7 +712,7 @@ public class BigInt implements Comparable<BigInt> {
    * @return The resulting `BigInt` value.
    * @throws NullPointerException If other must not be null.
    */
-  public BigInt xor(BigInt other) {
+  BigInt xor(BigInt other) {
     if (other == null) throw new NullPointerException("other must not be null.");
     if (!this.neg && !other.neg) {
       return new BigInt(false, this.mag.xor(other.mag));
@@ -736,7 +736,7 @@ public class BigInt implements Comparable<BigInt> {
    * @return The resulting `BigInt` value.
    * @throws NullPointerException If gcd arguments must not be null.
    */
-  public static BigInt gcd(BigInt a, BigInt b) {
+  static BigInt gcd(BigInt a, BigInt b) {
     if (a == null || b == null) throw new NullPointerException("gcd arguments must not be null.");
     return new BigInt(false, BigUInt.gcd(a.mag, b.mag));
   }
@@ -749,7 +749,7 @@ public class BigInt implements Comparable<BigInt> {
    * @return The resulting `BigInt` value.
    * @throws NullPointerException If lcm arguments must not be null.
    */
-  public static BigInt lcm(BigInt a, BigInt b) {
+  static BigInt lcm(BigInt a, BigInt b) {
     if (a == null || b == null) throw new NullPointerException("lcm arguments must not be null.");
     return new BigInt(false, BigUInt.lcm(a.mag, b.mag));
   }
@@ -763,7 +763,7 @@ public class BigInt implements Comparable<BigInt> {
    * @return The resulting `BigInt` value.
    * @throws NullPointerException If exponent and modulus must not be null.
    */
-  public BigInt modPow(BigInt exponent, BigInt modulus) {
+  BigInt modPow(BigInt exponent, BigInt modulus) {
     if (exponent == null || modulus == null) {
       throw new NullPointerException("exponent and modulus must not be null.");
     }
@@ -792,7 +792,7 @@ public class BigInt implements Comparable<BigInt> {
    * @throws NullPointerException If modulus must not be null.
    * @throws ArithmeticException If modInverse modulus must be positive.
    */
-  public Maybe<BigInt> modInverse(BigInt modulus) {
+  Maybe<BigInt> modInverse(BigInt modulus) {
     if (modulus == null) throw new NullPointerException("modulus must not be null.");
     if (modulus.signum <= 0) throw new ArithmeticException("modInverse modulus must be positive");
     BigUInt base = this.mod(modulus).mag;
@@ -810,7 +810,7 @@ public class BigInt implements Comparable<BigInt> {
    * @return The resulting `BigInt` value.
    * @throws NullPointerException If other must not be null.
    */
-  public BigInt min(BigInt other) {
+  BigInt min(BigInt other) {
     if (other == null) throw new NullPointerException("other must not be null.");
     return compareTo(other) <= 0 ? this : other;
   }
@@ -822,7 +822,7 @@ public class BigInt implements Comparable<BigInt> {
    * @return The resulting `BigInt` value.
    * @throws NullPointerException If other must not be null.
    */
-  public BigInt max(BigInt other) {
+  BigInt max(BigInt other) {
     if (other == null) throw new NullPointerException("other must not be null.");
     return compareTo(other) >= 0 ? this : other;
   }
@@ -835,7 +835,7 @@ public class BigInt implements Comparable<BigInt> {
    * @param radix The radix (`uint`).
    * @return The resulting `string` value.
    */
-  public string toString(uint radix) {
+  string toString(uint radix) {
     string body = mag.toString(radix);
     return neg ? "-\{body}" : body;
   }
@@ -845,13 +845,13 @@ public class BigInt implements Comparable<BigInt> {
    *
    * @return The resulting `string` value.
    */
-  public string toHex() {
+  string toHex() {
     string body = mag.toHex();
     return neg ? "-\{body}" : body;
   }
 
   @Override
-  public int compareTo(BigInt other) {
+  int compareTo(BigInt other) {
     if (other == null) throw new NullPointerException("other must not be null.");
     if (this.neg != other.neg) {
       return this.neg ? -1 : 1;
@@ -861,19 +861,19 @@ public class BigInt implements Comparable<BigInt> {
   }
 
   @Override
-  public boolean equals(BigInt other) {
+  boolean equals(BigInt other) {
     if (other == null) return false;
     return this.neg == other.neg && this.mag.equals(other.mag);
   }
 
   @Override
-  public long hashCode() {
+  long hashCode() {
     long h = mag.hashCode();
     return neg ? (h ^ 0x5555_5555_5555_5555l) : h;
   }
 
   @Override
-  public string toString() {
+  string toString() {
     return toString(10u32);
   }
 }

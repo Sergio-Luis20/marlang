@@ -8,31 +8,31 @@ import parent json;
  *
  * @since 0.1.7
  */
-public struct JsonParseOptions {
+struct JsonParseOptions {
   /** Maximum container nesting depth before throwing `JsonException` (default `128`). */
-  public ulong maxDepth;
+  ulong maxDepth;
   /** Whether to allow `//` and `/* ... * /` comments (JSONC extension, default `false`). */
-  public boolean allowComments;
+  boolean allowComments;
   /** Whether to allow trailing commas in arrays and objects (default `false`). */
-  public boolean allowTrailingCommas;
+  boolean allowTrailingCommas;
 
-  public JsonParseOptions() {
+  JsonParseOptions() {
     this.maxDepth = 128ul;
     this.allowComments = false;
     this.allowTrailingCommas = false;
   }
 
-  public JsonParseOptions(ulong maxDepth, boolean allowComments, boolean allowTrailingCommas) {
+  JsonParseOptions(ulong maxDepth, boolean allowComments, boolean allowTrailingCommas) {
     this.maxDepth = maxDepth;
     this.allowComments = allowComments;
     this.allowTrailingCommas = allowTrailingCommas;
   }
 
-  public static JsonParseOptions strict() {
+  static JsonParseOptions strict() {
     return JsonParseOptions(128ul, false, false);
   }
 
-  public static JsonParseOptions jsonc() {
+  static JsonParseOptions jsonc() {
     return JsonParseOptions(128ul, true, true);
   }
 }
@@ -53,7 +53,7 @@ private class JsonReader {
   private ulong col;
   private JsonParseOptions opts;
 
-  public JsonReader(string input, JsonParseOptions opts) {
+  JsonReader(string input, JsonParseOptions opts) {
     this.src = input;
     this.buf = (const ubyte*) input.buffer;
     this.len = input.length;
@@ -123,7 +123,7 @@ private class JsonReader {
     }
   }
 
-  public JsonValue parseDocument() {
+  JsonValue parseDocument() {
     skipWs();
     if (pos >= len) {
       throw fail("Empty JSON input");
@@ -156,7 +156,7 @@ private class JsonReader {
 
   private JsonValue parseKeyword(string kw, JsonValue result) {
     const ubyte* kbuf = (const ubyte*) kw.buffer;
-    for (ulong i = 0ul; i < kw.length; i++) {
+    for (ulong i = 0; i < kw.length; i++) {
       if (pos >= len || buf[pos] != kbuf[i]) {
         throw fail("Invalid JSON literal (expected '\{kw}')");
       }
@@ -169,8 +169,8 @@ private class JsonReader {
     if (pos + 4ul > len) {
       throw fail("Incomplete \\uXXXX unicode escape");
     }
-    uint val = 0u32;
-    for (ulong i = 0ul; i < 4ul; i++) {
+    uint val = 0;
+    for (ulong i = 0; i < 4ul; i++) {
       int d = json_hex_val(advance());
       if (d < 0) {
         throw fail("Invalid hex digit in \\uXXXX escape");
@@ -400,18 +400,18 @@ private class JsonReader {
 }
 
 /** Parses `text` strictly according to RFC 8259. */
-public JsonValue json_parse(string text) {
+JsonValue json_parse(string text) {
   return json_parse(text, JsonParseOptions.strict());
 }
 
 /** Parses `text` using custom `JsonParseOptions`. */
-public JsonValue json_parse(string text, JsonParseOptions options) {
+JsonValue json_parse(string text, JsonParseOptions options) {
   JsonReader reader = new JsonReader(text, options);
   return reader.parseDocument();
 }
 
 /** Attempts to parse `text` as strict JSON, returning `Maybe.none()` on syntax error. */
-public Maybe<JsonValue> json_try_parse(string text) {
+Maybe<JsonValue> json_try_parse(string text) {
   try {
     return some(json_parse(text));
   } catch (JsonException ignored) {
@@ -441,7 +441,7 @@ private class JsonStreamReader {
   private ulong col;
   private JsonParseOptions opts;
 
-  public JsonStreamReader(TextSource source, JsonParseOptions opts) {
+  JsonStreamReader(TextSource source, JsonParseOptions opts) {
     if (source == null) {
       throw new NullPointerException("source must not be null.");
     }
@@ -475,7 +475,7 @@ private class JsonStreamReader {
     // Compact unread tail to index 0
     ulong rem = winLen - winPos;
     if (winPos > 0ul) {
-      for (ulong i = 0ul; i < rem; i++) {
+      for (ulong i = 0; i < rem; i++) {
         win[i] = win[winPos + i];
       }
       winPos = 0ul;
@@ -489,7 +489,7 @@ private class JsonStreamReader {
           eof = true;
           break;
         }
-        for (ulong i = 0ul; i < got; i++) {
+        for (ulong i = 0; i < got; i++) {
           win[winLen + i] = chunk[i];
         }
         winLen += got;
@@ -567,7 +567,7 @@ private class JsonStreamReader {
     }
   }
 
-  public JsonValue parseDocument() {
+  JsonValue parseDocument() {
     skipWs();
     if (!ensureAvail(1ul)) {
       throw fail("Empty JSON input");
@@ -612,8 +612,8 @@ private class JsonStreamReader {
     if (!ensureAvail(4ul)) {
       throw fail("Incomplete \\uXXXX unicode escape");
     }
-    uint val = 0u32;
-    for (ulong i = 0ul; i < 4ul; i++) {
+    uint val = 0;
+    for (ulong i = 0; i < 4ul; i++) {
       int d = json_hex_char(advance());
       if (d < 0) {
         throw fail("Invalid hex digit in \\uXXXX escape");
@@ -830,18 +830,18 @@ private class JsonStreamReader {
 }
 
 /** Incrementally parses JSON from a `TextSource` (any `mario.Reader`) strictly per RFC 8259. */
-public JsonValue json_parse(TextSource source) {
+JsonValue json_parse(TextSource source) {
   return json_parse(source, JsonParseOptions.strict());
 }
 
 /** Incrementally parses JSON from a `TextSource` (any `mario.Reader`) with custom options. */
-public JsonValue json_parse(TextSource source, JsonParseOptions options) {
+JsonValue json_parse(TextSource source, JsonParseOptions options) {
   JsonStreamReader reader = new JsonStreamReader(source, options);
   return reader.parseDocument();
 }
 
 /** Attempts to incrementally parse JSON from a `TextSource`, returning `Maybe.none()` on syntax error. */
-public Maybe<JsonValue> json_try_parse(TextSource source) {
+Maybe<JsonValue> json_try_parse(TextSource source) {
   try {
     return some(json_parse(source));
   } catch (JsonException ignored) {

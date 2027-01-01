@@ -8,16 +8,16 @@ import parent security;
  * @see pem_encode
  * @since 0.1.6
  */
-public struct PemBlock {
+struct PemBlock {
   /** PEM armor label between `-----BEGIN ` and `-----`. */
-  public string label;
+  string label;
   /** Decoded DER payload bytes. */
-  public ubyte[] data;
+  ubyte[] data;
 
   /**
    * Constructs a new `PemBlock` instance.
    */
-  public PemBlock() {
+  PemBlock() {
     this.label = "";
     this.data = new ubyte[0];
   }
@@ -28,7 +28,7 @@ public struct PemBlock {
    * @param label The label (`string`).
    * @param data Input byte data.
    */
-  public PemBlock(string label, ubyte[] data) {
+  PemBlock(string label, ubyte[] data) {
     this.label = label;
     this.data = data;
   }
@@ -72,7 +72,7 @@ private boolean pem_is_ws(ubyte ch) {
  * @return The resulting `PemBlock[]` value.
  * @since 0.1.6
  */
-public PemBlock[] pem_decode_all(string pemText) {
+PemBlock[] pem_decode_all(string pemText) {
   const ubyte* ptr = pemText.buffer;
   ulong n = pemText.length;
   ulong pos = 0;
@@ -173,7 +173,7 @@ public PemBlock[] pem_decode_all(string pemText) {
  * @param pemText The pem text (`string`).
  * @return A `Maybe<PemBlock>` containing the result if present, or `Maybe.none()` otherwise.
  */
-public Maybe<PemBlock> pem_decode_first(string pemText) {
+Maybe<PemBlock> pem_decode_first(string pemText) {
   PemBlock[] all = pem_decode_all(pemText);
   if (all.length == 0) {
     return Maybe<PemBlock>.none();
@@ -188,7 +188,7 @@ public Maybe<PemBlock> pem_decode_first(string pemText) {
  * @param derBytes The der bytes (`Slice<const ubyte>`).
  * @return The resulting `string` value.
  */
-public string pem_encode(string label, Slice<const ubyte> derBytes) {
+string pem_encode(string label, Slice<const ubyte> derBytes) {
   string b64 = bytes.base64_encode(derBytes);
   ArrayList<ubyte> out = new ArrayList<ubyte>(b64.length + label.length * 2 + 48);
 

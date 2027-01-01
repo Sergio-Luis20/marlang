@@ -15,16 +15,16 @@ private struct Byte {
   private byte _value;
 
   /** Number of bits used to represent a `byte` (`8`). */
-  public static const int BITS = 8;
+  static const int BITS = 8;
 
   /** Number of bytes occupied by a `byte` (`1ul`). */
-  public static const ulong BYTES = 1ul;
+  static const ulong BYTES = 1;
 
   /** Minimum representable `byte` value (`-128`). */
-  public static const byte MIN_VALUE = -128i8;
+  static const byte MIN_VALUE = -128;
 
   /** Maximum representable `byte` value (`127`). */
-  public static const byte MAX_VALUE = 127i8;
+  static const byte MAX_VALUE = 127;
 
   /**
    * Parses a base-10 signed integer string into a `byte`.
@@ -34,7 +34,7 @@ private struct Byte {
    * @throws IllegalArgumentException If `s` is empty, contains non-digit characters, or overflows `byte`.
    * @since 0.1.0
    */
-  public static byte parse(string s) {
+  static byte parse(string s) {
     return (byte) Cent.parseSigned128(s, (cent) MIN_VALUE, (cent) MAX_VALUE);
   }
 }
@@ -48,16 +48,16 @@ private struct Short {
   private short _value;
 
   /** Number of bits used to represent a `short` (`16`). */
-  public static const int BITS = 16;
+  static const int BITS = 16;
 
   /** Number of bytes occupied by a `short` (`2ul`). */
-  public static const ulong BYTES = 2ul;
+  static const ulong BYTES = 2;
 
   /** Minimum representable `short` value (`-32768`). */
-  public static const short MIN_VALUE = -32768i16;
+  static const short MIN_VALUE = -32768;
 
   /** Maximum representable `short` value (`32767`). */
-  public static const short MAX_VALUE = 32767i16;
+  static const short MAX_VALUE = 32767;
 
   /**
    * Parses a base-10 signed integer string into a `short`.
@@ -67,7 +67,7 @@ private struct Short {
    * @throws IllegalArgumentException If `s` is empty, contains non-digit characters, or overflows `short`.
    * @since 0.1.0
    */
-  public static short parse(string s) {
+  static short parse(string s) {
     return (short) Cent.parseSigned128(s, (cent) MIN_VALUE, (cent) MAX_VALUE);
   }
 }
@@ -81,16 +81,16 @@ private struct Int {
   private int _value;
 
   /** Number of bits used to represent an `int` (`32`). */
-  public static const int BITS = 32;
+  static const int BITS = 32;
 
   /** Number of bytes occupied by an `int` (`4ul`). */
-  public static const ulong BYTES = 4ul;
+  static const ulong BYTES = 4;
 
   /** Minimum representable `int` value (`-2147483648`). */
-  public static const int MIN_VALUE = -2147483648;
+  static const int MIN_VALUE = -2147483648;
 
   /** Maximum representable `int` value (`2147483647`). */
-  public static const int MAX_VALUE = 2147483647;
+  static const int MAX_VALUE = 2147483647;
 
   /**
    * Parses a base-10 signed integer string into an `int`.
@@ -100,7 +100,7 @@ private struct Int {
    * @throws IllegalArgumentException If `s` is empty, contains non-digit characters, or overflows `int`.
    * @since 0.1.0
    */
-  public static int parse(string s) {
+  static int parse(string s) {
     return (int) Cent.parseSigned128(s, (cent) MIN_VALUE, (cent) MAX_VALUE);
   }
 }
@@ -114,16 +114,16 @@ private struct Long {
   private long _value;
 
   /** Number of bits used to represent a `long` (`64`). */
-  public static const int BITS = 64;
+  static const int BITS = 64;
 
   /** Number of bytes occupied by a `long` (`8ul`). */
-  public static const ulong BYTES = 8ul;
+  static const ulong BYTES = 8;
 
   /** Minimum representable `long` value (`-9223372036854775808`). */
-  public static const long MIN_VALUE = -9223372036854775808l;
+  static const long MIN_VALUE = -9223372036854775808l;
 
   /** Maximum representable `long` value (`9223372036854775807`). */
-  public static const long MAX_VALUE = 9223372036854775807l;
+  static const long MAX_VALUE = 9223372036854775807l;
 
   /**
    * Parses a base-10 signed integer string into a `long`.
@@ -133,7 +133,7 @@ private struct Long {
    * @throws IllegalArgumentException If `s` is empty, contains non-digit characters, or overflows `long`.
    * @since 0.1.0
    */
-  public static long parse(string s) {
+  static long parse(string s) {
     return (long) Cent.parseSigned128(s, (cent) MIN_VALUE, (cent) MAX_VALUE);
   }
 }
@@ -147,16 +147,16 @@ private struct Cent {
   private cent _value;
 
   /** Number of bits used to represent a `cent` (`128`). */
-  public static const int BITS = 128;
+  static const int BITS = 128;
 
   /** Number of bytes occupied by a `cent` (`16ul`). */
-  public static const ulong BYTES = 16ul;
+  static const ulong BYTES = 16;
 
   /** Minimum representable `cent` value (`-2^127`). */
-  public static const cent MIN_VALUE = -170141183460469231731687303715884105728i128;
+  static const cent MIN_VALUE = -170141183460469231731687303715884105728i128;
 
   /** Maximum representable `cent` value (`2^127 - 1`). */
-  public static const cent MAX_VALUE = 170141183460469231731687303715884105727i128;
+  static const cent MAX_VALUE = 170141183460469231731687303715884105727i128;
 
   internal static cent parseSigned128(string s, cent minVal, cent maxVal) {
     ulong len = s.length;
@@ -164,7 +164,7 @@ private struct Cent {
     if (len == 0ul || p == null) {
       throw new IllegalArgumentException("Invalid integer format or overflow");
     }
-    ulong idx = 0ul;
+    ulong idx = 0;
     boolean neg = false;
     ucent lim = (ucent) maxVal;
     ubyte c0 = p[0];
@@ -178,7 +178,7 @@ private struct Cent {
     if (idx >= len) {
       throw new IllegalArgumentException("Invalid integer format or overflow");
     }
-    ucent acc = 0u128;
+    ucent acc = 0;
     while (idx < len) {
       ubyte ch = p[idx];
       if (ch < (ubyte) '0' || ch > (ubyte) '9') {
@@ -205,7 +205,7 @@ private struct Cent {
    * @throws IllegalArgumentException If `s` is empty, contains non-digit characters, or overflows `cent`.
    * @since 0.1.0
    */
-  public static cent parse(string s) {
+  static cent parse(string s) {
     return parseSigned128(s, MIN_VALUE, MAX_VALUE);
   }
 }
@@ -221,16 +221,16 @@ private struct UByte {
   private ubyte _value;
 
   /** Number of bits used to represent a `ubyte` (`8`). */
-  public static const int BITS = 8;
+  static const int BITS = 8;
 
   /** Number of bytes occupied by a `ubyte` (`1ul`). */
-  public static const ulong BYTES = 1ul;
+  static const ulong BYTES = 1;
 
   /** Minimum representable `ubyte` value (`0`). */
-  public static const ubyte MIN_VALUE = 0u8;
+  static const ubyte MIN_VALUE = 0;
 
   /** Maximum representable `ubyte` value (`255`). */
-  public static const ubyte MAX_VALUE = 255u8;
+  static const ubyte MAX_VALUE = 255;
 
   /**
    * Parses a base-10 unsigned integer string into a `ubyte`.
@@ -240,7 +240,7 @@ private struct UByte {
    * @throws IllegalArgumentException If `s` is empty, negative, contains non-digit characters, or overflows `ubyte`.
    * @since 0.1.0
    */
-  public static ubyte parse(string s) {
+  static ubyte parse(string s) {
     return (ubyte) UCent.parseUnsigned128(s, (ucent) MAX_VALUE);
   }
 }
@@ -254,16 +254,16 @@ private struct UShort {
   private ushort _value;
 
   /** Number of bits used to represent a `ushort` (`16`). */
-  public static const int BITS = 16;
+  static const int BITS = 16;
 
   /** Number of bytes occupied by a `ushort` (`2ul`). */
-  public static const ulong BYTES = 2ul;
+  static const ulong BYTES = 2;
 
   /** Minimum representable `ushort` value (`0`). */
-  public static const ushort MIN_VALUE = 0u16;
+  static const ushort MIN_VALUE = 0;
 
   /** Maximum representable `ushort` value (`65535`). */
-  public static const ushort MAX_VALUE = 65535u16;
+  static const ushort MAX_VALUE = 65535;
 
   /**
    * Parses a base-10 unsigned integer string into a `ushort`.
@@ -273,7 +273,7 @@ private struct UShort {
    * @throws IllegalArgumentException If `s` is empty, negative, contains non-digit characters, or overflows `ushort`.
    * @since 0.1.0
    */
-  public static ushort parse(string s) {
+  static ushort parse(string s) {
     return (ushort) UCent.parseUnsigned128(s, (ucent) MAX_VALUE);
   }
 }
@@ -287,16 +287,16 @@ private struct UInt {
   private uint _value;
 
   /** Number of bits used to represent a `uint` (`32`). */
-  public static const int BITS = 32;
+  static const int BITS = 32;
 
   /** Number of bytes occupied by a `uint` (`4ul`). */
-  public static const ulong BYTES = 4ul;
+  static const ulong BYTES = 4;
 
   /** Minimum representable `uint` value (`0`). */
-  public static const uint MIN_VALUE = 0u;
+  static const uint MIN_VALUE = 0;
 
   /** Maximum representable `uint` value (`4294967295`). */
-  public static const uint MAX_VALUE = 4294967295u;
+  static const uint MAX_VALUE = 4294967295u;
 
   /**
    * Parses a base-10 unsigned integer string into a `uint`.
@@ -306,7 +306,7 @@ private struct UInt {
    * @throws IllegalArgumentException If `s` is empty, negative, contains non-digit characters, or overflows `uint`.
    * @since 0.1.0
    */
-  public static uint parse(string s) {
+  static uint parse(string s) {
     return (uint) UCent.parseUnsigned128(s, (ucent) MAX_VALUE);
   }
 }
@@ -320,16 +320,16 @@ private struct ULong {
   private ulong _value;
 
   /** Number of bits used to represent a `ulong` (`64`). */
-  public static const int BITS = 64;
+  static const int BITS = 64;
 
   /** Number of bytes occupied by a `ulong` (`8ul`). */
-  public static const ulong BYTES = 8ul;
+  static const ulong BYTES = 8;
 
   /** Minimum representable `ulong` value (`0`). */
-  public static const ulong MIN_VALUE = 0ul;
+  static const ulong MIN_VALUE = 0;
 
   /** Maximum representable `ulong` value (`18446744073709551615`). */
-  public static const ulong MAX_VALUE = 18446744073709551615ul;
+  static const ulong MAX_VALUE = 18446744073709551615ul;
 
   /**
    * Parses a base-10 unsigned integer string into a `ulong`.
@@ -339,7 +339,7 @@ private struct ULong {
    * @throws IllegalArgumentException If `s` is empty, negative, contains non-digit characters, or overflows `ulong`.
    * @since 0.1.0
    */
-  public static ulong parse(string s) {
+  static ulong parse(string s) {
     return (ulong) UCent.parseUnsigned128(s, (ucent) MAX_VALUE);
   }
 }
@@ -353,16 +353,16 @@ private struct UCent {
   private ucent _value;
 
   /** Number of bits used to represent a `ucent` (`128`). */
-  public static const int BITS = 128;
+  static const int BITS = 128;
 
   /** Number of bytes occupied by a `ucent` (`16ul`). */
-  public static const ulong BYTES = 16ul;
+  static const ulong BYTES = 16;
 
   /** Minimum representable `ucent` value (`0`). */
-  public static const ucent MIN_VALUE = 0u128;
+  static const ucent MIN_VALUE = 0;
 
   /** Maximum representable `ucent` value (`2^128 - 1`). */
-  public static const ucent MAX_VALUE = 340282366920938463463374607431768211455u128;
+  static const ucent MAX_VALUE = 340282366920938463463374607431768211455u128;
 
   internal static ucent parseUnsigned128(string s, ucent maxVal) {
     ulong len = s.length;
@@ -370,14 +370,14 @@ private struct UCent {
     if (len == 0ul || p == null) {
       throw new IllegalArgumentException("Invalid integer format or overflow");
     }
-    ulong idx = 0ul;
+    ulong idx = 0;
     if (p[0] == (ubyte) '+') {
       idx = 1ul;
     }
     if (idx >= len) {
       throw new IllegalArgumentException("Invalid integer format or overflow");
     }
-    ucent acc = 0u128;
+    ucent acc = 0;
     while (idx < len) {
       ubyte ch = p[idx];
       if (ch < (ubyte) '0' || ch > (ubyte) '9') {
@@ -401,7 +401,7 @@ private struct UCent {
    * @throws IllegalArgumentException If `s` is empty, negative, contains non-digit characters, or overflows `ucent`.
    * @since 0.1.0
    */
-  public static ucent parse(string s) {
+  static ucent parse(string s) {
     return parseUnsigned128(s, MAX_VALUE);
   }
 }
@@ -417,28 +417,28 @@ private struct Half {
   private half _value;
 
   /** Number of bits used to represent a `half` (`16`). */
-  public static const int BITS = 16;
+  static const int BITS = 16;
 
   /** Number of bytes occupied by a `half` (`2ul`). */
-  public static const ulong BYTES = 2ul;
+  static const ulong BYTES = 2;
 
   /** Smallest positive nonzero subnormal `half` value (`2^-24`). */
-  public static const half MIN_VALUE = 0x1p-24h;
+  static const half MIN_VALUE = 0x1p-24h;
 
   /** Largest finite `half` value (`65504.0`). */
-  public static const half MAX_VALUE = 0x1.ffcp15h;
+  static const half MAX_VALUE = 0x1.ffcp15h;
 
   /** Smallest positive normal `half` value (`2^-14`). */
-  public static const half MIN_NORMAL = 0x1p-14h;
+  static const half MIN_NORMAL = 0x1p-14h;
 
   /** Canonical quiet Not-a-Number (`NaN`) value for `half`. */
-  public static const half NAN = 0.0h / 0.0h;
+  static const half NAN = 0.0h / 0.0h;
 
   /** Positive infinity (`+Inf`) value for `half`. */
-  public static const half POS_INF = 1.0h / 0.0h;
+  static const half POS_INF = 1.0h / 0.0h;
 
   /** Negative infinity (`-Inf`) value for `half`. */
-  public static const half NEG_INF = -1.0h / 0.0h;
+  static const half NEG_INF = -1.0h / 0.0h;
 
   /**
    * Returns `true` if `x` is a Not-a-Number (`NaN`) value.
@@ -448,7 +448,7 @@ private struct Half {
    * @since 0.1.0
    */
   @Inline(InlineMode.ALWAYS)
-  public static boolean isNaN(half x) {
+  static boolean isNaN(half x) {
     return !(x == x);
   }
 
@@ -460,7 +460,7 @@ private struct Half {
    * @since 0.1.0
    */
   @Inline(InlineMode.ALWAYS)
-  public static boolean isInfinite(half x) {
+  static boolean isInfinite(half x) {
     return x == POS_INF || x == NEG_INF;
   }
 
@@ -472,7 +472,7 @@ private struct Half {
    * @since 0.1.0
    */
   @Inline(InlineMode.ALWAYS)
-  public static boolean isFinite(half x) {
+  static boolean isFinite(half x) {
     return (x == x) && !(x == POS_INF) && !(x == NEG_INF);
   }
 
@@ -484,7 +484,7 @@ private struct Half {
    * @throws IllegalArgumentException If `s` is not a valid floating-point representation.
    * @since 0.1.0
    */
-  public static half parse(string s) {
+  static half parse(string s) {
     ushort bits = (ushort) __mar_parse_ieee_bits(s, 5, 10);
     unsafe {
       return *(half*) &bits;
@@ -501,28 +501,28 @@ private struct Float {
   private float _value;
 
   /** Number of bits used to represent a `float` (`32`). */
-  public static const int BITS = 32;
+  static const int BITS = 32;
 
   /** Number of bytes occupied by a `float` (`4ul`). */
-  public static const ulong BYTES = 4ul;
+  static const ulong BYTES = 4;
 
   /** Smallest positive nonzero subnormal `float` value (`2^-149`). */
-  public static const float MIN_VALUE = 0x1p-149f;
+  static const float MIN_VALUE = 0x1p-149f;
 
   /** Largest finite `float` value (`(2 - 2^-23) * 2^127`). */
-  public static const float MAX_VALUE = 0x1.fffffep127f;
+  static const float MAX_VALUE = 0x1.fffffep127f;
 
   /** Smallest positive normal `float` value (`2^-126`). */
-  public static const float MIN_NORMAL = 0x1p-126f;
+  static const float MIN_NORMAL = 0x1p-126f;
 
   /** Canonical quiet Not-a-Number (`NaN`) value for `float`. */
-  public static const float NAN = 0.0f / 0.0f;
+  static const float NAN = 0.0f / 0.0f;
 
   /** Positive infinity (`+Inf`) value for `float`. */
-  public static const float POS_INF = 1.0f / 0.0f;
+  static const float POS_INF = 1.0f / 0.0f;
 
   /** Negative infinity (`-Inf`) value for `float`. */
-  public static const float NEG_INF = -1.0f / 0.0f;
+  static const float NEG_INF = -1.0f / 0.0f;
 
   /**
    * Returns `true` if `x` is a Not-a-Number (`NaN`) value.
@@ -532,7 +532,7 @@ private struct Float {
    * @since 0.1.0
    */
   @Inline(InlineMode.ALWAYS)
-  public static boolean isNaN(float x) {
+  static boolean isNaN(float x) {
     return !(x == x);
   }
 
@@ -544,7 +544,7 @@ private struct Float {
    * @since 0.1.0
    */
   @Inline(InlineMode.ALWAYS)
-  public static boolean isInfinite(float x) {
+  static boolean isInfinite(float x) {
     return x == POS_INF || x == NEG_INF;
   }
 
@@ -556,7 +556,7 @@ private struct Float {
    * @since 0.1.0
    */
   @Inline(InlineMode.ALWAYS)
-  public static boolean isFinite(float x) {
+  static boolean isFinite(float x) {
     return (x == x) && !(x == POS_INF) && !(x == NEG_INF);
   }
 
@@ -568,7 +568,7 @@ private struct Float {
    * @throws IllegalArgumentException If `s` is not a valid floating-point representation.
    * @since 0.1.0
    */
-  public static float parse(string s) {
+  static float parse(string s) {
     uint bits = (uint) __mar_parse_ieee_bits(s, 8, 23);
     unsafe {
       return *(float*) &bits;
@@ -585,28 +585,28 @@ private struct Double {
   private double _value;
 
   /** Number of bits used to represent a `double` (`64`). */
-  public static const int BITS = 64;
+  static const int BITS = 64;
 
   /** Number of bytes occupied by a `double` (`8ul`). */
-  public static const ulong BYTES = 8ul;
+  static const ulong BYTES = 8;
 
   /** Smallest positive nonzero subnormal `double` value (`2^-1074`). */
-  public static const double MIN_VALUE = 0x1p-1074;
+  static const double MIN_VALUE = 0x1p-1074;
 
   /** Largest finite `double` value (`(2 - 2^-52) * 2^1023`). */
-  public static const double MAX_VALUE = 0x1.fffffffffffffp1023;
+  static const double MAX_VALUE = 0x1.fffffffffffffp1023;
 
   /** Smallest positive normal `double` value (`2^-1022`). */
-  public static const double MIN_NORMAL = 0x1p-1022;
+  static const double MIN_NORMAL = 0x1p-1022;
 
   /** Canonical quiet Not-a-Number (`NaN`) value for `double`. */
-  public static const double NAN = 0.0 / 0.0;
+  static const double NAN = 0.0 / 0.0;
 
   /** Positive infinity (`+Inf`) value for `double`. */
-  public static const double POS_INF = 1.0 / 0.0;
+  static const double POS_INF = 1.0 / 0.0;
 
   /** Negative infinity (`-Inf`) value for `double`. */
-  public static const double NEG_INF = -1.0 / 0.0;
+  static const double NEG_INF = -1.0 / 0.0;
 
   /**
    * Returns `true` if `x` is a Not-a-Number (`NaN`) value.
@@ -616,7 +616,7 @@ private struct Double {
    * @since 0.1.0
    */
   @Inline(InlineMode.ALWAYS)
-  public static boolean isNaN(double x) {
+  static boolean isNaN(double x) {
     return !(x == x);
   }
 
@@ -628,7 +628,7 @@ private struct Double {
    * @since 0.1.0
    */
   @Inline(InlineMode.ALWAYS)
-  public static boolean isInfinite(double x) {
+  static boolean isInfinite(double x) {
     return x == POS_INF || x == NEG_INF;
   }
 
@@ -640,7 +640,7 @@ private struct Double {
    * @since 0.1.0
    */
   @Inline(InlineMode.ALWAYS)
-  public static boolean isFinite(double x) {
+  static boolean isFinite(double x) {
     return (x == x) && !(x == POS_INF) && !(x == NEG_INF);
   }
 
@@ -652,7 +652,7 @@ private struct Double {
    * @throws IllegalArgumentException If `s` is not a valid floating-point representation.
    * @since 0.1.0
    */
-  public static double parse(string s) {
+  static double parse(string s) {
     ulong bits = (ulong) __mar_parse_ieee_bits(s, 11, 52);
     unsafe {
       return *(double*) &bits;
@@ -669,28 +669,28 @@ private struct Decimal {
   private decimal _value;
 
   /** Number of bits used to represent a `decimal` (`128`). */
-  public static const int BITS = 128;
+  static const int BITS = 128;
 
   /** Number of bytes occupied by a `decimal` (`16ul`). */
-  public static const ulong BYTES = 16ul;
+  static const ulong BYTES = 16;
 
   /** Smallest positive nonzero subnormal `decimal` value (`2^-16494`). */
-  public static const decimal MIN_VALUE = 0x1p-16494m;
+  static const decimal MIN_VALUE = 0x1p-16494m;
 
   /** Largest finite `decimal` value (`(2 - 2^-112) * 2^16383`). */
-  public static const decimal MAX_VALUE = 0x1.ffffffffffffffffffffffffffffp16383m;
+  static const decimal MAX_VALUE = 0x1.ffffffffffffffffffffffffffffp16383m;
 
   /** Smallest positive normal `decimal` value (`2^-16382`). */
-  public static const decimal MIN_NORMAL = 0x1p-16382m;
+  static const decimal MIN_NORMAL = 0x1p-16382m;
 
   /** Canonical quiet Not-a-Number (`NaN`) value for `decimal`. */
-  public static const decimal NAN = 0.0m / 0.0m;
+  static const decimal NAN = 0.0m / 0.0m;
 
   /** Positive infinity (`+Inf`) value for `decimal`. */
-  public static const decimal POS_INF = 1.0m / 0.0m;
+  static const decimal POS_INF = 1.0m / 0.0m;
 
   /** Negative infinity (`-Inf`) value for `decimal`. */
-  public static const decimal NEG_INF = -1.0m / 0.0m;
+  static const decimal NEG_INF = -1.0m / 0.0m;
 
   /**
    * Returns `true` if `x` is a Not-a-Number (`NaN`) value.
@@ -700,7 +700,7 @@ private struct Decimal {
    * @since 0.1.0
    */
   @Inline(InlineMode.ALWAYS)
-  public static boolean isNaN(decimal x) {
+  static boolean isNaN(decimal x) {
     return !(x == x);
   }
 
@@ -712,7 +712,7 @@ private struct Decimal {
    * @since 0.1.0
    */
   @Inline(InlineMode.ALWAYS)
-  public static boolean isInfinite(decimal x) {
+  static boolean isInfinite(decimal x) {
     return x == POS_INF || x == NEG_INF;
   }
 
@@ -724,7 +724,7 @@ private struct Decimal {
    * @since 0.1.0
    */
   @Inline(InlineMode.ALWAYS)
-  public static boolean isFinite(decimal x) {
+  static boolean isFinite(decimal x) {
     return (x == x) && !(x == POS_INF) && !(x == NEG_INF);
   }
 
@@ -736,7 +736,7 @@ private struct Decimal {
    * @throws IllegalArgumentException If `s` is not a valid floating-point representation.
    * @since 0.1.0
    */
-  public static decimal parse(string s) {
+  static decimal parse(string s) {
     cent bits = __mar_parse_ieee_bits(s, 15, 112);
     unsafe {
       return *(decimal*) &bits;
@@ -755,28 +755,28 @@ private struct Char {
   private char _value;
 
   /** Number of bits used to represent a `char` (`32`). */
-  public static const int BITS = 32;
+  static const int BITS = 32;
 
   /** Number of bytes occupied by a `char` (`4ul`). */
-  public static const ulong BYTES = 4ul;
+  static const ulong BYTES = 4;
 
   /** Minimum Unicode scalar value (`'\u0000'`). */
-  public static const char MIN_VALUE = '\u0000';
+  static const char MIN_VALUE = '\u0000';
 
   /** Maximum Unicode scalar value (`'\U0010FFFF'`). */
-  public static const char MAX_VALUE = '\U0010FFFF';
+  static const char MAX_VALUE = '\U0010FFFF';
 
   /** NUL character (`'\0'`). */
-  public static const char NUL = '\0';
+  static const char NUL = '\0';
 
   /** Unicode replacement character (`'\uFFFD'`). */
-  public static const char REPLACEMENT = '\uFFFD';
+  static const char REPLACEMENT = '\uFFFD';
 
   /** Numeric Unicode scalar value (`uint`) of this `char`. */
-  public uint codePoint => (uint) _value;
+  uint codePoint => (uint) _value;
 
   /** Number of UTF-8 bytes (`1`..`4`) required to encode this `char`. */
-  public ulong utf8Length {
+  ulong utf8Length {
     get {
       uint cp = (uint) _value;
       if (cp <= 0x7Fu32) return 1ul;
@@ -794,7 +794,7 @@ private struct Char {
    * @return `true` if valid, `false` otherwise.
    * @since 0.1.7
    */
-  public static boolean isValidCodePoint(uint cp) {
+  static boolean isValidCodePoint(uint cp) {
     return cp <= 0x10FFFFu32 && (cp < 0xD800u32 || cp > 0xDFFFu32);
   }
 
@@ -806,7 +806,7 @@ private struct Char {
    * @throws IllegalArgumentException If `cp` is outside `0..0x10FFFF` or is a surrogate.
    * @since 0.1.7
    */
-  public static char fromCodePoint(uint cp) {
+  static char fromCodePoint(uint cp) {
     if (!isValidCodePoint(cp)) {
       throw new IllegalArgumentException("Invalid Unicode scalar value");
     }
@@ -820,7 +820,7 @@ private struct Char {
    * @return The corresponding `char`, or `null` if `cp` is invalid.
    * @since 0.1.7
    */
-  public static char? tryFromCodePoint(uint cp) {
+  static char? tryFromCodePoint(uint cp) {
     if (!isValidCodePoint(cp)) {
       return null;
     }
@@ -834,7 +834,7 @@ private struct Char {
    * @return UTF-8 encoded length in bytes.
    * @since 0.1.7
    */
-  public static ulong utf8Length(char c) {
+  static ulong utf8Length(char c) {
     uint cp = (uint) c;
     if (cp <= 0x7Fu32) return 1ul;
     if (cp <= 0x7FFu32) return 2ul;
@@ -843,44 +843,44 @@ private struct Char {
   }
 
   /** Returns `true` if `c` is a 7-bit ASCII character (`0x00..0x7F`). */
-  public static boolean isAscii(char c) {
+  static boolean isAscii(char c) {
     return (uint) c <= 0x7Fu32;
   }
 
   /** Returns `true` if `c` is an ASCII decimal digit (`'0'..'9'`). */
-  public static boolean isDigit(char c) {
+  static boolean isDigit(char c) {
     return c >= '0' && c <= '9';
   }
 
   /** Returns `true` if `c` is an ASCII octal digit (`'0'..'7'`). */
-  public static boolean isOctalDigit(char c) {
+  static boolean isOctalDigit(char c) {
     return c >= '0' && c <= '7';
   }
 
   /** Returns `true` if `c` is an ASCII hexadecimal digit (`'0'..'9'`, `'a'..'f'`, `'A'..'F'`). */
-  public static boolean isHexDigit(char c) {
+  static boolean isHexDigit(char c) {
     return (c >= '0' && c <= '9')
       || (c >= 'a' && c <= 'f')
       || (c >= 'A' && c <= 'F');
   }
 
   /** Returns `true` if `c` is an ASCII uppercase letter (`'A'..'Z'`). */
-  public static boolean isUppercase(char c) {
+  static boolean isUppercase(char c) {
     return c >= 'A' && c <= 'Z';
   }
 
   /** Returns `true` if `c` is an ASCII lowercase letter (`'a'..'z'`). */
-  public static boolean isLowercase(char c) {
+  static boolean isLowercase(char c) {
     return c >= 'a' && c <= 'z';
   }
 
   /** Returns `true` if `c` is an ASCII letter (`'A'..'Z'` or `'a'..'z'`). */
-  public static boolean isAlphabetic(char c) {
+  static boolean isAlphabetic(char c) {
     return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
   }
 
   /** Returns `true` if `c` is an ASCII letter or decimal digit. */
-  public static boolean isAlphanumeric(char c) {
+  static boolean isAlphanumeric(char c) {
     return isAlphabetic(c) || isDigit(c);
   }
 
@@ -889,7 +889,7 @@ private struct Char {
    * (`' '`, `'\t'`, `'\n'`, `'\r'`, `'\v'`, `'\f'`, NBSP `0x00A0`,
    * NEL `0x0085`, Unicode spaces `0x2000..0x200A`, `0x2028`, `0x2029`, `0x3000`).
    */
-  public static boolean isWhitespace(char c) {
+  static boolean isWhitespace(char c) {
     uint cp = (uint) c;
     if (cp == 0x20u32 || (cp >= 0x09u32 && cp <= 0x0Du32)) {
       return true;
@@ -909,19 +909,19 @@ private struct Char {
   }
 
   /** Returns `true` if `c` is an ASCII/C1 control character (`0x00..0x1F` or `0x7F..0x9F`). */
-  public static boolean isControl(char c) {
+  static boolean isControl(char c) {
     uint cp = (uint) c;
     return cp <= 0x1Fu32 || (cp >= 0x7Fu32 && cp <= 0x9Fu32);
   }
 
   /** Returns `true` if `c` is a printable ASCII graphic or space (`0x20..0x7E`). */
-  public static boolean isPrintable(char c) {
+  static boolean isPrintable(char c) {
     uint cp = (uint) c;
     return cp >= 0x20u32 && cp <= 0x7Eu32;
   }
 
   /** Converts ASCII lowercase `'a'..'z'` to `'A'..'Z'`; returns all other characters unchanged. */
-  public static char toUpper(char c) {
+  static char toUpper(char c) {
     if (c >= 'a' && c <= 'z') {
       return (char) ((uint) c - 32u32);
     }
@@ -929,7 +929,7 @@ private struct Char {
   }
 
   /** Converts ASCII uppercase `'A'..'Z'` to `'a'..'z'`; returns all other characters unchanged. */
-  public static char toLower(char c) {
+  static char toLower(char c) {
     if (c >= 'A' && c <= 'Z') {
       return (char) ((uint) c + 32u32);
     }
@@ -943,7 +943,7 @@ private struct Char {
    * @return Digit value in `0..9`, or `null`.
    * @since 0.1.7
    */
-  public static int? toDigit(char c) {
+  static int? toDigit(char c) {
     if (c >= '0' && c <= '9') {
       return c - '0';
     }
@@ -960,7 +960,7 @@ private struct Char {
    * @throws IllegalArgumentException If `radix < 2` or `radix > 36`.
    * @since 0.1.7
    */
-  public static int? toDigit(char c, uint radix) {
+  static int? toDigit(char c, uint radix) {
     if (radix < 2u32 || radix > 36u32) {
       throw new IllegalArgumentException("Radix must be in [2, 36]");
     }
@@ -988,10 +988,10 @@ private struct Boolean {
   private boolean _value;
 
   /** Number of bits used to store a `boolean` (`8`). */
-  public static const int BITS = 8;
+  static const int BITS = 8;
 
   /** Number of bytes occupied by a `boolean` (`1ul`). */
-  public static const ulong BYTES = 1ul;
+  static const ulong BYTES = 1;
 
   /**
    * Parses `"true"` or `"false"` (case-sensitive) into a `boolean`.
@@ -1001,7 +1001,7 @@ private struct Boolean {
    * @throws IllegalArgumentException If `s` is neither `"true"` nor `"false"`.
    * @since 0.1.0
    */
-  public static boolean parse(string s) {
+  static boolean parse(string s) {
     if (s == "true") {
       return true;
     }

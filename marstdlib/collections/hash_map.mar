@@ -40,19 +40,19 @@ internal class HashMapIterator<K, V> implements Iterator<MapEntry<K, V>> {
   }
 
   @Override
-  public boolean hasNext() {
+  boolean hasNext() {
     checkForComodification();
     return cursor < limit;
   }
 
   @UnsafeCall
   @Override
-  public boolean hasNext() {
+  boolean hasNext() {
     return cursor < limit;
   }
 
   @Override
-  public MapEntry<K, V> next() {
+  MapEntry<K, V> next() {
     checkForComodification();
     if (cursor >= limit) {
       throw new NoSuchElementException("HashMap iterator exhausted");
@@ -67,7 +67,7 @@ internal class HashMapIterator<K, V> implements Iterator<MapEntry<K, V>> {
 
   @UnsafeCall
   @Override
-  public MapEntry<K, V> next() {
+  MapEntry<K, V> next() {
     if (cursor >= limit) {
       throw new NoSuchElementException("HashMap iterator exhausted");
     }
@@ -80,7 +80,7 @@ internal class HashMapIterator<K, V> implements Iterator<MapEntry<K, V>> {
   }
 
   @Override
-  public void remove() {
+  void remove() {
     checkForComodification();
     if (!canRemove) {
       throw new IllegalStateException("Cannot call remove() before next() or twice for the same element");
@@ -97,7 +97,7 @@ internal class HashMapIterator<K, V> implements Iterator<MapEntry<K, V>> {
 
   @UnsafeCall
   @Override
-  public void remove() {
+  void remove() {
     if (!canRemove) {
       throw new IllegalStateException("Cannot call remove() before next() or twice for the same element");
     }
@@ -132,13 +132,13 @@ internal class HashMapIterator<K, V> implements Iterator<MapEntry<K, V>> {
  */
 class HashMap<K, V> implements Map<K, V>, Cloneable {
   /** Default initial table capacity (power of 2). */
-  public static const ulong DEFAULT_INITIAL_CAPACITY = 16ul;
+  static const ulong DEFAULT_INITIAL_CAPACITY = 16;
 
   /** Maximum power-of-2 slot capacity supported without overflow. */
-  public static const ulong MAX_CAPACITY = 1ul << 62;
+  static const ulong MAX_CAPACITY = 1ul << 62;
 
   /** Maximum entry count supported at the 0.75 load factor threshold without overflow. */
-  public static const ulong MAX_ENTRIES = (MAX_CAPACITY >> 2) * 3ul;
+  static const ulong MAX_ENTRIES = (MAX_CAPACITY >> 2) * 3ul;
 
   private ulong[] hashes;
   private K[] keySlots;
@@ -149,10 +149,10 @@ class HashMap<K, V> implements Map<K, V>, Cloneable {
   internal ulong modCount;
 
   /** Number of key-value entries currently stored in this map. */
-  public ulong length => count;
+  ulong length => count;
 
   /** Allocated slot capacity of the internal hash table (always a power of 2). */
-  public ulong capacity => hashes.length;
+  ulong capacity => hashes.length;
 
   private static ulong capacityForEntries(ulong expectedEntries) {
     return hash_table_capacity_for(expectedEntries, DEFAULT_INITIAL_CAPACITY, MAX_ENTRIES, "HashMap");
@@ -173,7 +173,7 @@ class HashMap<K, V> implements Map<K, V>, Cloneable {
   }
 
   /** Creates an empty `HashMap<K, V>` with the default capacity (16 slots). */
-  public HashMap() {
+  HashMap() {
     this(0ul);
   }
 
@@ -183,7 +183,7 @@ class HashMap<K, V> implements Map<K, V>, Cloneable {
    *
    * @throws AllocationException If `expectedEntries` exceeds `MAX_ENTRIES`.
    */
-  public HashMap(ulong expectedEntries) {
+  HashMap(ulong expectedEntries) {
     ulong cap = capacityForEntries(expectedEntries);
     this.hashes = new ulong[cap];
     unsafe { mem.zero((void*) this.hashes.buffer, cap * sizeof(ulong)); }
@@ -198,7 +198,7 @@ class HashMap<K, V> implements Map<K, V>, Cloneable {
    *
    * @throws AllocationException If `expectedEntries` exceeds `MAX_ENTRIES`.
    */
-  public void ensureCapacity(ulong expectedEntries) {
+  void ensureCapacity(ulong expectedEntries) {
     if (expectedEntries > MAX_ENTRIES) {
       throw new AllocationException("HashMap capacity overflow");
     }
@@ -240,7 +240,7 @@ class HashMap<K, V> implements Map<K, V>, Cloneable {
   private void insertUnique(ulong insHash, K insKey, V insVal) {
     ulong mask = hashes.length - 1ul;
     ulong idx = insHash & mask;
-    ulong dist = 0ul;
+    ulong dist = 0;
     while (true) {
       ulong existingHash = hashes[idx];
       if (existingHash == 0ul) {
@@ -277,7 +277,7 @@ class HashMap<K, V> implements Map<K, V>, Cloneable {
     ulong h = hashOf(key);
     ulong mask = hashes.length - 1ul;
     ulong idx = h & mask;
-    ulong dist = 0ul;
+    ulong dist = 0;
     while (true) {
       ulong existingHash = hashes[idx];
       if (existingHash == 0ul) {
@@ -328,12 +328,12 @@ class HashMap<K, V> implements Map<K, V>, Cloneable {
   }
 
   @Override
-  public ulong size() {
+  ulong size() {
     return count;
   }
 
   @Override
-  public boolean isEmpty() {
+  boolean isEmpty() {
     return count == 0ul;
   }
 
@@ -343,7 +343,7 @@ class HashMap<K, V> implements Map<K, V>, Cloneable {
    * @throws NoSuchElementException If `key` is not present in this map.
    */
   @Override
-  public V get(K key) {
+  V get(K key) {
     ulong? slot = findSlot(key);
     if (slot == null) {
       throw new NoSuchElementException("Key not found in HashMap: \{key}");
@@ -353,12 +353,12 @@ class HashMap<K, V> implements Map<K, V>, Cloneable {
 
   /** Associates `value` with `key`, overwriting any existing value. */
   @Override
-  public void set(K key, V value) {
+  void set(K key, V value) {
     put(key, value);
   }
 
   @Override
-  public Maybe<V> tryGet(K key) {
+  Maybe<V> tryGet(K key) {
     ulong? slot = findSlot(key);
     if (slot == null) {
       return Maybe<V>();
@@ -367,13 +367,13 @@ class HashMap<K, V> implements Map<K, V>, Cloneable {
   }
 
   @Override
-  public V getOrDefault(K key, V fallback) {
+  V getOrDefault(K key, V fallback) {
     ulong? slot = findSlot(key);
     return slot == null ? fallback : valSlots[slot!];
   }
 
   @Override
-  public Maybe<V> put(K key, V value) {
+  Maybe<V> put(K key, V value) {
     ulong threshold = (hashes.length >> 2) * 3ul;
     if (count >= threshold) {
       ulong? existingSlot = findSlot(key);
@@ -390,7 +390,7 @@ class HashMap<K, V> implements Map<K, V>, Cloneable {
     V insVal = value;
     ulong mask = hashes.length - 1ul;
     ulong idx = insHash & mask;
-    ulong dist = 0ul;
+    ulong dist = 0;
     boolean swapped = false;
 
     while (true) {
@@ -430,7 +430,7 @@ class HashMap<K, V> implements Map<K, V>, Cloneable {
   }
 
   @Override
-  public boolean putIfAbsent(K key, V value) {
+  boolean putIfAbsent(K key, V value) {
     if (containsKey(key)) {
       return false;
     }
@@ -439,12 +439,12 @@ class HashMap<K, V> implements Map<K, V>, Cloneable {
   }
 
   @Override
-  public boolean containsKey(K key) {
+  boolean containsKey(K key) {
     return findSlot(key) != null;
   }
 
   @Override
-  public boolean containsValue(V value) {
+  boolean containsValue(V value) {
     ulong len = hashes.length;
     ulong i = simd_next_occupied_hash(hashes, 0ul, len);
     while (i < len) {
@@ -461,7 +461,7 @@ class HashMap<K, V> implements Map<K, V>, Cloneable {
    * clearing the vacated slot so ARC releases any managed references.
    */
   @Override
-  public Maybe<V> remove(K key) {
+  Maybe<V> remove(K key) {
     ulong? slotOpt = findSlot(key);
     if (slotOpt == null) {
       return Maybe<V>();
@@ -474,7 +474,7 @@ class HashMap<K, V> implements Map<K, V>, Cloneable {
 
   /** Removes all entries, clearing occupied slots so ARC releases references immediately. */
   @Override
-  public void clear() {
+  void clear() {
     if (count == 0ul) {
       return;
     }
@@ -491,9 +491,9 @@ class HashMap<K, V> implements Map<K, V>, Cloneable {
   }
 
   @Override
-  public K[] keys() {
+  K[] keys() {
     K[] out = new K[count];
-    ulong j = 0ul;
+    ulong j = 0;
     ulong len = hashes.length;
     ulong i = simd_next_occupied_hash(hashes, 0ul, len);
     while (i < len) {
@@ -505,9 +505,9 @@ class HashMap<K, V> implements Map<K, V>, Cloneable {
   }
 
   @Override
-  public V[] values() {
+  V[] values() {
     V[] out = new V[count];
-    ulong j = 0ul;
+    ulong j = 0;
     ulong len = hashes.length;
     ulong i = simd_next_occupied_hash(hashes, 0ul, len);
     while (i < len) {
@@ -519,9 +519,9 @@ class HashMap<K, V> implements Map<K, V>, Cloneable {
   }
 
   @Override
-  public MapEntry<K, V>[] entries() {
+  MapEntry<K, V>[] entries() {
     MapEntry<K, V>[] out = new MapEntry<K, V>[count];
-    ulong j = 0ul;
+    ulong j = 0;
     ulong len = hashes.length;
     ulong i = simd_next_occupied_hash(hashes, 0ul, len);
     while (i < len) {
@@ -533,12 +533,12 @@ class HashMap<K, V> implements Map<K, V>, Cloneable {
   }
 
   @Override
-  public Iterator<MapEntry<K, V>> iterator() {
+  Iterator<MapEntry<K, V>> iterator() {
     return new HashMapIterator<K, V>(this, hashes, keySlots, valSlots);
   }
 
   @Override
-  public void forEach(Consumer<MapEntry<K, V>> action) {
+  void forEach(Consumer<MapEntry<K, V>> action) {
     if (action == null) {
       throw new NullPointerException("action must not be null.");
     }
@@ -561,7 +561,7 @@ class HashMap<K, V> implements Map<K, V>, Cloneable {
 
   @UnsafeCall
   @Override
-  public void forEach(Consumer<MapEntry<K, V>> action) {
+  void forEach(Consumer<MapEntry<K, V>> action) {
     if (action == null) {
       throw new NullPointerException("action must not be null.");
     }
@@ -573,7 +573,7 @@ class HashMap<K, V> implements Map<K, V>, Cloneable {
   }
 
   @Override
-  public void forEachEntry(BiConsumer<K, V> action) {
+  void forEachEntry(BiConsumer<K, V> action) {
     if (action == null) {
       throw new NullPointerException("action must not be null.");
     }
@@ -596,7 +596,7 @@ class HashMap<K, V> implements Map<K, V>, Cloneable {
 
   @UnsafeCall
   @Override
-  public void forEachEntry(BiConsumer<K, V> action) {
+  void forEachEntry(BiConsumer<K, V> action) {
     if (action == null) {
       throw new NullPointerException("action must not be null.");
     }
@@ -609,7 +609,7 @@ class HashMap<K, V> implements Map<K, V>, Cloneable {
 
   /** Returns a shallow copy of this `HashMap<K, V>`. */
   @Override
-  public HashMap<K, V> clone() {
+  HashMap<K, V> clone() {
     HashMap<K, V> copy = new HashMap<K, V>(count);
     ulong len = hashes.length;
     ulong i = simd_next_occupied_hash(hashes, 0ul, len);

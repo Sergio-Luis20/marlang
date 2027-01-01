@@ -7,21 +7,21 @@ import parent logging;
  *
  * @since 0.1.7
  */
-public class DefaultLogFormatter implements LogFormatter {
+class DefaultLogFormatter implements LogFormatter {
   private boolean includeTimestamp;
   private boolean includeThreadId;
 
-  public DefaultLogFormatter() {
+  DefaultLogFormatter() {
     this(true, false);
   }
 
-  public DefaultLogFormatter(boolean includeTimestamp, boolean includeThreadId) {
+  DefaultLogFormatter(boolean includeTimestamp, boolean includeThreadId) {
     this.includeTimestamp = includeTimestamp;
     this.includeThreadId = includeThreadId;
   }
 
   @Override
-  public string format(LogRecord rec) {
+  string format(LogRecord rec) {
     StringBuilder sb = new StringBuilder(128ul);
     if (includeTimestamp) {
       sb.append(rec.timestamp.toISO8601String());
@@ -54,16 +54,16 @@ public class DefaultLogFormatter implements LogFormatter {
  *
  * @since 0.1.7
  */
-public class TextSinkLogHandler implements LogHandler {
+class TextSinkLogHandler implements LogHandler {
   private TextSink sink;
   private LogFormatter formatter;
   private LogLevel minLevel;
 
-  public TextSinkLogHandler(TextSink sink) {
+  TextSinkLogHandler(TextSink sink) {
     this(sink, new DefaultLogFormatter(), LogLevel.TRACE);
   }
 
-  public TextSinkLogHandler(TextSink sink, LogFormatter formatter, LogLevel minLevel) {
+  TextSinkLogHandler(TextSink sink, LogFormatter formatter, LogLevel minLevel) {
     if (sink == null) {
       throw new NullPointerException("sink must not be null.");
     }
@@ -72,11 +72,11 @@ public class TextSinkLogHandler implements LogHandler {
     this.minLevel = minLevel;
   }
 
-  public synchronized void setMinLevel(LogLevel level) {
+  synchronized void setMinLevel(LogLevel level) {
     this.minLevel = level;
   }
 
-  public synchronized void setFormatter(LogFormatter formatter) {
+  synchronized void setFormatter(LogFormatter formatter) {
     if (formatter == null) {
       throw new NullPointerException("formatter must not be null.");
     }
@@ -84,7 +84,7 @@ public class TextSinkLogHandler implements LogHandler {
   }
 
   @Override
-  public synchronized void handle(LogRecord rec) {
+  synchronized void handle(LogRecord rec) {
     if (rec.level == LogLevel.OFF || rec.level.severity < minLevel.severity) {
       return;
     }
@@ -97,7 +97,7 @@ public class TextSinkLogHandler implements LogHandler {
  *
  * @since 0.1.7
  */
-public class SimpleLogger implements Logger {
+class SimpleLogger implements Logger {
   private string loggerNameVal;
   private SimpleLoggerProvider owner;
 
@@ -107,12 +107,12 @@ public class SimpleLogger implements Logger {
   }
 
   @Override
-  public string name() {
+  string name() {
     return loggerNameVal;
   }
 
   @Override
-  public boolean isEnabled(LogLevel level) {
+  boolean isEnabled(LogLevel level) {
     if (level == LogLevel.OFF) {
       return false;
     }
@@ -121,7 +121,7 @@ public class SimpleLogger implements Logger {
   }
 
   @Override
-  public void emit(LogLevel level, string message, Throwable error) {
+  void emit(LogLevel level, string message, Throwable error) {
     if (!isEnabled(level)) {
       return;
     }
@@ -144,17 +144,17 @@ public class SimpleLogger implements Logger {
  *
  * @since 0.1.7
  */
-public class SimpleLoggerProvider implements LoggerProvider {
+class SimpleLoggerProvider implements LoggerProvider {
   private LogLevel rootLevelVal;
   private HashMap<string, LogLevel> levelOverrides;
   private ArrayList<LogHandler> handlers;
   private HashMap<string, SimpleLogger> cache;
 
-  public SimpleLoggerProvider() {
+  SimpleLoggerProvider() {
     this(LogLevel.INFO, new TextSinkLogHandler(stderr));
   }
 
-  public SimpleLoggerProvider(LogLevel rootLevel, LogHandler initialHandler) {
+  SimpleLoggerProvider(LogLevel rootLevel, LogHandler initialHandler) {
     this.rootLevelVal = rootLevel;
     this.levelOverrides = new HashMap<string, LogLevel>();
     this.handlers = new ArrayList<LogHandler>(2ul);
@@ -164,38 +164,38 @@ public class SimpleLoggerProvider implements LoggerProvider {
     this.cache = new HashMap<string, SimpleLogger>();
   }
 
-  public synchronized LogLevel rootLevel => rootLevelVal;
+  synchronized LogLevel rootLevel => rootLevelVal;
 
-  public synchronized void setRootLevel(LogLevel level) {
+  synchronized void setRootLevel(LogLevel level) {
     this.rootLevelVal = level;
   }
 
   /** Sets a level override for logger `prefix` and all dot-separated children under it. */
-  public synchronized void setLevel(string prefix, LogLevel level) {
+  synchronized void setLevel(string prefix, LogLevel level) {
     levelOverrides.put(prefix, level);
   }
 
   /** Removes a previously registered level override for `prefix`. */
-  public synchronized void clearLevel(string prefix) {
+  synchronized void clearLevel(string prefix) {
     levelOverrides.remove(prefix);
   }
 
-  public synchronized void clearLevelOverrides() {
+  synchronized void clearLevelOverrides() {
     levelOverrides.clear();
   }
 
-  public synchronized void addHandler(LogHandler handler) {
+  synchronized void addHandler(LogHandler handler) {
     if (handler == null) {
       throw new NullPointerException("handler must not be null.");
     }
     handlers.add(handler);
   }
 
-  public synchronized void clearHandlers() {
+  synchronized void clearHandlers() {
     handlers.clear();
   }
 
-  public synchronized void setHandler(LogHandler handler) {
+  synchronized void setHandler(LogHandler handler) {
     handlers.clear();
     if (handler != null) {
       handlers.add(handler);
@@ -203,7 +203,7 @@ public class SimpleLoggerProvider implements LoggerProvider {
   }
 
   /** Resolves the most specific configured `LogLevel` for `loggerName` along dot boundaries. */
-  public synchronized LogLevel effectiveLevel(string loggerName) {
+  synchronized LogLevel effectiveLevel(string loggerName) {
     Maybe<LogLevel> exact = levelOverrides.tryGet(loggerName);
     if (exact.isPresent) {
       return exact.unwrap();
@@ -234,7 +234,7 @@ public class SimpleLoggerProvider implements LoggerProvider {
   }
 
   @Override
-  public synchronized Logger getLogger(string name) {
+  synchronized Logger getLogger(string name) {
     Maybe<SimpleLogger> existing = cache.tryGet(name);
     if (existing.isPresent) {
       return existing.unwrap();
@@ -250,16 +250,16 @@ public class SimpleLoggerProvider implements LoggerProvider {
  *
  * @since 0.1.7
  */
-public class NoOpLogger implements Logger {
+class NoOpLogger implements Logger {
   private string nameVal;
 
-  public NoOpLogger(string name) {
+  NoOpLogger(string name) {
     this.nameVal = name;
   }
 
-  @Override public string name() { return nameVal; }
-  @Override public boolean isEnabled(LogLevel level) { return false; }
-  @Override public void emit(LogLevel level, string message, Throwable error) {}
+  @Override string name() { return nameVal; }
+  @Override boolean isEnabled(LogLevel level) { return false; }
+  @Override void emit(LogLevel level, string message, Throwable error) {}
 }
 
 /**
@@ -267,9 +267,9 @@ public class NoOpLogger implements Logger {
  *
  * @since 0.1.7
  */
-public class NoOpLoggerProvider implements LoggerProvider {
+class NoOpLoggerProvider implements LoggerProvider {
   @Override
-  public Logger getLogger(string name) {
+  Logger getLogger(string name) {
     return new NoOpLogger(name);
   }
 }

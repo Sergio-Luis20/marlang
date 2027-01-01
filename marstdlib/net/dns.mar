@@ -10,7 +10,7 @@ import parent net;
  * @return The resulting `IpAddr[]` value.
  * @since 0.1.6
  */
-public IpAddr[] resolve_host(string host) {
+IpAddr[] resolve_host(string host) {
   if (host.length == 0) {
     throw new IllegalArgumentException("Host name cannot be empty");
   }
@@ -29,7 +29,7 @@ public IpAddr[] resolve_host(string host) {
  * @return The resulting `Ipv4Addr[]` value.
  * @since 0.1.6
  */
-public Ipv4Addr[] resolve_host_v4(string host) {
+Ipv4Addr[] resolve_host_v4(string host) {
   IpAddr[] all = resolve_host(host);
   ArrayList<Ipv4Addr> v4s = new ArrayList<Ipv4Addr>();
   for (ulong i = 0; i < all.length; i++) {
@@ -51,7 +51,7 @@ public Ipv4Addr[] resolve_host_v4(string host) {
  * @return The resulting `Ipv6Addr[]` value.
  * @since 0.1.6
  */
-public Ipv6Addr[] resolve_host_v6(string host) {
+Ipv6Addr[] resolve_host_v6(string host) {
   IpAddr[] all = resolve_host(host);
   ArrayList<Ipv6Addr> v6s = new ArrayList<Ipv6Addr>();
   for (ulong i = 0; i < all.length; i++) {
@@ -73,7 +73,7 @@ public Ipv6Addr[] resolve_host_v6(string host) {
  * @return The resulting `SocketAddr[]` value.
  * @since 0.1.6
  */
-public SocketAddr[] resolve_socket_addr(string host, ushort port) {
+SocketAddr[] resolve_socket_addr(string host, ushort port) {
   IpAddr[] ips = resolve_host(host);
   SocketAddr[] out = new SocketAddr[ips.length];
   for (ulong i = 0; i < ips.length; i++) {
@@ -90,7 +90,7 @@ public SocketAddr[] resolve_socket_addr(string host, ushort port) {
  * @return The resulting `SocketAddr` value.
  * @since 0.1.6
  */
-public SocketAddr resolve_first(string host, ushort port) {
+SocketAddr resolve_first(string host, ushort port) {
   SocketAddr[] addrs = resolve_socket_addr(host, port);
   return addrs[0];
 }

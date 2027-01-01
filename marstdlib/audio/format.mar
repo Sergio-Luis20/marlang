@@ -1,0 +1,116 @@
+import parent audio;
+
+/**
+ * Sample encoding used in an interleaved `AudioBuffer` (little-endian PCM or IEEE 754 float).
+ *
+ * @since 0.1.7
+ */
+enum AudioSampleFormat {
+  /** Unsigned 8-bit PCM (`0..255`, silence = `128`). */
+  PCM_U8,
+  /** Signed 16-bit little-endian PCM (`-32768..32767`). */
+  PCM_I16,
+  /** Signed 24-bit packed little-endian PCM (`-8388608..8388607`). */
+  PCM_I24,
+  /** Signed 32-bit little-endian PCM. */
+  PCM_I32,
+  /** IEEE 754 32-bit little-endian floating-point (`[-1.0, 1.0]`). */
+  FLOAT_32;
+
+  ushort bitsPerSample {
+    get {
+      switch (this) {
+        case PCM_U8:   return 8u16;
+        case PCM_I16:  return 16u16;
+        case PCM_I24:  return 24u16;
+        case PCM_I32:  return 32u16;
+        case FLOAT_32: return 32u16;
+      }
+    }
+  }
+
+  ulong bytesPerSample => (ulong) (bitsPerSample / 8u16);
+
+  boolean isFloat => this == AudioSampleFormat.FLOAT_32;
+
+  boolean isSigned => this != AudioSampleFormat.PCM_U8;
+}
+
+/**
+ * Immutable descriptor of a PCM audio stream's sample rate, channel count, and sample format.
+ *
+ * @since 0.1.7
+ */
+struct AudioFormat implements Comparable<AudioFormat>, Hashable {
+  uint sampleRate;
+  ushort channels;
+  AudioSampleFormat sampleFormat;
+
+  AudioFormat(uint sampleRate, ushort channels, AudioSampleFormat sampleFormat) {
+    if (sampleRate == 0u32) {
+      throw new AudioException("Audio sample rate must be > 0");
+    }
+    if (channels == 0u16) {
+      throw new AudioException("Audio channel count must be > 0");
+    }
+    this.sampleRate = sampleRate;
+    this.channels = channels;
+    this.sampleFormat = sampleFormat;
+  }
+
+  /** Standard CD audio: 44,100 Hz, 2 channels (stereo), signed 16-bit PCM. */
+  static AudioFormat cdStereo() {
+    return AudioFormat(44100u32, 2u16, AudioSampleFormat.PCM_I16);
+  }
+
+  /** Studio audio: 48,000 Hz, 2 channels (stereo), 32-bit IEEE float. */
+  static AudioFormat studioStereo() {
+    return AudioFormat(48000u32, 2u16, AudioSampleFormat.FLOAT_32);
+  }
+
+  static AudioFormat mono16(uint sampleRate) {
+    return AudioFormat(sampleRate, 1u16, AudioSampleFormat.PCM_I16);
+  }
+
+  static AudioFormat stereo16(uint sampleRate) {
+    return AudioFormat(sampleRate, 2u16, AudioSampleFormat.PCM_I16);
+  }
+
+  static AudioFormat monoFloat(uint sampleRate) {
+    return AudioFormat(sampleRate, 1u16, AudioSampleFormat.FLOAT_32);
+  }
+
+  static AudioFormat stereoFloat(uint sampleRate) {
+    return AudioFormat(sampleRate, 2u16, AudioSampleFormat.FLOAT_32);
+  }
+
+  /** Size in bytes of one interleaved audio frame across all channels (`channels * bytesPerSample`). */
+  ulong frameSize => (ulong) channels * sampleFormat.bytesPerSample;
+
+  /** Byte rate in bytes per second (`sampleRate * frameSize`). */
+  ulong byteRate => (ulong) sampleRate * frameSize;
+
+  boolean equals(AudioFormat other) {
+    return sampleRate == other.sampleRate
+        && channels == other.channels
+        && sampleFormat == other.sampleFormat;
+  }
+
+  @Override
+  int compareTo(AudioFormat other) {
+    if (sampleRate != other.sampleRate) return sampleRate < other.sampleRate ? -1 : 1;
+    if (channels != other.channels) return channels < other.channels ? -1 : 1;
+    return sampleFormat.compareTo(other.sampleFormat);
+  }
+
+  @Override
+  void hashInto(HashBuilder hasher) {
+    hasher.writeUInt(sampleRate);
+    hasher.writeUShort(channels);
+    hasher.writeInt(sampleFormat.ordinal());
+  }
+
+  string toString() {
+    return "AudioFormat(\{sampleRate}Hz, \{channels}ch, \{sampleFormat})";
+  }
+}

@@ -12,68 +12,68 @@ class ValueHashSet<T extends object> implements Set<T>, Cloneable {
   private ValueHashMap<T, boolean> map;
 
   /** Number of unique object identities currently stored in this set. */
-  public ulong length => map.size();
+  ulong length => map.size();
 
   /** Creates an empty `ValueHashSet<T>`. */
-  public ValueHashSet() {
+  ValueHashSet() {
     this.map = new ValueHashMap<T, boolean>();
   }
 
   /** Creates an empty `ValueHashSet<T>` sized for `expectedElements`. */
-  public ValueHashSet(ulong expectedElements) {
+  ValueHashSet(ulong expectedElements) {
     this.map = new ValueHashMap<T, boolean>(expectedElements);
   }
 
   /** Creates a `ValueHashSet<T>` populated from `items`. */
-  public ValueHashSet(T[] items) {
+  ValueHashSet(T[] items) {
     this.map = new ValueHashMap<T, boolean>(items.length);
-    for (ulong i = 0ul; i < items.length; i++) {
+    for (ulong i = 0; i < items.length; i++) {
       map.put(items[i], true);
     }
   }
 
   @Override
-  public ulong size() {
+  ulong size() {
     return map.size();
   }
 
   @Override
-  public boolean isEmpty() {
+  boolean isEmpty() {
     return map.isEmpty();
   }
 
   @Override
-  public boolean contains(T value) {
+  boolean contains(T value) {
     return map.containsKey(value);
   }
 
   @Override
-  public boolean add(T value) {
+  boolean add(T value) {
     return map.putIfAbsent(value, true);
   }
 
   @Override
-  public boolean remove(T value) {
+  boolean remove(T value) {
     return map.remove(value).isPresent;
   }
 
   @Override
-  public void clear() {
+  void clear() {
     map.clear();
   }
 
   @Override
-  public T[] toArray() {
+  T[] toArray() {
     return map.keys();
   }
 
   @Override
-  public Iterator<T> iterator() {
+  Iterator<T> iterator() {
     return new HashSetIterator<T>(map.iterator());
   }
 
   @Override
-  public ValueHashSet<T> clone() {
+  ValueHashSet<T> clone() {
     ValueHashSet<T> copy = new ValueHashSet<T>(map.size());
     Iterator<T> it = iterator();
     while (it.hasNext()) {

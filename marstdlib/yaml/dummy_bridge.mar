@@ -80,7 +80,7 @@ private void yaml_set_dummy_field(dummy dst, string key, YamlValue val) {
  *
  * @throws YamlException If `value` is `null` or not a YAML mapping.
  */
-public dummy yaml_to_dummy(YamlValue value) {
+dummy yaml_to_dummy(YamlValue value) {
   if (value == null || !value.isMapping) {
     throw new YamlException("yaml_to_dummy requires a YAML mapping (use yaml_parse / YAML.parseTree for scalar or sequence roots)");
   }
@@ -223,7 +223,7 @@ private YamlValue yaml_from_dummy_guarded(dummy value, ValueHashSet<object> acti
  * Converts any dynamic or static `dummy` into a `YamlValue` mapping tree
  * (throwing `YamlException` on cyclic references).
  */
-public YamlValue yaml_from_dummy(dummy value) {
+YamlValue yaml_from_dummy(dummy value) {
   ValueHashSet<object> active = new ValueHashSet<object>(8ul);
   return yaml_from_dummy_guarded(value, active);
 }
@@ -236,34 +236,34 @@ public YamlValue yaml_from_dummy(dummy value) {
  *
  * @since 0.1.7
  */
-public class YamlCodec implements TreeCodec<YamlValue> {
+class YamlCodec implements TreeCodec<YamlValue> {
   private YamlParseOptions parseOpts;
 
-  public YamlCodec() {
+  YamlCodec() {
     this(YamlParseOptions());
   }
 
-  public YamlCodec(YamlParseOptions options) {
+  YamlCodec(YamlParseOptions options) {
     this.parseOpts = options;
   }
 
   @Override
-  public string formatName() {
+  string formatName() {
     return "yaml";
   }
 
   @Override
-  public dummy parse(string text) {
+  dummy parse(string text) {
     return yaml_to_dummy(yaml_parse(text, parseOpts));
   }
 
   @Override
-  public YamlValue parseTree(string text) {
+  YamlValue parseTree(string text) {
     return yaml_parse(text, parseOpts);
   }
 
   @Override
-  public Maybe<YamlValue> tryParseTree(string text) {
+  Maybe<YamlValue> tryParseTree(string text) {
     try {
       return some(yaml_parse(text, parseOpts));
     } catch (YamlException ignored) {
@@ -272,17 +272,17 @@ public class YamlCodec implements TreeCodec<YamlValue> {
   }
 
   @Override
-  public dummy parse(TextSource source) {
+  dummy parse(TextSource source) {
     return yaml_to_dummy(yaml_parse(source, parseOpts));
   }
 
   @Override
-  public YamlValue parseTree(TextSource source) {
+  YamlValue parseTree(TextSource source) {
     return yaml_parse(source, parseOpts);
   }
 
   @Override
-  public Maybe<YamlValue> tryParseTree(TextSource source) {
+  Maybe<YamlValue> tryParseTree(TextSource source) {
     try {
       return some(yaml_parse(source, parseOpts));
     } catch (YamlException ignored) {
@@ -291,32 +291,32 @@ public class YamlCodec implements TreeCodec<YamlValue> {
   }
 
   @Override
-  public string stringify(dummy value) {
+  string stringify(dummy value) {
     return yaml_stringify(yaml_from_dummy(value));
   }
 
   @Override
-  public string stringifyTree(YamlValue tree) {
+  string stringifyTree(YamlValue tree) {
     return yaml_stringify(tree);
   }
 
   @Override
-  public string stringifyPretty(dummy value) {
+  string stringifyPretty(dummy value) {
     return yaml_stringify(yaml_from_dummy(value));
   }
 
   @Override
-  public string stringifyTreePretty(YamlValue tree) {
+  string stringifyTreePretty(YamlValue tree) {
     return yaml_stringify(tree);
   }
 
   @Override
-  public dummy toDummy(YamlValue tree) {
+  dummy toDummy(YamlValue tree) {
     return yaml_to_dummy(tree);
   }
 
   @Override
-  public YamlValue fromDummy(dummy value) {
+  YamlValue fromDummy(dummy value) {
     return yaml_from_dummy(value);
   }
 }
@@ -329,28 +329,28 @@ private const YamlCodec DEFAULT_YAML_CODEC = new YamlCodec();
  *
  * @since 0.1.7
  */
-public class YAML {
+class YAML {
   /** Returns the shared default `YamlCodec` (`TreeCodec<YamlValue>`). */
-  public static YamlCodec codec() {
+  static YamlCodec codec() {
     return DEFAULT_YAML_CODEC;
   }
 
   /** Parses a YAML mapping document directly into a dynamic `dummy`. */
-  public static dummy parse(string text) {
+  static dummy parse(string text) {
     return DEFAULT_YAML_CODEC.parse(text);
   }
 
   /** Parses a YAML mapping document with custom options into a dynamic `dummy`. */
-  public static dummy parse(string text, YamlParseOptions options) {
+  static dummy parse(string text, YamlParseOptions options) {
     return yaml_to_dummy(yaml_parse(text, options));
   }
 
   /** Parses a root YAML sequence of mappings directly into `dummy[]`. */
-  public static dummy[] parseList(string text) {
+  static dummy[] parseList(string text) {
     return parseList(text, YamlParseOptions());
   }
 
-  public static dummy[] parseList(string text, YamlParseOptions options) {
+  static dummy[] parseList(string text, YamlParseOptions options) {
     YamlValue root = yaml_parse(text, options);
     if (!root.isSequence) {
       throw new YamlException("YAML.parseList requires a YAML sequence at the root");
@@ -364,33 +364,33 @@ public class YAML {
   }
 
   /** Parses any YAML document into a `YamlValue` tree. */
-  public static YamlValue parseTree(string text) {
+  static YamlValue parseTree(string text) {
     return yaml_parse(text);
   }
 
-  public static YamlValue parseTree(string text, YamlParseOptions options) {
+  static YamlValue parseTree(string text, YamlParseOptions options) {
     return yaml_parse(text, options);
   }
 
-  public static Maybe<YamlValue> tryParseTree(string text) {
+  static Maybe<YamlValue> tryParseTree(string text) {
     return yaml_try_parse(text);
   }
 
   /** Incrementally parses a YAML mapping from a `TextSource` (`mario.Reader`) into a dynamic `dummy`. */
-  public static dummy parse(TextSource source) {
+  static dummy parse(TextSource source) {
     return DEFAULT_YAML_CODEC.parse(source);
   }
 
-  public static dummy parse(TextSource source, YamlParseOptions options) {
+  static dummy parse(TextSource source, YamlParseOptions options) {
     return yaml_to_dummy(yaml_parse(source, options));
   }
 
   /** Incrementally parses a root YAML sequence of mappings from a `TextSource` into `dummy[]`. */
-  public static dummy[] parseList(TextSource source) {
+  static dummy[] parseList(TextSource source) {
     return parseList(source, YamlParseOptions());
   }
 
-  public static dummy[] parseList(TextSource source, YamlParseOptions options) {
+  static dummy[] parseList(TextSource source, YamlParseOptions options) {
     YamlValue root = yaml_parse(source, options);
     if (!root.isSequence) {
       throw new YamlException("YAML.parseList requires a YAML sequence at the root");
@@ -404,33 +404,33 @@ public class YAML {
   }
 
   /** Incrementally parses any YAML document from a `TextSource` (`mario.Reader`) into a `YamlValue` tree. */
-  public static YamlValue parseTree(TextSource source) {
+  static YamlValue parseTree(TextSource source) {
     return yaml_parse(source);
   }
 
-  public static YamlValue parseTree(TextSource source, YamlParseOptions options) {
+  static YamlValue parseTree(TextSource source, YamlParseOptions options) {
     return yaml_parse(source, options);
   }
 
-  public static Maybe<YamlValue> tryParseTree(TextSource source) {
+  static Maybe<YamlValue> tryParseTree(TextSource source) {
     return yaml_try_parse(source);
   }
 
   /** Serializes a dynamic or static `dummy` into YAML 1.2 text. */
-  public static string stringify(dummy value) {
+  static string stringify(dummy value) {
     return yaml_stringify(yaml_from_dummy(value));
   }
 
   /** Serializes a `YamlValue` tree into YAML 1.2 text. */
-  public static string stringify(YamlValue value) {
+  static string stringify(YamlValue value) {
     return yaml_stringify(value);
   }
 
-  public static dummy toDummy(YamlValue value) {
+  static dummy toDummy(YamlValue value) {
     return yaml_to_dummy(value);
   }
 
-  public static YamlValue fromDummy(dummy value) {
+  static YamlValue fromDummy(dummy value) {
     return yaml_from_dummy(value);
   }
 }

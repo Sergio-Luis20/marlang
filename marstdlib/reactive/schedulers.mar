@@ -18,8 +18,8 @@ internal class SubscribeOnSubscriber<T> implements Subscriber<T>, Subscription {
   }
 
   @Override
-  public void onSubscribe(Subscription subscription) {
-    ulong deferred = 0ul;
+  void onSubscribe(Subscription subscription) {
+    ulong deferred = 0;
     boolean shouldCancel = false;
     synchronized (this) {
       if (cancelled) {
@@ -43,22 +43,22 @@ internal class SubscribeOnSubscriber<T> implements Subscriber<T>, Subscription {
   }
 
   @Override
-  public void onNext(T item) {
+  void onNext(T item) {
     downstream.onNext(item);
   }
 
   @Override
-  public void onError(Throwable error) {
+  void onError(Throwable error) {
     downstream.onError(error);
   }
 
   @Override
-  public void onComplete() {
+  void onComplete() {
     downstream.onComplete();
   }
 
   @Override
-  public void request(ulong n) {
+  void request(ulong n) {
     if (n == 0ul) {
       cancel();
       downstream.onError(new IllegalArgumentException("Reactive Streams Rule 3.9: request(n) requires n > 0"));
@@ -80,7 +80,7 @@ internal class SubscribeOnSubscriber<T> implements Subscriber<T>, Subscription {
   }
 
   @Override
-  public void cancel() {
+  void cancel() {
     Subscription up = null;
     synchronized (this) {
       if (cancelled) return;
@@ -107,7 +107,7 @@ internal class SubscribeOnPublisher<T> implements Publisher<T> {
   }
 
   @Override
-  public void subscribe(Subscriber<T> subscriber) {
+  void subscribe(Subscriber<T> subscriber) {
     if (subscriber == null) throw new NullPointerException("subscriber must not be null.");
     SubscribeOnSubscriber<T> sub = new SubscribeOnSubscriber<T>(subscriber, executor);
     subscriber.onSubscribe(sub);
@@ -153,14 +153,14 @@ internal class PublishOnSubscriber<T> implements Subscriber<T>, Subscription {
   }
 
   @Override
-  public void onSubscribe(Subscription subscription) {
+  void onSubscribe(Subscription subscription) {
     this.upstream = subscription;
     downstream.onSubscribe(this);
     subscription.request(prefetch);
   }
 
   @Override
-  public void onNext(T item) {
+  void onNext(T item) {
     boolean needSchedule = false;
     synchronized (this) {
       if (cancelled || terminated || upstreamDone) return;
@@ -176,7 +176,7 @@ internal class PublishOnSubscriber<T> implements Subscriber<T>, Subscription {
   }
 
   @Override
-  public void onError(Throwable error) {
+  void onError(Throwable error) {
     boolean needSchedule = false;
     synchronized (this) {
       if (cancelled || terminated || upstreamDone) return;
@@ -193,7 +193,7 @@ internal class PublishOnSubscriber<T> implements Subscriber<T>, Subscription {
   }
 
   @Override
-  public void onComplete() {
+  void onComplete() {
     boolean needSchedule = false;
     synchronized (this) {
       if (cancelled || terminated || upstreamDone) return;
@@ -209,7 +209,7 @@ internal class PublishOnSubscriber<T> implements Subscriber<T>, Subscription {
   }
 
   @Override
-  public void request(ulong n) {
+  void request(ulong n) {
     boolean needSchedule = false;
     synchronized (this) {
       if (cancelled || terminated) return;
@@ -230,7 +230,7 @@ internal class PublishOnSubscriber<T> implements Subscriber<T>, Subscription {
   }
 
   @Override
-  public void cancel() {
+  void cancel() {
     Subscription up = null;
     synchronized (this) {
       if (cancelled) return;
@@ -256,7 +256,7 @@ internal class PublishOnSubscriber<T> implements Subscriber<T>, Subscription {
       boolean hasItem = false;
       boolean finishOk = false;
       Throwable finishErr = null;
-      ulong toReplenish = 0ul;
+      ulong toReplenish = 0;
       Subscription up = null;
 
       synchronized (this) {
@@ -319,7 +319,7 @@ internal class PublishOnPublisher<T> implements Publisher<T> {
   }
 
   @Override
-  public void subscribe(Subscriber<T> subscriber) {
+  void subscribe(Subscriber<T> subscriber) {
     if (subscriber == null) throw new NullPointerException("subscriber must not be null.");
     source.subscribe(new PublishOnSubscriber<T>(subscriber, executor, prefetch));
   }
@@ -339,12 +339,12 @@ internal class CollectListAsyncSubscriber<T> implements Subscriber<T> {
   }
 
   @Override
-  public void onSubscribe(Subscription subscription) {
+  void onSubscribe(Subscription subscription) {
     subscription.request(UNBOUNDED_DEMAND);
   }
 
   @Override
-  public void onNext(T item) {
+  void onNext(T item) {
     synchronized (this) {
       if (done) return;
       items.add(item);
@@ -352,7 +352,7 @@ internal class CollectListAsyncSubscriber<T> implements Subscriber<T> {
   }
 
   @Override
-  public void onError(Throwable error) {
+  void onError(Throwable error) {
     synchronized (this) {
       if (done) return;
       done = true;
@@ -361,7 +361,7 @@ internal class CollectListAsyncSubscriber<T> implements Subscriber<T> {
   }
 
   @Override
-  public void onComplete() {
+  void onComplete() {
     ArrayList<T> out;
     synchronized (this) {
       if (done) return;
@@ -384,13 +384,13 @@ internal class FirstAsyncSubscriber<T> implements Subscriber<T> {
   }
 
   @Override
-  public void onSubscribe(Subscription subscription) {
+  void onSubscribe(Subscription subscription) {
     this.sub = subscription;
     subscription.request(1ul);
   }
 
   @Override
-  public void onNext(T item) {
+  void onNext(T item) {
     Subscription s = null;
     synchronized (this) {
       if (done) return;
@@ -403,7 +403,7 @@ internal class FirstAsyncSubscriber<T> implements Subscriber<T> {
   }
 
   @Override
-  public void onError(Throwable error) {
+  void onError(Throwable error) {
     synchronized (this) {
       if (done) return;
       done = true;
@@ -412,7 +412,7 @@ internal class FirstAsyncSubscriber<T> implements Subscriber<T> {
   }
 
   @Override
-  public void onComplete() {
+  void onComplete() {
     synchronized (this) {
       if (done) return;
       done = true;
@@ -436,13 +436,13 @@ internal class SingleAsyncSubscriber<T> implements Subscriber<T> {
   }
 
   @Override
-  public void onSubscribe(Subscription subscription) {
+  void onSubscribe(Subscription subscription) {
     this.sub = subscription;
     subscription.request(2ul);
   }
 
   @Override
-  public void onNext(T item) {
+  void onNext(T item) {
     Subscription s = null;
     boolean tooMany = false;
     synchronized (this) {
@@ -464,7 +464,7 @@ internal class SingleAsyncSubscriber<T> implements Subscriber<T> {
   }
 
   @Override
-  public void onError(Throwable error) {
+  void onError(Throwable error) {
     synchronized (this) {
       if (done) return;
       done = true;
@@ -473,7 +473,7 @@ internal class SingleAsyncSubscriber<T> implements Subscriber<T> {
   }
 
   @Override
-  public void onComplete() {
+  void onComplete() {
     boolean present = false;
     T out;
     synchronized (this) {
@@ -506,13 +506,13 @@ internal class FoldAsyncSubscriber<T, R> implements Subscriber<T> {
   }
 
   @Override
-  public void onSubscribe(Subscription subscription) {
+  void onSubscribe(Subscription subscription) {
     this.sub = subscription;
     subscription.request(UNBOUNDED_DEMAND);
   }
 
   @Override
-  public void onNext(T item) {
+  void onNext(T item) {
     synchronized (this) {
       if (done) return;
     }
@@ -535,7 +535,7 @@ internal class FoldAsyncSubscriber<T, R> implements Subscriber<T> {
   }
 
   @Override
-  public void onError(Throwable error) {
+  void onError(Throwable error) {
     synchronized (this) {
       if (done) return;
       done = true;
@@ -544,7 +544,7 @@ internal class FoldAsyncSubscriber<T, R> implements Subscriber<T> {
   }
 
   @Override
-  public void onComplete() {
+  void onComplete() {
     R out;
     synchronized (this) {
       if (done) return;
@@ -572,13 +572,13 @@ internal class ReduceAsyncSubscriber<T> implements Subscriber<T> {
   }
 
   @Override
-  public void onSubscribe(Subscription subscription) {
+  void onSubscribe(Subscription subscription) {
     this.sub = subscription;
     subscription.request(UNBOUNDED_DEMAND);
   }
 
   @Override
-  public void onNext(T item) {
+  void onNext(T item) {
     synchronized (this) {
       if (done) return;
       if (!hasAcc) {
@@ -606,7 +606,7 @@ internal class ReduceAsyncSubscriber<T> implements Subscriber<T> {
   }
 
   @Override
-  public void onError(Throwable error) {
+  void onError(Throwable error) {
     synchronized (this) {
       if (done) return;
       done = true;
@@ -615,7 +615,7 @@ internal class ReduceAsyncSubscriber<T> implements Subscriber<T> {
   }
 
   @Override
-  public void onComplete() {
+  void onComplete() {
     boolean present = false;
     T out;
     synchronized (this) {
@@ -642,13 +642,13 @@ internal class ForEachAsyncSubscriber<T> implements Subscriber<T> {
   }
 
   @Override
-  public void onSubscribe(Subscription subscription) {
+  void onSubscribe(Subscription subscription) {
     this.sub = subscription;
     subscription.request(UNBOUNDED_DEMAND);
   }
 
   @Override
-  public void onNext(T item) {
+  void onNext(T item) {
     synchronized (this) {
       if (done) return;
     }
@@ -668,7 +668,7 @@ internal class ForEachAsyncSubscriber<T> implements Subscriber<T> {
   }
 
   @Override
-  public void onError(Throwable error) {
+  void onError(Throwable error) {
     synchronized (this) {
       if (done) return;
       done = true;
@@ -677,7 +677,7 @@ internal class ForEachAsyncSubscriber<T> implements Subscriber<T> {
   }
 
   @Override
-  public void onComplete() {
+  void onComplete() {
     synchronized (this) {
       if (done) return;
       done = true;
@@ -706,7 +706,7 @@ internal class PromiseSubscription<T> implements Subscription {
   }
 
   @Override
-  public void request(ulong n) {
+  void request(ulong n) {
     if (n == 0ul) {
       cancel();
       downstream.onError(new IllegalArgumentException("Reactive Streams Rule 3.9: request(n) requires n > 0"));
@@ -756,7 +756,7 @@ internal class PromiseSubscription<T> implements Subscription {
   }
 
   @Override
-  public void cancel() {
+  void cancel() {
     TaskHandle<Unit> h = null;
     synchronized (this) {
       if (cancelled) return;
@@ -780,7 +780,7 @@ internal class PromisePublisher<T> implements Publisher<T> {
   }
 
   @Override
-  public void subscribe(Subscriber<T> subscriber) {
+  void subscribe(Subscriber<T> subscriber) {
     if (subscriber == null) throw new NullPointerException("subscriber must not be null.");
     subscriber.onSubscribe(new PromiseSubscription<T>(runtime, promise, subscriber));
   }
@@ -794,7 +794,7 @@ internal class PromisePublisher<T> implements Publisher<T> {
  * @return A `Flow<T>` applying this stage.
  * @throws NullPointerException If promise must not be null.
  */
-public <T> Flow<T> flow_from_promise(Promise<T> promise) {
+<T> Flow<T> flow_from_promise(Promise<T> promise) {
   if (promise == null) throw new NullPointerException("promise must not be null.");
   return new Flow<T>(new PromisePublisher<T>(null, promise));
 }
@@ -808,7 +808,7 @@ public <T> Flow<T> flow_from_promise(Promise<T> promise) {
  * @return A `Flow<T>` applying this stage.
  * @throws NullPointerException If runtime must not be null.
  */
-public <T> Flow<T> flow_from_promise(AsyncRuntime runtime, Promise<T> promise) {
+<T> Flow<T> flow_from_promise(AsyncRuntime runtime, Promise<T> promise) {
   if (runtime == null) throw new NullPointerException("runtime must not be null.");
   if (promise == null) throw new NullPointerException("promise must not be null.");
   return new Flow<T>(new PromisePublisher<T>(runtime, promise));

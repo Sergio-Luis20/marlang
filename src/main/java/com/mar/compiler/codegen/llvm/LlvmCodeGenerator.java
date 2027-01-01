@@ -645,7 +645,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             } else {
                 String linkage = (sym.isModulePrivate() && model.moduleId().isAnonymous()) ? "internal " : "";
                 String constInit = (sym.isConst() && !sym.modifiers().contains(TokenType.KW_VOLATILE))
-                        ? tryFormatPrimitiveStaticConst(sym.type(), declarator.initializer())
+                        ? tryFormatStaticConst(sym.type(), declarator.initializer())
                         : null;
                 if (constInit != null) {
                     constantInitializedGlobals.add(sym);
@@ -4883,7 +4883,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             staticFieldAddresses.put(field, llvmName);
             boolean isPriv = (field.isPrivate() || owner.modifiers().contains(TokenType.KW_PRIVATE)) && model.moduleId().isAnonymous();
             String constInit = field.isConst()
-                    ? tryFormatPrimitiveStaticConst(field.type(), staticInitializers.get(field))
+                    ? tryFormatStaticConst(field.type(), staticInitializers.get(field))
                     : null;
             if (constInit != null) {
                 constantInitializedStaticFields.add(field);
@@ -5002,6 +5002,19 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             fn.emitTerminator("ret void");
         }
         module.addFunction(fn);
+    }
+
+    private String tryFormatStaticConst(SemanticType fieldType, Expression initExpr) {
+        if (initExpr instanceof CallExpression callExpr) {
+            Optional<Symbol> symOpt = model.getSymbol(callExpr);
+            if (symOpt.isPresent() && symOpt.get() instanceof FunctionSymbol fnSym && fnSym.isIntrinsic()) {
+                String embedConst = intrinsicGen.tryFormatStaticConstEmbed(callExpr, fnSym, fieldType);
+                if (embedConst != null) {
+                    return embedConst;
+                }
+            }
+        }
+        return tryFormatPrimitiveStaticConst(fieldType, initExpr);
     }
 
     private String tryFormatPrimitiveStaticConst(SemanticType fieldType, Expression initExpr) {

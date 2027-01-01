@@ -51,7 +51,7 @@ private const ubyte[32] TLS_HRR_RANDOM = {
  *
  * @since 0.1.6
  */
-public enum TlsCipherSuite : ushort {
+enum TlsCipherSuite : ushort {
   /** AES-128-GCM with SHA-256 (`0x1301`). */
   TLS_AES_128_GCM_SHA256       = 0x1301,
   /** AES-256-GCM with SHA-384 (`0x1302`). */
@@ -65,7 +65,7 @@ public enum TlsCipherSuite : ushort {
  *
  * @since 0.1.6
  */
-public enum TlsNamedGroup : ushort {
+enum TlsNamedGroup : ushort {
   /** NIST P-256 / secp256r1 (`0x0017`). */
   SECP256R1 = 0x0017,
   /** Curve25519 / X25519 (`0x001D`). */
@@ -111,7 +111,7 @@ private Maybe<TlsNamedGroup> tls_group_from_u16(ushort code) {
  * @throws TlsException If tLS 1.3 HKDF label or context exceeds 255 bytes.
  * @since 0.1.6
  */
-public ubyte[] tls13_hkdf_expand_label(
+ubyte[] tls13_hkdf_expand_label(
     HashAlgorithm alg,
     Slice<const ubyte> secret,
     string label,
@@ -145,7 +145,7 @@ public ubyte[] tls13_hkdf_expand_label(
  * @return The resulting `ubyte[]` value.
  * @since 0.1.6
  */
-public ubyte[] tls13_derive_secret(
+ubyte[] tls13_derive_secret(
     HashAlgorithm alg,
     Slice<const ubyte> secret,
     string label,
@@ -236,15 +236,15 @@ private void tls_send_plaintext_record(TcpStream sock, ubyte contentType, ushort
 // ==================== TLS 1.3 Record Traffic Cipher State ====================
 
 private struct TlsPlainRecord {
-  public ubyte contentType;
-  public ubyte[] payload;
+  ubyte contentType;
+  ubyte[] payload;
 
-  public TlsPlainRecord() {
+  TlsPlainRecord() {
     this.contentType = 0;
     this.payload = new ubyte[0];
   }
 
-  public TlsPlainRecord(ubyte contentType, ubyte[] payload) {
+  TlsPlainRecord(ubyte contentType, ubyte[] payload) {
     this.contentType = contentType;
     this.payload = payload;
   }
@@ -258,7 +258,7 @@ private class TlsTrafficState {
   private AesGcm aesGcm;
   private ChaCha20Poly1305 chacha;
 
-  public TlsTrafficState(TlsCipherSuite suite, Slice<const ubyte> trafficSecret) {
+  TlsTrafficState(TlsCipherSuite suite, Slice<const ubyte> trafficSecret) {
     this.suite = suite;
     this.secret = new ubyte[trafficSecret.length];
     if (trafficSecret.length > 0) {
@@ -290,7 +290,7 @@ private class TlsTrafficState {
     seq = 0;
   }
 
-  public void updateTrafficSecret() {
+  void updateTrafficSecret() {
     HashAlgorithm alg = tls_suite_hash(suite);
     ulong hLen = tls_suite_hash_len(suite);
     ubyte[] nextSecret = tls13_hkdf_expand_label(alg, secret, "traffic upd", new ubyte[0], hLen);
@@ -308,7 +308,7 @@ private class TlsTrafficState {
     }
   }
 
-  public ubyte[] encryptRecord(ubyte innerType, Slice<const ubyte> payload) {
+  ubyte[] encryptRecord(ubyte innerType, Slice<const ubyte> payload) {
     if (seq == ulong.MAX_VALUE) {
       throw new TlsException("TLS 1.3 sequence number overflow");
     }
@@ -335,7 +335,7 @@ private class TlsTrafficState {
     return rec;
   }
 
-  public TlsPlainRecord decryptRecord(Slice<const ubyte> hdr5, Slice<const ubyte> ctAndTag) {
+  TlsPlainRecord decryptRecord(Slice<const ubyte> hdr5, Slice<const ubyte> ctAndTag) {
     if (ctAndTag.length < 17) {
       throw new TlsException("TLS 1.3 encrypted record too short", 50);
     }
@@ -372,7 +372,7 @@ private class TlsTrafficState {
     return TlsPlainRecord(innerType, content);
   }
 
-  public void wipe() {
+  void wipe() {
     secure_zero(secret);
     secure_zero(&iv[0], 12);
     if (aesGcm != null) { aesGcm.wipe(); aesGcm = null; }
@@ -393,7 +393,7 @@ private class TlsTrafficState {
  * @see TrustStore
  * @since 0.1.6
  */
-public class TlsConfig {
+class TlsConfig {
   internal TrustStore trustStoreVal;
   internal boolean verifyCertVal;
   internal boolean verifyHostVal;
@@ -406,7 +406,7 @@ public class TlsConfig {
   /**
    * Constructs a new `TlsConfig` instance.
    */
-  public TlsConfig() {
+  TlsConfig() {
     this.trustStoreVal = null;
     this.verifyCertVal = true;
     this.verifyHostVal = true;
@@ -429,7 +429,7 @@ public class TlsConfig {
    *
    * @return The resulting `TlsConfig` value.
    */
-  public static TlsConfig defaultConfig() {
+  static TlsConfig defaultConfig() {
     return new TlsConfig();
   }
 
@@ -439,7 +439,7 @@ public class TlsConfig {
    * @param store The store (`TrustStore`).
    * @return The resulting `TlsConfig` value.
    */
-  public TlsConfig withTrustStore(TrustStore store) {
+  TlsConfig withTrustStore(TrustStore store) {
     this.trustStoreVal = store;
     return this;
   }
@@ -450,7 +450,7 @@ public class TlsConfig {
    * @param verify The verify (`boolean`).
    * @return The resulting `TlsConfig` value.
    */
-  public TlsConfig withVerifyCertificate(boolean verify) {
+  TlsConfig withVerifyCertificate(boolean verify) {
     this.verifyCertVal = verify;
     return this;
   }
@@ -461,7 +461,7 @@ public class TlsConfig {
    * @param verify The verify (`boolean`).
    * @return The resulting `TlsConfig` value.
    */
-  public TlsConfig withVerifyHostname(boolean verify) {
+  TlsConfig withVerifyHostname(boolean verify) {
     this.verifyHostVal = verify;
     return this;
   }
@@ -472,7 +472,7 @@ public class TlsConfig {
    * @param protocols The protocols (`string[]`).
    * @return The resulting `TlsConfig` value.
    */
-  public TlsConfig withAlpn(string[] protocols) {
+  TlsConfig withAlpn(string[] protocols) {
     this.alpnList = protocols;
     return this;
   }
@@ -483,7 +483,7 @@ public class TlsConfig {
    * @param timeout Maximum duration to wait before timing out.
    * @return The resulting `TlsConfig` value.
    */
-  public TlsConfig withConnectTimeout(Duration timeout) {
+  TlsConfig withConnectTimeout(Duration timeout) {
     this.timeoutVal = timeout;
     return this;
   }
@@ -495,7 +495,7 @@ public class TlsConfig {
    * @return The resulting `TlsConfig` value.
    * @throws IllegalArgumentException If tlsConfig requires at least one cipher suite.
    */
-  public TlsConfig withCipherSuites(TlsCipherSuite[] suites) {
+  TlsConfig withCipherSuites(TlsCipherSuite[] suites) {
     if (suites.length == 0) {
       throw new IllegalArgumentException("TlsConfig requires at least one cipher suite");
     }
@@ -510,7 +510,7 @@ public class TlsConfig {
    * @return The resulting `TlsConfig` value.
    * @throws IllegalArgumentException If tlsConfig requires at least one named group.
    */
-  public TlsConfig withNamedGroups(TlsNamedGroup[] groups) {
+  TlsConfig withNamedGroups(TlsNamedGroup[] groups) {
     if (groups.length == 0) {
       throw new IllegalArgumentException("TlsConfig requires at least one named group");
     }
@@ -524,7 +524,7 @@ public class TlsConfig {
    * @param utcEpochSeconds The utc epoch seconds (`long`).
    * @return The resulting `TlsConfig` value.
    */
-  public TlsConfig withVerifyTimeEpoch(long utcEpochSeconds) {
+  TlsConfig withVerifyTimeEpoch(long utcEpochSeconds) {
     this.verifyEpochVal = utcEpochSeconds;
     return this;
   }
@@ -537,7 +537,7 @@ public class TlsConfig {
  * @see TlsStream
  * @since 0.1.6
  */
-public class TlsServerIdentity {
+class TlsServerIdentity {
   internal X509Certificate[] certChain;
   internal X509KeyAlgorithm keyAlg;
   internal ubyte[] ecPrivBytes;
@@ -566,7 +566,7 @@ public class TlsServerIdentity {
    * @return The resulting `TlsServerIdentity` value.
    * @throws IllegalArgumentException If ed25519 seed must be 32 bytes.
    */
-  public static TlsServerIdentity fromEd25519(X509Certificate[] chain, Slice<const ubyte> seed32) {
+  static TlsServerIdentity fromEd25519(X509Certificate[] chain, Slice<const ubyte> seed32) {
     if (seed32.length != 32) throw new IllegalArgumentException("Ed25519 seed must be 32 bytes");
     ubyte[] copy = new ubyte[32];
     mem.copy((void*) copy.buffer, (const void*) seed32.buffer, 32);
@@ -581,7 +581,7 @@ public class TlsServerIdentity {
    * @return The resulting `TlsServerIdentity` value.
    * @throws IllegalArgumentException If p-256 private key must be 32 bytes.
    */
-  public static TlsServerIdentity fromP256(X509Certificate[] chain, Slice<const ubyte> privateKey32) {
+  static TlsServerIdentity fromP256(X509Certificate[] chain, Slice<const ubyte> privateKey32) {
     if (privateKey32.length != 32) throw new IllegalArgumentException("P-256 private key must be 32 bytes");
     ubyte[] copy = new ubyte[32];
     mem.copy((void*) copy.buffer, (const void*) privateKey32.buffer, 32);
@@ -596,7 +596,7 @@ public class TlsServerIdentity {
    * @return The resulting `TlsServerIdentity` value.
    * @throws NullPointerException If privateKey must not be null.
    */
-  public static TlsServerIdentity fromRsa(X509Certificate[] chain, RsaPrivateKey privateKey) {
+  static TlsServerIdentity fromRsa(X509Certificate[] chain, RsaPrivateKey privateKey) {
     if (privateKey == null) throw new NullPointerException("privateKey must not be null.");
     return new TlsServerIdentity(chain, X509KeyAlgorithm.RSA, new ubyte[0], privateKey);
   }
@@ -609,7 +609,7 @@ public class TlsServerIdentity {
  * @see TlsStream
  * @since 0.1.6
  */
-public class TlsServerConfig {
+class TlsServerConfig {
   internal TlsServerIdentity identityVal;
   internal string[] alpnList;
   internal TlsCipherSuite[] suitesList;
@@ -620,7 +620,7 @@ public class TlsServerConfig {
    * @param identity Initial accumulator / identity value.
    * @throws NullPointerException If identity must not be null.
    */
-  public TlsServerConfig(TlsServerIdentity identity) {
+  TlsServerConfig(TlsServerIdentity identity) {
     if (identity == null) throw new NullPointerException("identity must not be null.");
     this.identityVal = identity;
     this.alpnList = new string[0];
@@ -637,7 +637,7 @@ public class TlsServerConfig {
    * @param protocols The protocols (`string[]`).
    * @return The resulting `TlsServerConfig` value.
    */
-  public TlsServerConfig withAlpn(string[] protocols) {
+  TlsServerConfig withAlpn(string[] protocols) {
     this.alpnList = protocols;
     return this;
   }
@@ -649,7 +649,7 @@ public class TlsServerConfig {
    * @return The resulting `TlsServerConfig` value.
    * @throws IllegalArgumentException If tlsServerConfig requires at least one cipher suite.
    */
-  public TlsServerConfig withCipherSuites(TlsCipherSuite[] suites) {
+  TlsServerConfig withCipherSuites(TlsCipherSuite[] suites) {
     if (suites.length == 0) throw new IllegalArgumentException("TlsServerConfig requires at least one cipher suite");
     this.suitesList = suites;
     return this;
@@ -661,7 +661,7 @@ public class TlsServerConfig {
 private class TlsInputStream extends InputStream {
   private TlsStream owner;
 
-  public TlsInputStream(TlsStream owner) {
+  TlsInputStream(TlsStream owner) {
     super(-1);
     this.ownsFd = false;
     this.owner = owner;
@@ -675,7 +675,7 @@ private class TlsInputStream extends InputStream {
   }
 
   @Override
-  public ulong available {
+  ulong available {
     get {
       ensureOpen();
       return owner.bufferedReadableBytes();
@@ -683,7 +683,7 @@ private class TlsInputStream extends InputStream {
   }
 
   @Override
-  public synchronized ulong read(byte* ptr, ulong offset, ulong length) {
+  synchronized ulong read(byte* ptr, ulong offset, ulong length) {
     ensureOpen();
     if (length == 0) return 0;
     if (ptr == null) throw new IllegalArgumentException("Destination buffer pointer cannot be null");
@@ -691,7 +691,7 @@ private class TlsInputStream extends InputStream {
   }
 
   @Override
-  public synchronized ubyte? readByte() {
+  synchronized ubyte? readByte() {
     ensureOpen();
     ubyte b = 0;
     ulong n = owner.readRaw(&b, 1);
@@ -700,7 +700,7 @@ private class TlsInputStream extends InputStream {
   }
 
   @Override
-  public synchronized void close() {
+  synchronized void close() {
     closed = true;
   }
 }
@@ -708,7 +708,7 @@ private class TlsInputStream extends InputStream {
 private class TlsOutputStream extends OutputStream {
   private TlsStream owner;
 
-  public TlsOutputStream(TlsStream owner) {
+  TlsOutputStream(TlsStream owner) {
     super(-1);
     this.ownsFd = false;
     this.owner = owner;
@@ -722,7 +722,7 @@ private class TlsOutputStream extends OutputStream {
   }
 
   @Override
-  public synchronized ulong write(const byte* ptr, ulong offset, ulong length) {
+  synchronized ulong write(const byte* ptr, ulong offset, ulong length) {
     ensureOpen();
     if (length == 0) return 0;
     if (ptr == null) throw new IllegalArgumentException("Source buffer pointer cannot be null");
@@ -730,18 +730,18 @@ private class TlsOutputStream extends OutputStream {
   }
 
   @Override
-  public synchronized void writeByte(ubyte value) {
+  synchronized void writeByte(ubyte value) {
     ensureOpen();
     owner.writeRaw(&value, 1);
   }
 
   @Override
-  public synchronized void flush() {
+  synchronized void flush() {
     ensureOpen();
   }
 
   @Override
-  public synchronized void close() {
+  synchronized void close() {
     closed = true;
   }
 }
@@ -749,17 +749,17 @@ private class TlsOutputStream extends OutputStream {
 // ==================== TlsStream (RFC 8446 Client & Server) ====================
 
 private struct TlsHsMessage {
-  public ubyte msgType;
-  public ubyte[] body;
-  public ubyte[] raw;
+  ubyte msgType;
+  ubyte[] body;
+  ubyte[] raw;
 
-  public TlsHsMessage() {
+  TlsHsMessage() {
     this.msgType = 0;
     this.body = new ubyte[0];
     this.raw = new ubyte[0];
   }
 
-  public TlsHsMessage(ubyte msgType, ubyte[] body, ubyte[] raw) {
+  TlsHsMessage(ubyte msgType, ubyte[] body, ubyte[] raw) {
     this.msgType = msgType;
     this.body = body;
     this.raw = raw;
@@ -784,7 +784,7 @@ private struct TlsHsMessage {
  * @see TcpStream
  * @since 0.1.6
  */
-public class TlsStream implements Closeable {
+class TlsStream implements Closeable {
   private TcpStream sock;
   private boolean isClientMode;
   private string serverNameVal;
@@ -860,7 +860,7 @@ public class TlsStream implements Closeable {
    * @param port TCP/UDP port number.
    * @return The resulting `TlsStream` value.
    */
-  public static TlsStream connect(string host, ushort port) {
+  static TlsStream connect(string host, ushort port) {
     return connect(host, port, TlsConfig.defaultConfig());
   }
 
@@ -872,7 +872,7 @@ public class TlsStream implements Closeable {
    * @param config The config (`TlsConfig`).
    * @return The resulting `TlsStream` value.
    */
-  public static TlsStream connect(string host, ushort port, TlsConfig config) {
+  static TlsStream connect(string host, ushort port, TlsConfig config) {
     TlsConfig cfg = config != null ? config : TlsConfig.defaultConfig();
     TcpStream tcp = cfg.timeoutVal != null
       ? TcpStream.connect(host, port, cfg.timeoutVal!)
@@ -892,7 +892,7 @@ public class TlsStream implements Closeable {
    * @param serverName The server name (`string`).
    * @return The resulting `TlsStream` value.
    */
-  public static TlsStream wrapClient(TcpStream socket, string serverName) {
+  static TlsStream wrapClient(TcpStream socket, string serverName) {
     return wrapClient(socket, serverName, TlsConfig.defaultConfig());
   }
 
@@ -904,7 +904,7 @@ public class TlsStream implements Closeable {
    * @param config The config (`TlsConfig`).
    * @return The resulting `TlsStream` value.
    */
-  public static TlsStream wrapClient(TcpStream socket, string serverName, TlsConfig config) {
+  static TlsStream wrapClient(TcpStream socket, string serverName, TlsConfig config) {
     TlsStream tls = createClient(socket, serverName, config);
     tls.handshake();
     return tls;
@@ -917,7 +917,7 @@ public class TlsStream implements Closeable {
    * @param config The config (`TlsServerConfig`).
    * @return The resulting `TlsStream` value.
    */
-  public static TlsStream wrapServer(TcpStream socket, TlsServerConfig config) {
+  static TlsStream wrapServer(TcpStream socket, TlsServerConfig config) {
     TlsStream tls = createServer(socket, config);
     tls.handshake();
     return tls;
@@ -933,7 +933,7 @@ public class TlsStream implements Closeable {
    * @param config The config (`TlsConfig`).
    * @return The resulting `TlsStream` value.
    */
-  public static TlsStream createClient(TcpStream socket, string serverName, TlsConfig config) {
+  static TlsStream createClient(TcpStream socket, string serverName, TlsConfig config) {
     TlsConfig cfg = config != null ? config : TlsConfig.defaultConfig();
     return new TlsStream(socket, true, serverName, cfg, null);
   }
@@ -947,26 +947,26 @@ public class TlsStream implements Closeable {
    * @return The resulting `TlsStream` value.
    * @throws NullPointerException If tlsServerConfig cannot be null.
    */
-  public static TlsStream createServer(TcpStream socket, TlsServerConfig config) {
+  static TlsStream createServer(TcpStream socket, TlsServerConfig config) {
     if (config == null) throw new NullPointerException("TlsServerConfig cannot be null.");
     return new TlsStream(socket, false, "", null, config);
   }
 
   // ==================== Properties ====================
 
-  public TlsCipherSuite negotiatedCipherSuite => activeSuite;
-  public TlsNamedGroup negotiatedGroup => activeGroup;
-  public string negotiatedAlpn => negotiatedAlpnVal;
-  public X509Certificate[] peerCertificates => peerCertsVal;
-  public TcpStream underlyingSocket => sock;
-  public boolean isHandshakeComplete => handshakeDone;
-  public boolean isClosed => closed;
+  TlsCipherSuite negotiatedCipherSuite => activeSuite;
+  TlsNamedGroup negotiatedGroup => activeGroup;
+  string negotiatedAlpn => negotiatedAlpnVal;
+  X509Certificate[] peerCertificates => peerCertsVal;
+  TcpStream underlyingSocket => sock;
+  boolean isHandshakeComplete => handshakeDone;
+  boolean isClosed => closed;
 
   /** Returns a `mario.InputStream` view reading decrypted application bytes. */
-  public InputStream inputStream => new TlsInputStream(this);
+  InputStream inputStream => new TlsInputStream(this);
 
   /** Returns a `mario.OutputStream` view writing encrypted application bytes. */
-  public OutputStream outputStream => new TlsOutputStream(this);
+  OutputStream outputStream => new TlsOutputStream(this);
 
   internal ulong bufferedReadableBytes() {
     return appInBuf.length - appInPos;
@@ -1211,7 +1211,7 @@ public class TlsStream implements Closeable {
    *
    * @throws TlsException If writeClientHello() is only valid on TLS clients.
    */
-  public void writeClientHello() {
+  void writeClientHello() {
     if (!isClientMode) throw new TlsException("writeClientHello() is only valid on TLS clients");
     clientSessionId = secure_random_bytes(32);
 
@@ -1261,7 +1261,7 @@ public class TlsStream implements Closeable {
    *
    * @throws TlsException If readServerFlightAndSendFinished() is only valid on TLS clients.
    */
-  public void readServerFlightAndSendFinished() {
+  void readServerFlightAndSendFinished() {
     if (!isClientMode) throw new TlsException("readServerFlightAndSendFinished() is only valid on TLS clients");
 
     ubyte[] serverKeyShare = new ubyte[0];
@@ -1588,7 +1588,7 @@ public class TlsStream implements Closeable {
    *
    * @throws TlsException If acceptClientHelloAndSendServerFlight() is only valid on TLS servers.
    */
-  public void acceptClientHelloAndSendServerFlight() {
+  void acceptClientHelloAndSendServerFlight() {
     if (isClientMode) throw new TlsException("acceptClientHelloAndSendServerFlight() is only valid on TLS servers");
 
     TlsHsMessage ch = readHandshakeMessage(false);
@@ -1862,7 +1862,7 @@ public class TlsStream implements Closeable {
    *
    * @throws TlsException If readClientFinished() is only valid on TLS servers.
    */
-  public void readClientFinished() {
+  void readClientFinished() {
     if (isClientMode) throw new TlsException("readClientFinished() is only valid on TLS servers");
 
     TlsHsMessage cf = readHandshakeMessage(true);
@@ -1887,7 +1887,7 @@ public class TlsStream implements Closeable {
   }
 
   /** Performs the full synchronous TLS 1.3 handshake (client or server). */
-  public void handshake() {
+  void handshake() {
     if (handshakeDone) return;
     if (isClientMode) {
       writeClientHello();
@@ -1987,7 +1987,7 @@ public class TlsStream implements Closeable {
    * @param buffer Target buffer.
    * @return The resulting `ulong` value.
    */
-  public ulong read(Slice<ubyte> buffer) {
+  ulong read(Slice<ubyte> buffer) {
     if (buffer.length == 0) return 0;
     return readRaw(buffer.buffer, buffer.length);
   }
@@ -1997,7 +1997,7 @@ public class TlsStream implements Closeable {
    *
    * @return The resulting `ubyte[]` value.
    */
-  public ubyte[] readAllBytes() {
+  ubyte[] readAllBytes() {
     ArrayList<ubyte> out = new ArrayList<ubyte>(1024);
     ubyte[] chunk = new ubyte[4096];
     while (true) {
@@ -2014,7 +2014,7 @@ public class TlsStream implements Closeable {
    * @param data Input byte data.
    * @return The resulting `ulong` value.
    */
-  public ulong write(Slice<const ubyte> data) {
+  ulong write(Slice<const ubyte> data) {
     if (data.length == 0) return 0;
     return writeRaw(data.buffer, data.length);
   }
@@ -2025,13 +2025,13 @@ public class TlsStream implements Closeable {
    * @param text Input text string.
    * @return The resulting `ulong` value.
    */
-  public ulong write(string text) {
+  ulong write(string text) {
     return write(text.toBytes());
   }
 
   /** Sends TLS `close_notify`, wipes traffic keys, and closes the underlying `TcpStream`. */
   @Override
-  public synchronized void close() {
+  synchronized void close() {
     if (closed) return;
     closed = true;
     if (handshakeDone && !sock.isClosed) {

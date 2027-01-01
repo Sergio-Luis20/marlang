@@ -19,7 +19,7 @@ class SecureRandom implements Random {
   private ulong poolPos;
 
   /** Creates a new `SecureRandom` backed by the OS CSPRNG. */
-  public SecureRandom() {
+  SecureRandom() {
     this.poolPos = 256ul;
   }
 
@@ -31,7 +31,7 @@ class SecureRandom implements Random {
   }
 
   @Override
-  public synchronized ulong randULong() {
+  synchronized ulong randULong() {
     if (poolPos + 8ul > 256ul) {
       refillPool();
     }
@@ -48,7 +48,7 @@ class SecureRandom implements Random {
   }
 
   @Override
-  public synchronized void fillBytes(ubyte[] dest) {
+  synchronized void fillBytes(ubyte[] dest) {
     if (dest.length == 0ul) {
       return;
     }
@@ -58,7 +58,7 @@ class SecureRandom implements Random {
   }
 
   @Override
-  public synchronized void fillBytes(Slice<ubyte> dest) {
+  synchronized void fillBytes(Slice<ubyte> dest) {
     if (dest.length == 0ul) {
       return;
     }
@@ -68,7 +68,7 @@ class SecureRandom implements Random {
   }
 
   @Override
-  public synchronized void fillBytes(byte[] dest) {
+  synchronized void fillBytes(byte[] dest) {
     if (dest.length == 0ul) {
       return;
     }
@@ -78,7 +78,7 @@ class SecureRandom implements Random {
   }
 
   @Override
-  public synchronized void fillBytes(Slice<byte> dest) {
+  synchronized void fillBytes(Slice<byte> dest) {
     if (dest.length == 0ul) {
       return;
     }

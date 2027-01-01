@@ -8,35 +8,35 @@ private class ConcurrentHashSetIterator<T> implements Iterator<T> {
   }
 
   @Override
-  public boolean hasNext() {
+  boolean hasNext() {
     return inner.hasNext();
   }
 
   @UnsafeCall
   @Override
-  public boolean hasNext() {
+  boolean hasNext() {
     return inner.hasNext();
   }
 
   @Override
-  public T next() {
+  T next() {
     return inner.next().key;
   }
 
   @UnsafeCall
   @Override
-  public T next() {
+  T next() {
     return inner.next().key;
   }
 
   @Override
-  public void remove() {
+  void remove() {
     inner.remove();
   }
 
   @UnsafeCall
   @Override
-  public void remove() {
+  void remove() {
     inner.remove();
   }
 }
@@ -48,16 +48,16 @@ private class ConcurrentHashSetIterator<T> implements Iterator<T> {
  * @see Set
  * @since 0.1.6
  */
-public class ConcurrentHashSet<T> implements Set<T> {
+class ConcurrentHashSet<T> implements Set<T> {
   private ConcurrentHashMap<T, boolean> map;
 
   /** Approximate live element count. */
-  public ulong length => map.size();
+  ulong length => map.size();
 
   /**
    * Constructs a new `ConcurrentHashSet` instance.
    */
-  public ConcurrentHashSet() {
+  ConcurrentHashSet() {
     this.map = new ConcurrentHashMap<T, boolean>();
   }
 
@@ -66,7 +66,7 @@ public class ConcurrentHashSet<T> implements Set<T> {
    *
    * @param expectedElements The expected elements (`ulong`).
    */
-  public ConcurrentHashSet(ulong expectedElements) {
+  ConcurrentHashSet(ulong expectedElements) {
     this.map = new ConcurrentHashMap<T, boolean>(expectedElements);
   }
 
@@ -76,47 +76,47 @@ public class ConcurrentHashSet<T> implements Set<T> {
    * @param shardCount The shard count (`ulong`).
    * @param expectedElements The expected elements (`ulong`).
    */
-  public ConcurrentHashSet(ulong shardCount, ulong expectedElements) {
+  ConcurrentHashSet(ulong shardCount, ulong expectedElements) {
     this.map = new ConcurrentHashMap<T, boolean>(shardCount, expectedElements);
   }
 
   @Override
-  public ulong size() {
+  ulong size() {
     return map.size();
   }
 
   @Override
-  public boolean isEmpty() {
+  boolean isEmpty() {
     return map.isEmpty();
   }
 
   @Override
-  public boolean contains(T value) {
+  boolean contains(T value) {
     return map.containsKey(value);
   }
 
   @Override
-  public boolean add(T value) {
+  boolean add(T value) {
     return map.putIfAbsent(value, true);
   }
 
   @Override
-  public boolean remove(T value) {
+  boolean remove(T value) {
     return map.remove(value).isPresent;
   }
 
   @Override
-  public void clear() {
+  void clear() {
     map.clear();
   }
 
   @Override
-  public T[] toArray() {
+  T[] toArray() {
     return map.keys();
   }
 
   @Override
-  public Iterator<T> iterator() {
+  Iterator<T> iterator() {
     return new ConcurrentHashSetIterator<T>(map.iterator());
   }
 }

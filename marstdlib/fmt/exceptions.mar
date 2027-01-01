@@ -8,7 +8,7 @@ import parent fmt;
  * @since 0.1.7
  */
 class FormatException extends IllegalArgumentException {
-  public FormatException(string message) {
+  FormatException(string message) {
     super(message);
   }
 }

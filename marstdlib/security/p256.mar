@@ -3,23 +3,23 @@ import parent security;
 // ==================== 256-bit Constant-Time CIOS Montgomery Arithmetic ====================
 
 private struct U256 {
-  public ulong l0;
-  public ulong l1;
-  public ulong l2;
-  public ulong l3;
+  ulong l0;
+  ulong l1;
+  ulong l2;
+  ulong l3;
 
-  public U256() {
+  U256() {
     this.l0 = 0; this.l1 = 0; this.l2 = 0; this.l3 = 0;
   }
 
-  public U256(ulong l0, ulong l1, ulong l2, ulong l3) {
+  U256(ulong l0, ulong l1, ulong l2, ulong l3) {
     this.l0 = l0; this.l1 = l1; this.l2 = l2; this.l3 = l3;
   }
 }
 
 // Field modulus p = 2^256 - 2^224 + 2^192 + 2^96 - 1
 @Inline(InlineMode.ALWAYS) private U256 p256_p_limbs() { return U256(0xfffffffffffffffful, 0x00000000fffffffful, 0x0000000000000000ul, 0xffffffff00000001ul); }
-private const ulong P256_P_INV64 = 0x0000000000000001ul;
+private const ulong P256_P_INV64 = 0x0000000000000001;
 @Inline(InlineMode.ALWAYS) private U256 p256_p_rr()    { return U256(0x0000000000000003ul, 0xfffffffbfffffffful, 0xfffffffffffffffeul, 0x00000004fffffffdul); }
 @Inline(InlineMode.ALWAYS) private U256 p256_p_one()   { return U256(0x0000000000000001ul, 0xffffffff00000000ul, 0xfffffffffffffffful, 0x00000000fffffffeul); }
 @Inline(InlineMode.ALWAYS) private U256 p256_b_mont()  { return U256(0xd89cdf6229c4bddful, 0xacf005cd78843090ul, 0xe5a220abf7212ed6ul, 0xdc30061d04874834ul); }
@@ -117,7 +117,7 @@ private U256 u256_mont_mul(U256 a, U256 b, U256 modL, ulong inv64) {
 
   for (ulong i = 0; i < 4; i++) {
     ucent ai = (ucent) av[i];
-    ucent c = 0u128;
+    ucent c = 0;
     for (ulong j = 0; j < 4; j++) {
       ucent v = (ucent) t[j] + ai * (ucent) bv[j] + c;
       t[j] = (ulong) v;
@@ -203,17 +203,17 @@ private void u256_cswap(U256* a, U256* b, ulong cond) {
 // ==================== P-256 Complete Projective Point Arithmetic (RCB 2015) ====================
 
 private struct P256Point {
-  public U256 x;
-  public U256 y;
-  public U256 z;
+  U256 x;
+  U256 y;
+  U256 z;
 
-  public P256Point() {
+  P256Point() {
     this.x = U256();
     this.y = p256_p_one();
     this.z = U256();
   }
 
-  public P256Point(U256 x, U256 y, U256 z) {
+  P256Point(U256 x, U256 y, U256 z) {
     this.x = x; this.y = y; this.z = z;
   }
 }
@@ -410,16 +410,16 @@ private boolean p256_valid_scalar(const ubyte* scalarBe32) {
  * @see p256_ecdsa_sign
  * @since 0.1.6
  */
-public struct P256KeyPair {
+struct P256KeyPair {
   /** 32-byte big-endian private scalar in `[1, n-1]`. */
-  public ubyte[] privateKey;
+  ubyte[] privateKey;
   /** 65-byte SEC1 uncompressed public key (`0x04 || X || Y`). */
-  public ubyte[] publicKey;
+  ubyte[] publicKey;
 
   /**
    * Constructs a new `P256KeyPair` instance.
    */
-  public P256KeyPair() {
+  P256KeyPair() {
     this.privateKey = new ubyte[0];
     this.publicKey = new ubyte[0];
   }
@@ -430,7 +430,7 @@ public struct P256KeyPair {
    * @param privateKey The private key (`ubyte[]`).
    * @param publicKey The public key (`ubyte[]`).
    */
-  public P256KeyPair(ubyte[] privateKey, ubyte[] publicKey) {
+  P256KeyPair(ubyte[] privateKey, ubyte[] publicKey) {
     this.privateKey = privateKey;
     this.publicKey = publicKey;
   }
@@ -443,7 +443,7 @@ public struct P256KeyPair {
  * @return The resulting `ubyte[]` value.
  * @throws IllegalArgumentException If invalid P-256 private key scalar.
  */
-public ubyte[] p256_public_key(Slice<const ubyte> privateKey32) {
+ubyte[] p256_public_key(Slice<const ubyte> privateKey32) {
   if (privateKey32.length != 32 || !p256_valid_scalar(privateKey32.buffer)) {
     throw new IllegalArgumentException("Invalid P-256 private key scalar");
   }
@@ -455,7 +455,7 @@ public ubyte[] p256_public_key(Slice<const ubyte> privateKey32) {
  *
  * @return The resulting `P256KeyPair` value.
  */
-public P256KeyPair p256_generate_keypair() {
+P256KeyPair p256_generate_keypair() {
   while (true) {
     ubyte[] cand = secure_random_bytes(32);
     if (p256_valid_scalar(cand.buffer)) {
@@ -477,7 +477,7 @@ public P256KeyPair p256_generate_keypair() {
  * @return The resulting `ubyte[]` value.
  * @throws IllegalArgumentException If invalid P-256 private key scalar.
  */
-public ubyte[] p256_shared_secret(Slice<const ubyte> privateKey32, Slice<const ubyte> peerPublicKey) {
+ubyte[] p256_shared_secret(Slice<const ubyte> privateKey32, Slice<const ubyte> peerPublicKey) {
   if (privateKey32.length != 32 || !p256_valid_scalar(privateKey32.buffer)) {
     throw new IllegalArgumentException("Invalid P-256 private key scalar");
   }
@@ -506,16 +506,16 @@ public ubyte[] p256_shared_secret(Slice<const ubyte> privateKey32, Slice<const u
  * @see p256_ecdsa_verify
  * @since 0.1.6
  */
-public struct EcdsaSignature {
+struct EcdsaSignature {
   /** 32-byte big-endian `r` component. */
-  public ubyte[] r;
+  ubyte[] r;
   /** 32-byte big-endian `s` component. */
-  public ubyte[] s;
+  ubyte[] s;
 
   /**
    * Constructs a new `EcdsaSignature` instance.
    */
-  public EcdsaSignature() {
+  EcdsaSignature() {
     this.r = new ubyte[0];
     this.s = new ubyte[0];
   }
@@ -526,7 +526,7 @@ public struct EcdsaSignature {
    * @param r The r (`ubyte[]`).
    * @param s Input string.
    */
-  public EcdsaSignature(ubyte[] r, ubyte[] s) {
+  EcdsaSignature(ubyte[] r, ubyte[] s) {
     this.r = r;
     this.s = s;
   }
@@ -536,7 +536,7 @@ public struct EcdsaSignature {
    *
    * @return The resulting `ubyte[]` value.
    */
-  public ubyte[] toRaw64() {
+  ubyte[] toRaw64() {
     return bytes.bytes_concat(r, s);
   }
 
@@ -547,7 +547,7 @@ public struct EcdsaSignature {
    * @return The resulting `EcdsaSignature` value.
    * @throws IllegalArgumentException If an argument is invalid or out of range.
    */
-  public static EcdsaSignature fromRaw64(Slice<const ubyte> raw64) {
+  static EcdsaSignature fromRaw64(Slice<const ubyte> raw64) {
     if (raw64.length != 64) {
       throw new IllegalArgumentException("Raw P-256 ECDSA signature must be 64 bytes (got \{raw64.length})");
     }
@@ -563,7 +563,7 @@ public struct EcdsaSignature {
    *
    * @return The resulting `ubyte[]` value.
    */
-  public ubyte[] toDer() {
+  ubyte[] toDer() {
     ubyte[] rDer = BigInt.fromUnsignedBytesBE(r).toSignedBytesBE();
     ubyte[] sDer = BigInt.fromUnsignedBytesBE(s).toSignedBytesBE();
     ulong innerLen = 2 + rDer.length + 2 + sDer.length;
@@ -587,7 +587,7 @@ public struct EcdsaSignature {
    * @param der The der (`Slice<const ubyte>`).
    * @return A `Maybe<EcdsaSignature>` containing the result if present, or `Maybe.none()` otherwise.
    */
-  public static Maybe<EcdsaSignature> tryFromDer(Slice<const ubyte> der) {
+  static Maybe<EcdsaSignature> tryFromDer(Slice<const ubyte> der) {
     if (der.length < 8 || der.buffer[0] != 0x30) {
       return Maybe<EcdsaSignature>.none();
     }
@@ -632,7 +632,7 @@ public struct EcdsaSignature {
    * @return The resulting `EcdsaSignature` value.
    * @throws IllegalArgumentException If malformed DER ECDSA signature.
    */
-  public static EcdsaSignature fromDer(Slice<const ubyte> der) {
+  static EcdsaSignature fromDer(Slice<const ubyte> der) {
     Maybe<EcdsaSignature> parsed = tryFromDer(der);
     if (!parsed.isPresent) {
       throw new IllegalArgumentException("Malformed DER ECDSA signature");
@@ -707,7 +707,7 @@ private ubyte[] rfc6979_generate_k_p256(Slice<const ubyte> privBe32, Slice<const
  * @throws IllegalArgumentException If invalid P-256 private key scalar.
  * @throws SecurityException If degenerate ECDSA signature component.
  */
-public EcdsaSignature p256_ecdsa_sign_digest(Slice<const ubyte> privateKey32, Slice<const ubyte> digest32) {
+EcdsaSignature p256_ecdsa_sign_digest(Slice<const ubyte> privateKey32, Slice<const ubyte> digest32) {
   if (privateKey32.length != 32 || !p256_valid_scalar(privateKey32.buffer)) {
     throw new IllegalArgumentException("Invalid P-256 private key scalar");
   }
@@ -746,7 +746,7 @@ public EcdsaSignature p256_ecdsa_sign_digest(Slice<const ubyte> privateKey32, Sl
  * @param message Human-readable error message.
  * @return The resulting `EcdsaSignature` value.
  */
-public EcdsaSignature p256_ecdsa_sign(Slice<const ubyte> privateKey32, Slice<const ubyte> message) {
+EcdsaSignature p256_ecdsa_sign(Slice<const ubyte> privateKey32, Slice<const ubyte> message) {
   return p256_ecdsa_sign_digest(privateKey32, sha256(message));
 }
 
@@ -758,7 +758,7 @@ public EcdsaSignature p256_ecdsa_sign(Slice<const ubyte> privateKey32, Slice<con
  * @param sig The sig (`EcdsaSignature`).
  * @return `true` if the operation succeeded or matched, `false` otherwise.
  */
-public boolean p256_ecdsa_verify_digest(Slice<const ubyte> publicKey, Slice<const ubyte> digest32, EcdsaSignature sig) {
+boolean p256_ecdsa_verify_digest(Slice<const ubyte> publicKey, Slice<const ubyte> digest32, EcdsaSignature sig) {
   if (digest32.length != 32 || sig.r.length != 32 || sig.s.length != 32) {
     return false;
   }
@@ -809,7 +809,7 @@ public boolean p256_ecdsa_verify_digest(Slice<const ubyte> publicKey, Slice<cons
  * @param sig The sig (`EcdsaSignature`).
  * @return `true` if the operation succeeded or matched, `false` otherwise.
  */
-public boolean p256_ecdsa_verify(Slice<const ubyte> publicKey, Slice<const ubyte> message, EcdsaSignature sig) {
+boolean p256_ecdsa_verify(Slice<const ubyte> publicKey, Slice<const ubyte> message, EcdsaSignature sig) {
   return p256_ecdsa_verify_digest(publicKey, sha256(message), sig);
 }
 
@@ -821,7 +821,7 @@ public boolean p256_ecdsa_verify(Slice<const ubyte> publicKey, Slice<const ubyte
  * @param derSig The der sig (`Slice<const ubyte>`).
  * @return `true` if the operation succeeded or matched, `false` otherwise.
  */
-public boolean p256_ecdsa_verify_der(Slice<const ubyte> publicKey, Slice<const ubyte> message, Slice<const ubyte> derSig) {
+boolean p256_ecdsa_verify_der(Slice<const ubyte> publicKey, Slice<const ubyte> message, Slice<const ubyte> derSig) {
   Maybe<EcdsaSignature> parsed = EcdsaSignature.tryFromDer(derSig);
   if (!parsed.isPresent) {
     return false;

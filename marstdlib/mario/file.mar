@@ -6,7 +6,7 @@ import parent mario;
  *
  * @since 0.1.0
  */
-public enum FileOpenMode {
+enum FileOpenMode {
   /** Create if missing, or truncate existing contents to 0 bytes (default). */
   TRUNCATE,
   /** Create if missing, and append all writes to the end of the file. */
@@ -20,7 +20,7 @@ public enum FileOpenMode {
  *
  * @since 0.1.0
  */
-public enum SeekOrigin {
+enum SeekOrigin {
   /** Seek relative to the start of the file (`SEEK_SET`). */
   START,
   /** Seek relative to the current cursor position (`SEEK_CUR`). */
@@ -37,14 +37,14 @@ public enum SeekOrigin {
  * @see FileReader
  * @since 0.1.0
  */
-public class FileInputStream extends InputStream {
+class FileInputStream extends InputStream {
   private string filePath;
 
   /** Filesystem path used to open this stream. */
-  public string path => filePath;
+  string path => filePath;
 
   /** Remaining unread bytes from the current position to EOF. */
-  public ulong available {
+  ulong available {
     get {
       ensureOpen();
       long len = native_file_length(fd);
@@ -72,7 +72,7 @@ public class FileInputStream extends InputStream {
    *
    * @param path Filesystem path.
    */
-  public FileInputStream(string path) {
+  FileInputStream(string path) {
     int opened = openForRead(path);
     this.filePath = path;
     super(opened, true);
@@ -83,7 +83,7 @@ public class FileInputStream extends InputStream {
    *
    * @param path Filesystem path.
    */
-  public FileInputStream(Path path) {
+  FileInputStream(Path path) {
     this(path.raw);
   }
 
@@ -93,7 +93,7 @@ public class FileInputStream extends InputStream {
    * @return The resulting `ulong` value.
    * @throws IOException If an underlying I/O error occurs.
    */
-  public synchronized ulong length() {
+  synchronized ulong length() {
     ensureOpen();
     long len = native_file_length(fd);
     if (len < 0) {
@@ -110,7 +110,7 @@ public class FileInputStream extends InputStream {
    * @return The resulting `ulong` value.
    * @throws IOException If an underlying I/O error occurs.
    */
-  public synchronized ulong seek(long offset, SeekOrigin origin) {
+  synchronized ulong seek(long offset, SeekOrigin origin) {
     ensureOpen();
     int nativeOrigin = NATIVE_SEEK_SET;
     switch (origin) {
@@ -130,7 +130,7 @@ public class FileInputStream extends InputStream {
    *
    * @return The resulting `ulong` value.
    */
-  public synchronized ulong position() {
+  synchronized ulong position() {
     return seek(0, SeekOrigin.CURRENT);
   }
 }
@@ -143,11 +143,11 @@ public class FileInputStream extends InputStream {
  * @see FileWriter
  * @since 0.1.0
  */
-public class FileOutputStream extends OutputStream {
+class FileOutputStream extends OutputStream {
   private string filePath;
 
   /** Filesystem path used to open this stream. */
-  public string path => filePath;
+  string path => filePath;
 
   private static int openForWrite(string path, FileOpenMode mode) {
     if (path.length == 0ul) {
@@ -171,7 +171,7 @@ public class FileOutputStream extends OutputStream {
    *
    * @param path Filesystem path.
    */
-  public FileOutputStream(string path) {
+  FileOutputStream(string path) {
     this(path, FileOpenMode.TRUNCATE);
   }
 
@@ -181,7 +181,7 @@ public class FileOutputStream extends OutputStream {
    * @param path Filesystem path.
    * @param mode The mode (`FileOpenMode`).
    */
-  public FileOutputStream(string path, FileOpenMode mode) {
+  FileOutputStream(string path, FileOpenMode mode) {
     int opened = openForWrite(path, mode);
     this.filePath = path;
     super(opened, true);
@@ -192,7 +192,7 @@ public class FileOutputStream extends OutputStream {
    *
    * @param path Filesystem path.
    */
-  public FileOutputStream(Path path) {
+  FileOutputStream(Path path) {
     this(path.raw, FileOpenMode.TRUNCATE);
   }
 
@@ -202,7 +202,7 @@ public class FileOutputStream extends OutputStream {
    * @param path Filesystem path.
    * @param mode The mode (`FileOpenMode`).
    */
-  public FileOutputStream(Path path, FileOpenMode mode) {
+  FileOutputStream(Path path, FileOpenMode mode) {
     this(path.raw, mode);
   }
 
@@ -212,7 +212,7 @@ public class FileOutputStream extends OutputStream {
    * @throws IOException If an underlying I/O error occurs.
    */
   @Override
-  public synchronized void flush() {
+  synchronized void flush() {
     ensureOpen();
     if (native_commit(fd) < 0) {
       throw new IOException("Failed to flush file: \{filePath}");

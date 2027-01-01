@@ -8,23 +8,23 @@ import parent simd;
  * @since 0.1.7
  */
 struct CpuFeatures {
-  public boolean sse;
-  public boolean sse2;
-  public boolean sse3;
-  public boolean ssse3;
-  public boolean sse41;
-  public boolean sse42;
-  public boolean popcnt;
-  public boolean aes;
-  public boolean avx;
-  public boolean avx2;
-  public boolean fma;
-  public boolean bmi1;
-  public boolean bmi2;
-  public boolean avx512f;
-  public boolean neon;
+  boolean sse;
+  boolean sse2;
+  boolean sse3;
+  boolean ssse3;
+  boolean sse41;
+  boolean sse42;
+  boolean popcnt;
+  boolean aes;
+  boolean avx;
+  boolean avx2;
+  boolean fma;
+  boolean bmi1;
+  boolean bmi2;
+  boolean avx512f;
+  boolean neon;
 
-  public CpuFeatures() {
+  CpuFeatures() {
     this.sse = false;
     this.sse2 = false;
     this.sse3 = false;
@@ -43,7 +43,7 @@ struct CpuFeatures {
   }
 
   /** Preferred vector register width in bytes (`32` if AVX2, `16` if SSE2/NEON, else `16`). */
-  public ulong preferredVectorBytes => avx2 ? 32ul : 16ul;
+  ulong preferredVectorBytes => avx2 ? 32ul : 16ul;
 }
 
 /**
@@ -61,10 +61,10 @@ CpuFeatures cpu_features() {
   CpuFeatures f = CpuFeatures();
   const if (TargetPlatform.IS_X86_64) {
     unsafe {
-      uint maxLeaf = 0u32;
-      uint ebx0 = 0u32;
-      uint ecx0 = 0u32;
-      uint edx0 = 0u32;
+      uint maxLeaf = 0;
+      uint ebx0 = 0;
+      uint ecx0 = 0;
+      uint edx0 = 0;
       asm ("intel") volatile {
         "cpuid"
       } with {
@@ -78,10 +78,10 @@ CpuFeatures cpu_features() {
       boolean osYmm = false;
       boolean osZmm = false;
       if (maxLeaf >= 1u32) {
-        uint eax1 = 1u32;
-        uint ebx1 = 0u32;
-        uint ecx1 = 0u32;
-        uint edx1 = 0u32;
+        uint eax1 = 1;
+        uint ebx1 = 0;
+        uint ecx1 = 0;
+        uint edx1 = 0;
         asm ("intel") volatile {
           "cpuid"
         } with {
@@ -102,9 +102,9 @@ CpuFeatures cpu_features() {
 
         boolean osxsave = (ecx1 & (1u32 << 27u32)) != 0u32;
         if (osxsave) {
-          uint xcrIdx = 0u32;
-          uint xcrLo = 0u32;
-          uint xcrHi = 0u32;
+          uint xcrIdx = 0;
+          uint xcrLo = 0;
+          uint xcrHi = 0;
           asm ("intel") volatile {
             "xgetbv"
           } with {
@@ -121,10 +121,10 @@ CpuFeatures cpu_features() {
       }
 
       if (maxLeaf >= 7u32) {
-        uint eax7 = 7u32;
-        uint ebx7 = 0u32;
-        uint ecx7 = 0u32;
-        uint edx7 = 0u32;
+        uint eax7 = 7;
+        uint ebx7 = 0;
+        uint ecx7 = 0;
+        uint edx7 = 0;
         asm ("intel") volatile {
           "cpuid"
         } with {

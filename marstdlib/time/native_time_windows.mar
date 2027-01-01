@@ -2,18 +2,18 @@
 import parent time;
 
 private struct WinFileTime {
-  public uint low;
-  public uint high;
+  uint low;
+  uint high;
 }
 
 private struct WinTimeZoneInfo {
-  public int bias;
-  public ushort[32] standardName;
-  public ushort[8] standardDate;
-  public int standardBias;
-  public ushort[32] daylightName;
-  public ushort[8] daylightDate;
-  public int daylightBias;
+  int bias;
+  ushort[32] standardName;
+  ushort[8] standardDate;
+  int standardBias;
+  ushort[32] daylightName;
+  ushort[8] daylightDate;
+  int daylightBias;
 }
 
 private extern int QueryPerformanceCounter(long* lpPerformanceCount);
@@ -22,12 +22,12 @@ private extern void GetSystemTimePreciseAsFileTime(WinFileTime* lpSystemTimeAsFi
 private extern uint GetTimeZoneInformation(WinTimeZoneInfo* lpTimeZoneInformation);
 
 private const long WIN_EPOCH_DIFF_TICKS      = 116444736000000000l;
-private const long WIN_TICKS_PER_SECOND      = 10000000l;
-private const uint WIN_TIME_ZONE_ID_STANDARD = 1u32;
-private const uint WIN_TIME_ZONE_ID_DAYLIGHT = 2u32;
+private const long WIN_TICKS_PER_SECOND      = 10000000;
+private const uint WIN_TIME_ZONE_ID_STANDARD = 1;
+private const uint WIN_TIME_ZONE_ID_DAYLIGHT = 2;
 private const uint WIN_TIME_ZONE_ID_INVALID  = 0xFFFFFFFFu32;
 
-private long win_qpc_freq = 0l;
+private long win_qpc_freq = 0;
 
 @Actual internal ulong native_monotonic_nanos() {
   long freq = win_qpc_freq;
@@ -37,7 +37,7 @@ private long win_qpc_freq = 0l;
     }
     win_qpc_freq = freq;
   }
-  long counter = 0l;
+  long counter = 0;
   if (QueryPerformanceCounter(&counter) == 0 || counter < 0l) {
     throw new IllegalStateException("QueryPerformanceCounter() failed");
   }

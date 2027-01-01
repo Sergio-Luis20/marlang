@@ -20,7 +20,7 @@ private boolean xml_is_simple_text_leaf(XmlNode node) {
  *   to `string`, structured children become `dummy`, and repeated sibling tags
  *   become `string[]` (when all are simple leaves) or `dummy[]`.
  */
-public dummy xml_node_to_dummy(XmlNode node) {
+dummy xml_node_to_dummy(XmlNode node) {
   if (node == null || !node.isElement) {
     throw new XmlException("xml_node_to_dummy requires an ELEMENT node");
   }
@@ -95,7 +95,7 @@ public dummy xml_node_to_dummy(XmlNode node) {
 }
 
 /** Converts an `XmlDocument` into a dynamic `dummy` representing its root element. */
-public dummy xml_to_dummy(XmlDocument doc) {
+dummy xml_to_dummy(XmlDocument doc) {
   if (doc == null) {
     throw new XmlException("XmlDocument cannot be null");
   }
@@ -309,18 +309,18 @@ private XmlNode xml_dummy_to_node_guarded(string fallbackTag, dummy value, Value
  * Converts a dynamic or static `dummy` into an `XmlNode` element.
  * Uses `value._tag` when present, otherwise `fallbackTag` (defaulting to `"root"`).
  */
-public XmlNode xml_dummy_to_node(string fallbackTag, dummy value) {
+XmlNode xml_dummy_to_node(string fallbackTag, dummy value) {
   ValueHashSet<object> active = new ValueHashSet<object>(8ul);
   return xml_dummy_to_node_guarded(fallbackTag, value, active);
 }
 
 /** Converts a dynamic or static `dummy` into a complete `XmlDocument`. */
-public XmlDocument xml_from_dummy(dummy value) {
+XmlDocument xml_from_dummy(dummy value) {
   return new XmlDocument(xml_dummy_to_node("root", value));
 }
 
 /** Converts a dynamic or static `dummy` into an `XmlDocument` with an explicit root tag name. */
-public XmlDocument xml_from_dummy(string rootTag, dummy value) {
+XmlDocument xml_from_dummy(string rootTag, dummy value) {
   return new XmlDocument(xml_dummy_to_node(rootTag, value));
 }
 
@@ -331,40 +331,40 @@ public XmlDocument xml_from_dummy(string rootTag, dummy value) {
  *
  * @since 0.1.7
  */
-public class XmlCodec implements TreeCodec<XmlDocument> {
+class XmlCodec implements TreeCodec<XmlDocument> {
   private XmlParseOptions parseOpts;
   private ulong prettyIndent;
 
-  public XmlCodec() {
+  XmlCodec() {
     this(XmlParseOptions(), 2ul);
   }
 
-  public XmlCodec(XmlParseOptions options) {
+  XmlCodec(XmlParseOptions options) {
     this(options, 2ul);
   }
 
-  public XmlCodec(XmlParseOptions options, ulong prettyIndent) {
+  XmlCodec(XmlParseOptions options, ulong prettyIndent) {
     this.parseOpts = options;
     this.prettyIndent = prettyIndent == 0ul ? 2ul : prettyIndent;
   }
 
   @Override
-  public string formatName() {
+  string formatName() {
     return "xml";
   }
 
   @Override
-  public dummy parse(string text) {
+  dummy parse(string text) {
     return xml_to_dummy(xml_parse(text, parseOpts));
   }
 
   @Override
-  public XmlDocument parseTree(string text) {
+  XmlDocument parseTree(string text) {
     return xml_parse(text, parseOpts);
   }
 
   @Override
-  public Maybe<XmlDocument> tryParseTree(string text) {
+  Maybe<XmlDocument> tryParseTree(string text) {
     try {
       return some(xml_parse(text, parseOpts));
     } catch (XmlException ignored) {
@@ -373,17 +373,17 @@ public class XmlCodec implements TreeCodec<XmlDocument> {
   }
 
   @Override
-  public dummy parse(TextSource source) {
+  dummy parse(TextSource source) {
     return xml_to_dummy(xml_parse(source, parseOpts));
   }
 
   @Override
-  public XmlDocument parseTree(TextSource source) {
+  XmlDocument parseTree(TextSource source) {
     return xml_parse(source, parseOpts);
   }
 
   @Override
-  public Maybe<XmlDocument> tryParseTree(TextSource source) {
+  Maybe<XmlDocument> tryParseTree(TextSource source) {
     try {
       return some(xml_parse(source, parseOpts));
     } catch (XmlException ignored) {
@@ -392,32 +392,32 @@ public class XmlCodec implements TreeCodec<XmlDocument> {
   }
 
   @Override
-  public string stringify(dummy value) {
+  string stringify(dummy value) {
     return xml_stringify(xml_from_dummy(value));
   }
 
   @Override
-  public string stringifyTree(XmlDocument tree) {
+  string stringifyTree(XmlDocument tree) {
     return xml_stringify(tree);
   }
 
   @Override
-  public string stringifyPretty(dummy value) {
+  string stringifyPretty(dummy value) {
     return xml_stringify_pretty(xml_from_dummy(value), prettyIndent);
   }
 
   @Override
-  public string stringifyTreePretty(XmlDocument tree) {
+  string stringifyTreePretty(XmlDocument tree) {
     return xml_stringify_pretty(tree, prettyIndent);
   }
 
   @Override
-  public dummy toDummy(XmlDocument tree) {
+  dummy toDummy(XmlDocument tree) {
     return xml_to_dummy(tree);
   }
 
   @Override
-  public XmlDocument fromDummy(dummy value) {
+  XmlDocument fromDummy(dummy value) {
     return xml_from_dummy(value);
   }
 }
@@ -430,104 +430,104 @@ private const XmlCodec DEFAULT_XML_CODEC = new XmlCodec();
  *
  * @since 0.1.7
  */
-public class XML {
+class XML {
   /** Returns the shared default `XmlCodec` (`TreeCodec<XmlDocument>`). */
-  public static XmlCodec codec() {
+  static XmlCodec codec() {
     return DEFAULT_XML_CODEC;
   }
 
   /** Parses an XML document directly into a dynamic `dummy` representing its root element. */
-  public static dummy parse(string text) {
+  static dummy parse(string text) {
     return DEFAULT_XML_CODEC.parse(text);
   }
 
-  public static dummy parse(string text, XmlParseOptions options) {
+  static dummy parse(string text, XmlParseOptions options) {
     return xml_to_dummy(xml_parse(text, options));
   }
 
   /** Parses an XML document into a strongly-typed `XmlDocument` tree. */
-  public static XmlDocument parseTree(string text) {
+  static XmlDocument parseTree(string text) {
     return xml_parse(text);
   }
 
-  public static XmlDocument parseTree(string text, XmlParseOptions options) {
+  static XmlDocument parseTree(string text, XmlParseOptions options) {
     return xml_parse(text, options);
   }
 
-  public static Maybe<XmlDocument> tryParseTree(string text) {
+  static Maybe<XmlDocument> tryParseTree(string text) {
     return xml_try_parse(text);
   }
 
   /** Incrementally parses an XML document from a `TextSource` (`mario.Reader`) into a dynamic `dummy`. */
-  public static dummy parse(TextSource source) {
+  static dummy parse(TextSource source) {
     return DEFAULT_XML_CODEC.parse(source);
   }
 
-  public static dummy parse(TextSource source, XmlParseOptions options) {
+  static dummy parse(TextSource source, XmlParseOptions options) {
     return xml_to_dummy(xml_parse(source, options));
   }
 
   /** Incrementally parses an XML document from a `TextSource` (`mario.Reader`) into an `XmlDocument` tree. */
-  public static XmlDocument parseTree(TextSource source) {
+  static XmlDocument parseTree(TextSource source) {
     return xml_parse(source);
   }
 
-  public static XmlDocument parseTree(TextSource source, XmlParseOptions options) {
+  static XmlDocument parseTree(TextSource source, XmlParseOptions options) {
     return xml_parse(source, options);
   }
 
-  public static Maybe<XmlDocument> tryParseTree(TextSource source) {
+  static Maybe<XmlDocument> tryParseTree(TextSource source) {
     return xml_try_parse(source);
   }
 
   /** Serializes a dynamic or static `dummy` into compact XML (using `_tag` or `"root"`). */
-  public static string stringify(dummy value) {
+  static string stringify(dummy value) {
     return xml_stringify(xml_from_dummy(value));
   }
 
   /** Serializes a dynamic or static `dummy` into compact XML using `rootTag` as fallback root tag. */
-  public static string stringify(string rootTag, dummy value) {
+  static string stringify(string rootTag, dummy value) {
     return xml_stringify(xml_from_dummy(rootTag, value));
   }
 
   /** Serializes an `XmlDocument` tree into compact XML. */
-  public static string stringify(XmlDocument doc) {
+  static string stringify(XmlDocument doc) {
     return xml_stringify(doc);
   }
 
-  public static string stringifyPretty(dummy value) {
+  static string stringifyPretty(dummy value) {
     return xml_stringify_pretty(xml_from_dummy(value), 2ul);
   }
 
-  public static string stringifyPretty(dummy value, ulong indentSpaces) {
+  static string stringifyPretty(dummy value, ulong indentSpaces) {
     return xml_stringify_pretty(xml_from_dummy(value), indentSpaces);
   }
 
-  public static string stringifyPretty(string rootTag, dummy value) {
+  static string stringifyPretty(string rootTag, dummy value) {
     return xml_stringify_pretty(xml_from_dummy(rootTag, value), 2ul);
   }
 
-  public static string stringifyPretty(XmlDocument doc) {
+  static string stringifyPretty(XmlDocument doc) {
     return xml_stringify_pretty(doc, 2ul);
   }
 
-  public static string stringifyPretty(XmlDocument doc, ulong indentSpaces) {
+  static string stringifyPretty(XmlDocument doc, ulong indentSpaces) {
     return xml_stringify_pretty(doc, indentSpaces);
   }
 
-  public static dummy toDummy(XmlDocument doc) {
+  static dummy toDummy(XmlDocument doc) {
     return xml_to_dummy(doc);
   }
 
-  public static dummy toDummy(XmlNode node) {
+  static dummy toDummy(XmlNode node) {
     return xml_node_to_dummy(node);
   }
 
-  public static XmlDocument fromDummy(dummy value) {
+  static XmlDocument fromDummy(dummy value) {
     return xml_from_dummy(value);
   }
 
-  public static XmlDocument fromDummy(string rootTag, dummy value) {
+  static XmlDocument fromDummy(string rootTag, dummy value) {
     return xml_from_dummy(rootTag, value);
   }
 }

@@ -10,26 +10,26 @@ import validation;
  * @apiNote Not thread-safe; synchronize externally if shared across threads.
  * @since 0.1.2
  */
-public class StringBuilder implements TextSink {
+class StringBuilder implements TextSink {
   /** Default initial internal buffer capacity in bytes. */
-  public static const ulong DEFAULT_INITIAL_CAPACITY = 64ul;
+  static const ulong DEFAULT_INITIAL_CAPACITY = 64;
 
   private ubyte[] buffer;
   private ulong count;
 
   /** Current length of the accumulated UTF-8 content in bytes. */
-  public ulong byteLength => count;
+  ulong byteLength => count;
 
   /** Current allocated capacity of the internal buffer in bytes. */
-  public ulong capacity => buffer.length;
+  ulong capacity => buffer.length;
 
   /** Whether no bytes have been appended yet. */
-  public boolean isEmpty => count == 0;
+  boolean isEmpty => count == 0;
 
   /**
    * Creates an empty `StringBuilder` with the default initial capacity (64 bytes).
    */
-  public StringBuilder() {
+  StringBuilder() {
     this(DEFAULT_INITIAL_CAPACITY);
   }
 
@@ -39,7 +39,7 @@ public class StringBuilder implements TextSink {
    * @param initialCapacity Initial byte capacity (must be greater than 0).
    * @throws IllegalArgumentException If `initialCapacity == 0`.
    */
-  public StringBuilder(ulong initialCapacity) {
+  StringBuilder(ulong initialCapacity) {
     this.buffer = new ubyte[gt(initialCapacity, 0ul, "Initial capacity must be greater than 0.")];
     this.count = 0;
   }
@@ -49,19 +49,19 @@ public class StringBuilder implements TextSink {
    *
    * @param initial Initial value.
    */
-  public StringBuilder(string initial) {
+  StringBuilder(string initial) {
     ulong cap = initial.length > DEFAULT_INITIAL_CAPACITY ? initial.length : DEFAULT_INITIAL_CAPACITY;
     this(cap);
     append(initial);
   }
 
   @Override
-  public void print(string text) {
+  void print(string text) {
     append(text);
   }
 
   @Override
-  public void println() {
+  void println() {
     appendLine();
   }
 
@@ -70,7 +70,7 @@ public class StringBuilder implements TextSink {
    *
    * @param minCapacity The min capacity (`ulong`).
    */
-  public void reserve(ulong minCapacity) {
+  void reserve(ulong minCapacity) {
     if (minCapacity <= buffer.length) {
       return;
     }
@@ -97,7 +97,7 @@ public class StringBuilder implements TextSink {
    * @param index Zero-based element index.
    * @return The resulting `ubyte` value.
    */
-  public ubyte byteAt(ulong index) {
+  ubyte byteAt(ulong index) {
     if (index >= count) {
       throw new IndexOutOfBoundsException("Byte index \{index} out of bounds for length \{count}");
     }
@@ -111,7 +111,7 @@ public class StringBuilder implements TextSink {
    * @param index Zero-based element index.
    * @param value Value to process or store.
    */
-  public void setByte(ulong index, ubyte value) {
+  void setByte(ulong index, ubyte value) {
     if (index >= count) {
       throw new IndexOutOfBoundsException("Byte index \{index} out of bounds for length \{count}");
     }
@@ -123,7 +123,7 @@ public class StringBuilder implements TextSink {
    *
    * @return The resulting `ulong` value.
    */
-  public ulong charCount() {
+  ulong charCount() {
     if (count == 0) {
       return 0ul;
     }
@@ -148,7 +148,7 @@ public class StringBuilder implements TextSink {
    * @param length Number of elements or bytes.
    * @return The resulting `StringBuilder` value.
    */
-  public StringBuilder appendBytes(const ubyte* ptr, ulong offset, ulong length) {
+  StringBuilder appendBytes(const ubyte* ptr, ulong offset, ulong length) {
     if (length == 0) {
       return this;
     }
@@ -169,7 +169,7 @@ public class StringBuilder implements TextSink {
    * @param bytes Byte sequence.
    * @return The resulting `StringBuilder` value.
    */
-  public StringBuilder append(ubyte[] bytes) {
+  StringBuilder append(ubyte[] bytes) {
     return appendBytes((const ubyte*) bytes.buffer, 0, bytes.length);
   }
 
@@ -179,7 +179,7 @@ public class StringBuilder implements TextSink {
    * @param bytes Byte sequence.
    * @return The resulting `StringBuilder` value.
    */
-  public StringBuilder append(Slice<ubyte> bytes) {
+  StringBuilder append(Slice<ubyte> bytes) {
     return appendBytes((const ubyte*) bytes.buffer, 0, bytes.length);
   }
 
@@ -189,7 +189,7 @@ public class StringBuilder implements TextSink {
    * @param text Input text string.
    * @return The resulting `StringBuilder` value.
    */
-  public StringBuilder append(string text) {
+  StringBuilder append(string text) {
     if (text.length == 0) {
       return this;
     }
@@ -202,7 +202,7 @@ public class StringBuilder implements TextSink {
    * @param c Character or byte value.
    * @return The resulting `StringBuilder` value.
    */
-  public StringBuilder append(char c) {
+  StringBuilder append(char c) {
     ubyte[4] tmp;
     ulong n = utf8_encode(c, &tmp[0]);
     reserve(count + n);
@@ -219,7 +219,7 @@ public class StringBuilder implements TextSink {
    * @param value Value to process or store.
    * @return The resulting `StringBuilder` value.
    */
-  public <T> StringBuilder append(T value) {
+  <T> StringBuilder append(T value) {
     return append("\{value}");
   }
 
@@ -228,7 +228,7 @@ public class StringBuilder implements TextSink {
    *
    * @return The resulting `StringBuilder` value.
    */
-  public StringBuilder appendLine() {
+  StringBuilder appendLine() {
     return append('\n');
   }
 
@@ -238,7 +238,7 @@ public class StringBuilder implements TextSink {
    * @param text Input text string.
    * @return The resulting `StringBuilder` value.
    */
-  public StringBuilder appendLine(string text) {
+  StringBuilder appendLine(string text) {
     append(text);
     return append('\n');
   }
@@ -249,7 +249,7 @@ public class StringBuilder implements TextSink {
    * @param value Value to process or store.
    * @return The resulting `StringBuilder` value.
    */
-  public <T> StringBuilder appendLine(T value) {
+  <T> StringBuilder appendLine(T value) {
     return appendLine("\{value}");
   }
 
@@ -260,7 +260,7 @@ public class StringBuilder implements TextSink {
    * @param times The times (`ulong`).
    * @return The resulting `StringBuilder` value.
    */
-  public StringBuilder appendRepeat(string text, ulong times) {
+  StringBuilder appendRepeat(string text, ulong times) {
     if (times == 0 || text.length == 0) {
       return this;
     }
@@ -283,7 +283,7 @@ public class StringBuilder implements TextSink {
    * @param times The times (`ulong`).
    * @return The resulting `StringBuilder` value.
    */
-  public StringBuilder appendRepeat(char c, ulong times) {
+  StringBuilder appendRepeat(char c, ulong times) {
     if (times == 0) {
       return this;
     }
@@ -306,7 +306,7 @@ public class StringBuilder implements TextSink {
    * @param separator The separator (`string`).
    * @return The resulting `StringBuilder` value.
    */
-  public StringBuilder appendJoin(string[] parts, string separator) {
+  StringBuilder appendJoin(string[] parts, string separator) {
     for (ulong i = 0; i < parts.length; i++) {
       if (i > 0) {
         append(separator);
@@ -323,7 +323,7 @@ public class StringBuilder implements TextSink {
    * @param separator The separator (`string`).
    * @return The resulting `StringBuilder` value.
    */
-  public StringBuilder appendJoin(Slice<string> parts, string separator) {
+  StringBuilder appendJoin(Slice<string> parts, string separator) {
     for (ulong i = 0; i < parts.length; i++) {
       if (i > 0) {
         append(separator);
@@ -341,7 +341,7 @@ public class StringBuilder implements TextSink {
    * @param text Input text string.
    * @return The resulting `StringBuilder` value.
    */
-  public StringBuilder insert(ulong byteOffset, string text) {
+  StringBuilder insert(ulong byteOffset, string text) {
     if (byteOffset > count) {
       throw new IndexOutOfBoundsException("Insert offset \{byteOffset} out of bounds for length \{count}");
     }
@@ -371,7 +371,7 @@ public class StringBuilder implements TextSink {
    * @param c Character or byte value.
    * @return The resulting `StringBuilder` value.
    */
-  public StringBuilder insert(ulong byteOffset, char c) {
+  StringBuilder insert(ulong byteOffset, char c) {
     if (byteOffset > count) {
       throw new IndexOutOfBoundsException("Insert offset \{byteOffset} out of bounds for length \{count}");
     }
@@ -398,7 +398,7 @@ public class StringBuilder implements TextSink {
    * @param endByte The end byte (`ulong`).
    * @return The resulting `StringBuilder` value.
    */
-  public StringBuilder deleteRange(ulong startByte, ulong endByte) {
+  StringBuilder deleteRange(ulong startByte, ulong endByte) {
     if (startByte > endByte || endByte > count) {
       throw new IndexOutOfBoundsException("Invalid delete range [\{startByte}, \{endByte}) for length \{count}");
     }
@@ -418,7 +418,7 @@ public class StringBuilder implements TextSink {
    *
    * @return The resulting `StringBuilder` value.
    */
-  public StringBuilder reverse() {
+  StringBuilder reverse() {
     if (count <= 1) {
       return this;
     }
@@ -446,7 +446,7 @@ public class StringBuilder implements TextSink {
    * @param newByteLength The new byte length (`ulong`).
    * @return The resulting `StringBuilder` value.
    */
-  public StringBuilder truncate(ulong newByteLength) {
+  StringBuilder truncate(ulong newByteLength) {
     if (newByteLength > count) {
       throw new IndexOutOfBoundsException("Truncate length \{newByteLength} exceeds current length \{count}");
     }
@@ -459,7 +459,7 @@ public class StringBuilder implements TextSink {
    *
    * @return The resulting `StringBuilder` value.
    */
-  public StringBuilder clear() {
+  StringBuilder clear() {
     count = 0;
     return this;
   }
@@ -469,7 +469,7 @@ public class StringBuilder implements TextSink {
    *
    * @return The resulting `Slice<ubyte>` value.
    */
-  public Slice<ubyte> toSlice() {
+  Slice<ubyte> toSlice() {
     return buffer[0..count];
   }
 
@@ -478,7 +478,7 @@ public class StringBuilder implements TextSink {
    *
    * @return The resulting `ubyte[]` value.
    */
-  public ubyte[] toByteArray() {
+  ubyte[] toByteArray() {
     ubyte[] out = new ubyte[count];
     for (ulong i = 0; i < count; i++) {
       out[i] = buffer[i];
@@ -491,7 +491,7 @@ public class StringBuilder implements TextSink {
    *
    * @return The resulting `string` value.
    */
-  public string toString() {
+  string toString() {
     if (count == 0) {
       return "";
     }

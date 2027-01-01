@@ -1,0 +1,290 @@
+import parent image;
+
+internal ulong image_checked_byte_size(ulong width, ulong height, PixelFormat format) {
+  if (width == 0ul || height == 0ul) {
+    throw new ImageException("Image dimensions must be positive (got \{width}x\{height})");
+  }
+  ulong bpp = format.bytesPerPixel;
+  if (width > 0x7FFF_FFFFul || height > 0x7FFF_FFFFul) {
+    throw new ImageException("Image dimensions exceed maximum supported limit: \{width}x\{height}");
+  }
+  ulong maxPixels = 0x7FFF_FFFF_FFFF_FFFFul / bpp;
+  if (width > maxPixels / height) {
+    throw new ImageException("Image byte size overflow for \{width}x\{height}");
+  }
+  return width * height * bpp;
+}
+
+/**
+ * Pure, format-agnostic in-memory raster image backed by a single contiguous 1D
+ * row-major pixel buffer (`ubyte[] pixels`).
+ *
+ * `Image` intentionally carries no knowledge of PNG, JPEG, WebP, or any file
+ * container format — codecs in `image` or external `.marlib` packages encode
+ * and decode `Image` instances through `ImageCodec`.
+ *
+ * @see PixelFormat
+ * @see Color
+ * @see ImageCodec
+ * @since 0.1.7
+ */
+class Image implements Cloneable {
+  private ulong widthVal;
+  private ulong heightVal;
+  private PixelFormat formatVal;
+  private ubyte[] pixelBuf;
+
+  /** Allocates a zero-initialized `RGBA8` image of size `width x height`. */
+  Image(ulong width, ulong height) {
+    this(width, height, PixelFormat.RGBA8);
+  }
+
+  /** Allocates a zero-initialized image of size `width x height` in `pixelFormat`. */
+  Image(ulong width, ulong height, PixelFormat pixelFormat) {
+    ulong totalBytes = image_checked_byte_size(width, height, pixelFormat);
+    this.widthVal = width;
+    this.heightVal = height;
+    this.formatVal = pixelFormat;
+    ubyte[] buf = new ubyte[totalBytes];
+    for (ulong i = 0; i < totalBytes; i++) {
+      buf[i] = 0u8;
+    }
+    this.pixelBuf = buf;
+  }
+
+  private Image(ulong width, ulong height, PixelFormat pixelFormat, ubyte[] ownedBuffer, boolean trusted) {
+    this.widthVal = width;
+    this.heightVal = height;
+    this.formatVal = pixelFormat;
+    this.pixelBuf = ownedBuffer;
+  }
+
+  /**
+   * Wraps an existing flat row-major pixel buffer without copying.
+   *
+   * @throws ImageException If `pixels.length != width * height * pixelFormat.bytesPerPixel`.
+   */
+  static Image fromPixels(ulong width, ulong height, PixelFormat pixelFormat, ubyte[] pixels) {
+    ulong expected = image_checked_byte_size(width, height, pixelFormat);
+    if (pixels.length != expected) {
+      throw new ImageException("Expected \{expected} pixel bytes for \{width}x\{height}, got \{pixels.length}");
+    }
+    return new Image(width, height, pixelFormat, pixels, true);
+  }
+
+  /** Creates a new image filled uniformly with `color`. */
+  static Image filled(ulong width, ulong height, PixelFormat pixelFormat, Color color) {
+    Image img = new Image(width, height, pixelFormat);
+    img.fill(color);
+    return img;
+  }
+
+  // -------------------- Properties --------------------
+
+  /** Image width in pixels. */
+  ulong width => widthVal;
+
+  /** Image height in pixels. */
+  ulong height => heightVal;
+
+  /** Pixel channel layout of the backing buffer. */
+  PixelFormat pixelFormat => formatVal;
+
+  /** Number of bytes per scanline (`width * pixelFormat.bytesPerPixel`). */
+  ulong stride => widthVal * formatVal.bytesPerPixel;
+
+  /** Total number of pixels (`width * height`). */
+  ulong pixelCount => widthVal * heightVal;
+
+  /** Total number of bytes in `pixels`. */
+  ulong byteLength => pixelBuf.length;
+
+  /** Contiguous 1D row-major pixel buffer (suitable for zero-copy FFI/SIMD/codecs via `.buffer`). */
+  ubyte[] pixels => pixelBuf;
+
+  // -------------------- Pixel Access --------------------
+
+  private void checkCoords(ulong x, ulong y) {
+    if (x >= widthVal || y >= heightVal) {
+      throw new IndexOutOfBoundsException("Pixel (\{x}, \{y}) out of bounds for \{widthVal}x\{heightVal} image");
+    }
+  }
+
+  /** Reads the pixel at `(x, y)` as an `sRGBA` `Color`. */
+  Color getPixel(ulong x, ulong y) {
+    checkCoords(x, y);
+    ulong bpp = formatVal.bytesPerPixel;
+    ulong off = (y * widthVal + x) * bpp;
+    switch (formatVal) {
+      case RGBA8:  return Color(pixelBuf[off], pixelBuf[off + 1ul], pixelBuf[off + 2ul], pixelBuf[off + 3ul]);
+      case ARGB8:  return Color(pixelBuf[off + 1ul], pixelBuf[off + 2ul], pixelBuf[off + 3ul], pixelBuf[off]);
+      case RGB8:   return Color(pixelBuf[off], pixelBuf[off + 1ul], pixelBuf[off + 2ul], 255u8);
+      case GRAY8:  return Color.gray(pixelBuf[off]);
+      case GRAYA8: return Color.grayAlpha(pixelBuf[off], pixelBuf[off + 1ul]);
+    }
+  }
+
+  /** Writes `color` to pixel `(x, y)`, adapting channels to this image's `pixelFormat`. */
+  void setPixel(ulong x, ulong y, Color color) {
+    checkCoords(x, y);
+    ulong bpp = formatVal.bytesPerPixel;
+    ulong off = (y * widthVal + x) * bpp;
+    switch (formatVal) {
+      case RGBA8:
+        pixelBuf[off]       = color.r;
+        pixelBuf[off + 1ul] = color.g;
+        pixelBuf[off + 2ul] = color.b;
+        pixelBuf[off + 3ul] = color.a;
+        break;
+      case ARGB8:
+        pixelBuf[off]       = color.a;
+        pixelBuf[off + 1ul] = color.r;
+        pixelBuf[off + 2ul] = color.g;
+        pixelBuf[off + 3ul] = color.b;
+        break;
+      case RGB8:
+        pixelBuf[off]       = color.r;
+        pixelBuf[off + 1ul] = color.g;
+        pixelBuf[off + 2ul] = color.b;
+        break;
+      case GRAY8:
+        pixelBuf[off] = color.toGray();
+        break;
+      case GRAYA8:
+        pixelBuf[off]       = color.toGray();
+        pixelBuf[off + 1ul] = color.a;
+        break;
+    }
+  }
+
+  /** Returns a zero-copy `Slice<ubyte>` view over scanline `y`. */
+  Slice<ubyte> rowSlice(ulong y) {
+    if (y >= heightVal) {
+      throw new IndexOutOfBoundsException("Row \{y} out of bounds for height \{heightVal}");
+    }
+    ulong rowBytes = stride;
+    ulong start = y * rowBytes;
+    return pixelBuf[start..(start + rowBytes)];
+  }
+
+  /** Fills every pixel in this image with `color`. */
+  void fill(Color color) {
+    for (ulong y = 0; y < heightVal; y++) {
+      for (ulong x = 0; x < widthVal; x++) {
+        setPixel(x, y, color);
+      }
+    }
+  }
+
+  // -------------------- Pure Pixel Operations --------------------
+
+  /** Returns a new `Image` converted to `targetFormat`. */
+  Image convertTo(PixelFormat targetFormat) {
+    if (targetFormat == formatVal) {
+      return clone();
+    }
+    Image out = new Image(widthVal, heightVal, targetFormat);
+    for (ulong y = 0; y < heightVal; y++) {
+      for (ulong x = 0; x < widthVal; x++) {
+        out.setPixel(x, y, getPixel(x, y));
+      }
+    }
+    return out;
+  }
+
+  /** Extracts a rectangular sub-image `[x, x + cropWidth) x [y, y + cropHeight)`. */
+  Image crop(ulong x, ulong y, ulong cropWidth, ulong cropHeight) {
+    if (cropWidth == 0ul || cropHeight == 0ul) {
+      throw new ImageException("Crop dimensions must be positive");
+    }
+    if (x > widthVal || y > heightVal || cropWidth > widthVal - x || cropHeight > heightVal - y) {
+      throw new IndexOutOfBoundsException("Crop rectangle exceeds image bounds");
+    }
+    ulong bpp = formatVal.bytesPerPixel;
+    ulong srcStride = stride;
+    ulong dstStride = cropWidth * bpp;
+    ubyte[] outBuf = new ubyte[cropHeight * dstStride];
+    for (ulong row = 0; row < cropHeight; row++) {
+      ulong srcOff = (y + row) * srcStride + x * bpp;
+      ulong dstOff = row * dstStride;
+      mem.copy((void*) (outBuf.buffer + dstOff), (const void*) (pixelBuf.buffer + srcOff), dstStride);
+    }
+    return new Image(cropWidth, cropHeight, formatVal, outBuf, true);
+  }
+
+  /** Returns a horizontally mirrored copy of this image. */
+  Image flipHorizontal() {
+    Image out = new Image(widthVal, heightVal, formatVal);
+    ulong bpp = formatVal.bytesPerPixel;
+    for (ulong y = 0; y < heightVal; y++) {
+      ulong rowBase = y * widthVal;
+      for (ulong x = 0; x < widthVal; x++) {
+        ulong srcOff = (rowBase + x) * bpp;
+        ulong dstOff = (rowBase + (widthVal - 1ul - x)) * bpp;
+        for (ulong k = 0; k < bpp; k++) {
+          out.pixelBuf[dstOff + k] = pixelBuf[srcOff + k];
+        }
+      }
+    }
+    return out;
+  }
+
+  /** Returns a vertically flipped copy of this image. */
+  Image flipVertical() {
+    ulong rowBytes = stride;
+    ubyte[] outBuf = new ubyte[pixelBuf.length];
+    for (ulong y = 0; y < heightVal; y++) {
+      ulong srcOff = y * rowBytes;
+      ulong dstOff = (heightVal - 1ul - y) * rowBytes;
+      mem.copy((void*) (outBuf.buffer + dstOff), (const void*) (pixelBuf.buffer + srcOff), rowBytes);
+    }
+    return new Image(widthVal, heightVal, formatVal, outBuf, true);
+  }
+
+  /** Copies (or Porter-Duff alpha-blends) `src` onto this image at `(dstX, dstY)` with bounds clipping. */
+  void blit(Image src, ulong dstX, ulong dstY, boolean alphaBlend) {
+    if (src == null) throw new NullPointerException("src image must not be null.");
+    if (dstX >= widthVal || dstY >= heightVal) return;
+    ulong copyW = src.widthVal;
+    if (copyW > widthVal - dstX) copyW = widthVal - dstX;
+    ulong copyH = src.heightVal;
+    if (copyH > heightVal - dstY) copyH = heightVal - dstY;
+
+    for (ulong sy = 0; sy < copyH; sy++) {
+      for (ulong sx = 0; sx < copyW; sx++) {
+        Color s = src.getPixel(sx, sy);
+        if (alphaBlend) {
+          Color d = getPixel(dstX + sx, dstY + sy);
+          setPixel(dstX + sx, dstY + sy, s.blendOver(d));
+        } else {
+          setPixel(dstX + sx, dstY + sy, s);
+        }
+      }
+    }
+  }
+
+  @Override
+  Image clone() {
+    ubyte[] copy = new ubyte[pixelBuf.length];
+    if (pixelBuf.length > 0ul) {
+      mem.copy((void*) copy.buffer, (const void*) pixelBuf.buffer, pixelBuf.length);
+    }
+    return new Image(widthVal, heightVal, formatVal, copy, true);
+  }
+
+  @Override
+  boolean equals(object other) {
+    if (this === other) return true;
+    if (!(other is Image o)) return false;
+    if (widthVal != o.widthVal || heightVal != o.heightVal || formatVal != o.formatVal) return false;
+    if (pixelBuf.length != o.pixelBuf.length) return false;
+    for (ulong i = 0; i < pixelBuf.length; i++) {
+      if (pixelBuf[i] != o.pixelBuf[i]) return false;
+    }
+    return true;
+  }
+
+  string toString() {
+    return "Image(\{widthVal}x\{heightVal}, \{formatVal})";
+  }
+}

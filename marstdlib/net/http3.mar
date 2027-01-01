@@ -2,24 +2,24 @@ import parent net;
 
 // ==================== RFC 9114 HTTP/3 Constants ====================
 
-public const ulong H3_FRAME_DATA        = 0x00ul;
-public const ulong H3_FRAME_HEADERS     = 0x01ul;
-public const ulong H3_FRAME_CANCEL_PUSH = 0x03ul;
-public const ulong H3_FRAME_SETTINGS    = 0x04ul;
-public const ulong H3_FRAME_PUSH_PROMISE = 0x05ul;
-public const ulong H3_FRAME_GOAWAY      = 0x07ul;
+const ulong H3_FRAME_DATA        = 0x00;
+const ulong H3_FRAME_HEADERS     = 0x01;
+const ulong H3_FRAME_CANCEL_PUSH = 0x03;
+const ulong H3_FRAME_SETTINGS    = 0x04;
+const ulong H3_FRAME_PUSH_PROMISE = 0x05;
+const ulong H3_FRAME_GOAWAY      = 0x07;
 
-public const ulong H3_STREAM_CONTROL       = 0x00ul;
-public const ulong H3_STREAM_QPACK_ENCODER = 0x02ul;
-public const ulong H3_STREAM_QPACK_DECODER = 0x03ul;
+const ulong H3_STREAM_CONTROL       = 0x00;
+const ulong H3_STREAM_QPACK_ENCODER = 0x02;
+const ulong H3_STREAM_QPACK_DECODER = 0x03;
 
-public const ulong H3_ERR_NO_ERROR             = 0x0100ul;
-public const ulong H3_ERR_GENERAL_PROTOCOL     = 0x0101ul;
-public const ulong H3_ERR_INTERNAL             = 0x0102ul;
-public const ulong H3_ERR_FRAME_UNEXPECTED     = 0x0105ul;
-public const ulong H3_ERR_FRAME_ERROR          = 0x0106ul;
-public const ulong H3_ERR_MESSAGE_ERROR        = 0x010Eul;
-public const ulong H3_ERR_REQUEST_CANCELLED    = 0x010Cul;
+const ulong H3_ERR_NO_ERROR             = 0x0100;
+const ulong H3_ERR_GENERAL_PROTOCOL     = 0x0101;
+const ulong H3_ERR_INTERNAL             = 0x0102;
+const ulong H3_ERR_FRAME_UNEXPECTED     = 0x0105;
+const ulong H3_ERR_FRAME_ERROR          = 0x0106;
+const ulong H3_ERR_MESSAGE_ERROR        = 0x010E;
+const ulong H3_ERR_REQUEST_CANCELLED    = 0x010C;
 
 internal void h3_write_frame(ByteArrayOutputStream out, ulong frameType, Slice<const ubyte> payload) {
   quic_encode_varint(out, frameType);
@@ -56,7 +56,7 @@ internal class H3StreamReader {
   private ulong pos;
   private boolean eof;
 
-  public H3StreamReader(QuicStream stream) {
+  H3StreamReader(QuicStream stream) {
     this.stream = stream;
     this.buf = new ubyte[0];
     this.pos = 0ul;
@@ -90,7 +90,7 @@ internal class H3StreamReader {
   }
 
   /** Reads one QUIC varint incrementally; returns `null` only on clean EOF at frame boundary. */
-  public ulong? readVarintOrEof() {
+  ulong? readVarintOrEof() {
     if (!ensureByte()) {
       return null;
     }
@@ -99,13 +99,13 @@ internal class H3StreamReader {
     uint prefix = (uint) (first >> 6u8);
     ulong width = 1ul << (ulong) prefix;
     ulong v = (ulong) (first & 0x3Fu8);
-    for (ulong i = 1ul; i < width; i++) {
+    for (ulong i = 1; i < width; i++) {
       v = (v << 8ul) | (ulong) readByteRequired();
     }
     return v;
   }
 
-  public ulong readVarintRequired() {
+  ulong readVarintRequired() {
     ulong? v = readVarintOrEof();
     if (v == null) {
       throw new Http3Exception("Unexpected EOF reading HTTP/3 frame varint", H3_ERR_FRAME_ERROR, stream.streamId);
@@ -114,7 +114,7 @@ internal class H3StreamReader {
   }
 
   /** Reads exactly `length` bytes directly into `dest` incrementally (never buffers full stream first). */
-  public void readExactInto(ByteArrayOutputStream dest, ulong length) {
+  void readExactInto(ByteArrayOutputStream dest, ulong length) {
     ulong rem = length;
     while (rem > 0ul) {
       if (!ensureByte()) {
@@ -128,14 +128,14 @@ internal class H3StreamReader {
     }
   }
 
-  public ubyte[] readExactBytes(ulong length) {
+  ubyte[] readExactBytes(ulong length) {
     ByteArrayOutputStream out = new ByteArrayOutputStream(length > 4096ul ? 4096ul : length);
     readExactInto(out, length);
     return out.toByteArray();
   }
 
   /** Skips `length` bytes of an unknown extension frame without retaining them in memory. */
-  public void skipBytes(ulong length) {
+  void skipBytes(ulong length) {
     ulong rem = length;
     while (rem > 0ul) {
       if (!ensureByte()) {
@@ -156,15 +156,15 @@ internal class H3StreamReader {
  *
  * @since 0.1.7
  */
-public class Http3ClientConfig {
-  public QuicConfig quicConfig;
-  public boolean autoDecompress;
-  public boolean useHuffman;
-  public ulong maxHeaderBytes;
-  public ulong maxResponseBytes;
-  public string userAgent;
+class Http3ClientConfig {
+  QuicConfig quicConfig;
+  boolean autoDecompress;
+  boolean useHuffman;
+  ulong maxHeaderBytes;
+  ulong maxResponseBytes;
+  string userAgent;
 
-  public Http3ClientConfig() {
+  Http3ClientConfig() {
     this.quicConfig = QuicConfig.defaultConfig().withAlpn((string[]) { "h3" });
     this.autoDecompress = true;
     this.useHuffman = true;
@@ -173,16 +173,16 @@ public class Http3ClientConfig {
     this.userAgent = "Mar-Http3/0.1.7";
   }
 
-  public static Http3ClientConfig defaultConfig() {
+  static Http3ClientConfig defaultConfig() {
     return new Http3ClientConfig();
   }
 
-  public Http3ClientConfig withQuicConfig(QuicConfig cfg) { this.quicConfig = cfg; return this; }
-  public Http3ClientConfig withAutoDecompress(boolean v) { this.autoDecompress = v; return this; }
-  public Http3ClientConfig withUseHuffman(boolean v) { this.useHuffman = v; return this; }
-  public Http3ClientConfig withMaxHeaderBytes(ulong maxB) { this.maxHeaderBytes = maxB; return this; }
-  public Http3ClientConfig withMaxResponseBytes(ulong maxB) { this.maxResponseBytes = maxB; return this; }
-  public Http3ClientConfig withUserAgent(string ua) { this.userAgent = ua; return this; }
+  Http3ClientConfig withQuicConfig(QuicConfig cfg) { this.quicConfig = cfg; return this; }
+  Http3ClientConfig withAutoDecompress(boolean v) { this.autoDecompress = v; return this; }
+  Http3ClientConfig withUseHuffman(boolean v) { this.useHuffman = v; return this; }
+  Http3ClientConfig withMaxHeaderBytes(ulong maxB) { this.maxHeaderBytes = maxB; return this; }
+  Http3ClientConfig withMaxResponseBytes(ulong maxB) { this.maxResponseBytes = maxB; return this; }
+  Http3ClientConfig withUserAgent(string ua) { this.userAgent = ua; return this; }
 }
 
 /**
@@ -190,7 +190,7 @@ public class Http3ClientConfig {
  *
  * @since 0.1.7
  */
-public class Http3Connection implements Closeable {
+class Http3Connection implements Closeable {
   private string originKeyVal;
   private string defaultScheme;
   private string defaultAuthority;
@@ -218,11 +218,11 @@ public class Http3Connection implements Closeable {
     ctrl.write(h3_encode_settings_stream());
   }
 
-  public string originKey => originKeyVal;
-  public string negotiatedAlpn => quic.negotiatedAlpn;
-  public boolean isClosed => quic.isClosed;
+  string originKey => originKeyVal;
+  string negotiatedAlpn => quic.negotiatedAlpn;
+  boolean isClosed => quic.isClosed;
 
-  public static Http3Connection connect(Url url, Http3ClientConfig config) {
+  static Http3Connection connect(Url url, Http3ClientConfig config) {
     Http3ClientConfig cfg = config != null ? config : Http3ClientConfig.defaultConfig();
     QuicConnection q = QuicConnection.connect(url.host, url.port, cfg.quicConfig);
     return new Http3Connection(url.originKey(), url.scheme, url.hostHeader(), cfg, q);
@@ -233,7 +233,7 @@ public class Http3Connection implements Closeable {
    * the response incrementally, enforcing `maxHeaderBytes` and `maxResponseBytes`
    * immediately as frames arrive (resetting the stream early on overflow).
    */
-  public HttpResponse send(HttpRequest request) {
+  HttpResponse send(HttpRequest request) {
     if (request == null) {
       throw new NullPointerException("request must not be null.");
     }
@@ -261,7 +261,7 @@ public class Http3Connection implements Closeable {
     boolean sawHeaders = false;
     HttpHeaders respHeaders = new HttpHeaders();
     ByteArrayOutputStream respBody = new ByteArrayOutputStream(256ul);
-    ulong skippedUnknown = 0ul;
+    ulong skippedUnknown = 0;
 
     while (true) {
       ulong? fTypeOpt = reader.readVarintOrEof();
@@ -282,7 +282,7 @@ public class Http3Connection implements Closeable {
         }
         ubyte[] block = reader.readExactBytes(fLen);
         HttpHeader[] decoded = qpackDec.decode(block);
-        for (ulong i = 0ul; i < decoded.length; i++) {
+        for (ulong i = 0; i < decoded.length; i++) {
           string k = decoded[i].name;
           string v = decoded[i].value;
           if (k == ":status") {
@@ -339,7 +339,7 @@ public class Http3Connection implements Closeable {
   }
 
   @Override
-  public void close() {
+  void close() {
     quic.close();
   }
 }
@@ -350,22 +350,22 @@ public class Http3Connection implements Closeable {
  *
  * @since 0.1.7
  */
-public class Http3Client implements Closeable {
+class Http3Client implements Closeable {
   private Http3ClientConfig config;
   private HashMap<string, Http3Connection> connections;
   private boolean closed;
 
-  public Http3Client() {
+  Http3Client() {
     this(Http3ClientConfig.defaultConfig());
   }
 
-  public Http3Client(Http3ClientConfig config) {
+  Http3Client(Http3ClientConfig config) {
     this.config = config != null ? config : Http3ClientConfig.defaultConfig();
     this.connections = new HashMap<string, Http3Connection>();
     this.closed = false;
   }
 
-  public synchronized Http3Connection getConnection(Url url) {
+  synchronized Http3Connection getConnection(Url url) {
     if (closed) {
       throw new IllegalStateException("Http3Client is closed");
     }
@@ -383,24 +383,24 @@ public class Http3Client implements Closeable {
     return fresh;
   }
 
-  public HttpResponse send(HttpRequest request) {
+  HttpResponse send(HttpRequest request) {
     Url url = request.url != null ? request.url : Url.parse(request.target);
     return getConnection(url).send(request);
   }
 
-  public HttpResponse get(string url) { return send(HttpRequest.get(url)); }
-  public HttpResponse head(string url) { return send(HttpRequest.head(url)); }
-  public HttpResponse post(string url, string body, string contentType) { return send(HttpRequest.post(url).withTextBody(body, contentType)); }
-  public HttpResponse postJson(string url, string json) { return send(HttpRequest.post(url).withJsonBody(json)); }
-  public HttpResponse postMultipart(string url, MultipartForm form) { return send(HttpRequest.post(url).withMultipartBody(form)); }
-  public HttpResponse deleteUrl(string url) { return send(HttpRequest.deleteReq(url)); }
+  HttpResponse get(string url) { return send(HttpRequest.get(url)); }
+  HttpResponse head(string url) { return send(HttpRequest.head(url)); }
+  HttpResponse post(string url, string body, string contentType) { return send(HttpRequest.post(url).withTextBody(body, contentType)); }
+  HttpResponse postJson(string url, string json) { return send(HttpRequest.post(url).withJsonBody(json)); }
+  HttpResponse postMultipart(string url, MultipartForm form) { return send(HttpRequest.post(url).withMultipartBody(form)); }
+  HttpResponse deleteUrl(string url) { return send(HttpRequest.deleteReq(url)); }
 
   @Override
-  public synchronized void close() {
+  synchronized void close() {
     if (closed) return;
     closed = true;
     Http3Connection[] all = connections.values();
-    for (ulong i = 0ul; i < all.length; i++) {
+    for (ulong i = 0; i < all.length; i++) {
       all[i].close();
     }
     connections.clear();
@@ -414,22 +414,22 @@ public class Http3Client implements Closeable {
  *
  * @since 0.1.7
  */
-public class Http3ServerConfig {
-  public QuicServerConfig quicConfig;
-  public ulong maxHeaderBytes;
-  public ulong maxBodyBytes;
-  public boolean useHuffman;
+class Http3ServerConfig {
+  QuicServerConfig quicConfig;
+  ulong maxHeaderBytes;
+  ulong maxBodyBytes;
+  boolean useHuffman;
 
-  public Http3ServerConfig(TlsServerIdentity identity) {
+  Http3ServerConfig(TlsServerIdentity identity) {
     this.quicConfig = new QuicServerConfig(identity).withAlpn((string[]) { "h3" });
     this.maxHeaderBytes = 65536ul;
     this.maxBodyBytes = 16ul * 1024ul * 1024ul;
     this.useHuffman = true;
   }
 
-  public Http3ServerConfig withMaxHeaderBytes(ulong maxB) { this.maxHeaderBytes = maxB; return this; }
-  public Http3ServerConfig withMaxBodyBytes(ulong maxB) { this.maxBodyBytes = maxB; return this; }
-  public Http3ServerConfig withUseHuffman(boolean v) { this.useHuffman = v; return this; }
+  Http3ServerConfig withMaxHeaderBytes(ulong maxB) { this.maxHeaderBytes = maxB; return this; }
+  Http3ServerConfig withMaxBodyBytes(ulong maxB) { this.maxBodyBytes = maxB; return this; }
+  Http3ServerConfig withUseHuffman(boolean v) { this.useHuffman = v; return this; }
 }
 
 /**
@@ -439,7 +439,7 @@ public class Http3ServerConfig {
  *
  * @since 0.1.7
  */
-public class Http3Server implements Closeable {
+class Http3Server implements Closeable {
   private QuicListener listener;
   private Http3ServerConfig config;
   private ArrayList<HttpRouteEntry> routes;
@@ -456,14 +456,14 @@ public class Http3Server implements Closeable {
     this.acceptThread = null;
   }
 
-  public static Http3Server bind(string host, ushort port, Http3ServerConfig config) {
+  static Http3Server bind(string host, ushort port, Http3ServerConfig config) {
     QuicListener l = QuicListener.bind(host, port, config.quicConfig);
     return new Http3Server(l, config);
   }
 
-  public SocketAddr localAddr => listener.localAddr;
+  SocketAddr localAddr => listener.localAddr;
 
-  public Http3Server route(HttpMethod method, string path, HttpHandler handler) {
+  Http3Server route(HttpMethod method, string path, HttpHandler handler) {
     if (handler == null) {
       throw new NullPointerException("handler must not be null.");
     }
@@ -471,18 +471,18 @@ public class Http3Server implements Closeable {
     return this;
   }
 
-  public Http3Server get(string path, HttpHandler handler) { return route(HttpMethod.GET, path, handler); }
-  public Http3Server post(string path, HttpHandler handler) { return route(HttpMethod.POST, path, handler); }
-  public Http3Server put(string path, HttpHandler handler) { return route(HttpMethod.PUT, path, handler); }
-  public Http3Server deleteRoute(string path, HttpHandler handler) { return route(HttpMethod.DELETE, path, handler); }
-  public Http3Server patch(string path, HttpHandler handler) { return route(HttpMethod.PATCH, path, handler); }
+  Http3Server get(string path, HttpHandler handler) { return route(HttpMethod.GET, path, handler); }
+  Http3Server post(string path, HttpHandler handler) { return route(HttpMethod.POST, path, handler); }
+  Http3Server put(string path, HttpHandler handler) { return route(HttpMethod.PUT, path, handler); }
+  Http3Server deleteRoute(string path, HttpHandler handler) { return route(HttpMethod.DELETE, path, handler); }
+  Http3Server patch(string path, HttpHandler handler) { return route(HttpMethod.PATCH, path, handler); }
 
-  public Http3Server setFallbackHandler(HttpHandler handler) {
+  Http3Server setFallbackHandler(HttpHandler handler) {
     this.fallbackHandler = handler;
     return this;
   }
 
-  public synchronized void start() {
+  synchronized void start() {
     if (running.load()) return;
     running.store(true);
     acceptThread = spawn_run("mar-h3-accept", () -> {
@@ -498,7 +498,7 @@ public class Http3Server implements Closeable {
     });
   }
 
-  public synchronized void stop() {
+  synchronized void stop() {
     running.store(false);
     listener.close();
     if (acceptThread != null) {
@@ -508,13 +508,13 @@ public class Http3Server implements Closeable {
   }
 
   @Override
-  public void close() {
+  void close() {
     stop();
   }
 
   private HttpHandler findHandler(HttpMethod method, string reqPath, boolean* matchedOther) {
     *matchedOther = false;
-    for (ulong i = 0ul; i < routes.size(); i++) {
+    for (ulong i = 0; i < routes.size(); i++) {
       HttpRouteEntry r = routes[i];
       if (r.path == reqPath) {
         if (r.method == method || (method == HttpMethod.HEAD && r.method == HttpMethod.GET)) {
@@ -556,7 +556,7 @@ public class Http3Server implements Closeable {
       boolean sawHeaders = false;
       HttpHeaders headers = new HttpHeaders();
       ByteArrayOutputStream bodyBuf = new ByteArrayOutputStream(128ul);
-      ulong skippedUnknown = 0ul;
+      ulong skippedUnknown = 0;
 
       while (true) {
         ulong? fTypeOpt = reader.readVarintOrEof();
@@ -573,7 +573,7 @@ public class Http3Server implements Closeable {
           }
           ubyte[] block = reader.readExactBytes(fLen);
           HttpHeader[] decoded = dec.decode(block);
-          for (ulong i = 0ul; i < decoded.length; i++) {
+          for (ulong i = 0; i < decoded.length; i++) {
             string k = decoded[i].name;
             string v = decoded[i].value;
             if (k == ":method") {

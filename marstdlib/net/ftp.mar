@@ -7,7 +7,7 @@ import parent net;
  *
  * @since 0.1.7
  */
-public enum FtpTransferMode : ubyte {
+enum FtpTransferMode : ubyte {
   /** Binary image transfer (`TYPE I`) — exact byte-for-byte preservation (default). */
   BINARY = 0u8,
   /** Text transfer (`TYPE A`). */
@@ -19,7 +19,7 @@ public enum FtpTransferMode : ubyte {
  *
  * @since 0.1.7
  */
-public enum FtpSecurityMode : ubyte {
+enum FtpSecurityMode : ubyte {
   /** Plaintext FTP (port 21). */
   PLAIN = 0u8,
   /** Explicit FTPS: connect in plaintext then upgrade via `AUTH TLS`, `PBSZ 0`, `PROT P` (RFC 4217). */
@@ -33,30 +33,30 @@ public enum FtpSecurityMode : ubyte {
  *
  * @since 0.1.7
  */
-public class FtpReply {
+class FtpReply {
   /** Three-digit numeric reply code (`100..599`). */
-  public const int code;
+  const int code;
 
   /** Final line reply text (after the 3-digit code and space). */
-  public const string message;
+  const string message;
 
   /** All lines belonging to this reply (length 1 for single-line replies). */
-  public string[] lines;
+  string[] lines;
 
-  public FtpReply(int code, string message, string[] lines) {
+  FtpReply(int code, string message, string[] lines) {
     this.code = code;
     this.message = message;
     this.lines = lines;
   }
 
-  public boolean isPreliminary => code >= 100 && code < 200;
-  public boolean isPositiveCompletion => code >= 200 && code < 300;
-  public boolean isPositiveIntermediate => code >= 300 && code < 400;
-  public boolean isTransientNegative => code >= 400 && code < 500;
-  public boolean isPermanentNegative => code >= 500 && code < 600;
+  boolean isPreliminary => code >= 100 && code < 200;
+  boolean isPositiveCompletion => code >= 200 && code < 300;
+  boolean isPositiveIntermediate => code >= 300 && code < 400;
+  boolean isTransientNegative => code >= 400 && code < 500;
+  boolean isPermanentNegative => code >= 500 && code < 600;
 
   @Override
-  public string toString() {
+  string toString() {
     return "\{code} \{message}";
   }
 }
@@ -66,20 +66,20 @@ public class FtpReply {
  *
  * @since 0.1.7
  */
-public class FtpEntry {
+class FtpEntry {
   /** Entry filename (excluding parent path). */
-  public const string name;
+  const string name;
 
   /** `true` if this entry is a directory, `false` for regular files/other entries. */
-  public const boolean isDirectory;
+  const boolean isDirectory;
 
   /** Reported file size in bytes (`0` for directories or when unknown). */
-  public const ulong size;
+  const ulong size;
 
   /** Original unparsed listing line from the server. */
-  public const string rawLine;
+  const string rawLine;
 
-  public FtpEntry(string name, boolean isDirectory, ulong size, string rawLine) {
+  FtpEntry(string name, boolean isDirectory, ulong size, string rawLine) {
     this.name = name;
     this.isDirectory = isDirectory;
     this.size = size;
@@ -87,7 +87,7 @@ public class FtpEntry {
   }
 
   @Override
-  public string toString() {
+  string toString() {
     return isDirectory ? "\{name}/" : "\{name} (\{size} B)";
   }
 }
@@ -97,36 +97,36 @@ public class FtpEntry {
  *
  * @since 0.1.7
  */
-public class FtpClientConfig {
+class FtpClientConfig {
   /** TCP connection timeout (default 15 seconds). */
-  public Duration connectTimeout;
+  Duration connectTimeout;
 
   /** Socket read/write timeout for control and data channels (default 30 seconds). */
-  public Duration readTimeout;
+  Duration readTimeout;
 
   /** Transport security mode (`PLAIN`, `EXPLICIT_TLS`, or `IMPLICIT_TLS`). */
-  public FtpSecurityMode securityMode;
+  FtpSecurityMode securityMode;
 
   /** TLS 1.3 client configuration used for FTPS control and data channels. */
-  public TlsConfig tlsConfig;
+  TlsConfig tlsConfig;
 
   /** Prefer RFC 2428 `EPSV` over legacy `PASV` with automatic fallback (default `true`). */
-  public boolean useEpsv;
+  boolean useEpsv;
 
   /**
    * Whether to honor the IPv4 host advertised in a `227 PASV` reply (`false` by default).
    * When `false`, the client always connects to the control-channel host using only the
    * advertised PASV port, preventing FTP bounce / SSRF redirection attacks.
    */
-  public boolean allowPasvHostOverride;
+  boolean allowPasvHostOverride;
 
   /** Initial transfer mode negotiated upon login (default `FtpTransferMode.BINARY`). */
-  public FtpTransferMode transferMode;
+  FtpTransferMode transferMode;
 
   /** Maximum bytes buffered in memory by `downloadBytes` / `list` (default `64 MiB`). */
-  public ulong maxMemoryTransferBytes;
+  ulong maxMemoryTransferBytes;
 
-  public FtpClientConfig() {
+  FtpClientConfig() {
     this.connectTimeout = Duration.ofSeconds(15l);
     this.readTimeout = Duration.ofSeconds(30l);
     this.securityMode = FtpSecurityMode.PLAIN;
@@ -137,28 +137,28 @@ public class FtpClientConfig {
     this.maxMemoryTransferBytes = 64ul * 1024ul * 1024ul;
   }
 
-  public static FtpClientConfig defaultConfig() {
+  static FtpClientConfig defaultConfig() {
     return new FtpClientConfig();
   }
 
-  public FtpClientConfig withConnectTimeout(Duration t) { this.connectTimeout = t; return this; }
-  public FtpClientConfig withReadTimeout(Duration t) { this.readTimeout = t; return this; }
-  public FtpClientConfig withSecurityMode(FtpSecurityMode mode) { this.securityMode = mode; return this; }
-  public FtpClientConfig withTlsConfig(TlsConfig cfg) { this.tlsConfig = cfg; return this; }
-  public FtpClientConfig withUseEpsv(boolean enabled) { this.useEpsv = enabled; return this; }
-  public FtpClientConfig withAllowPasvHostOverride(boolean enabled) { this.allowPasvHostOverride = enabled; return this; }
-  public FtpClientConfig withTransferMode(FtpTransferMode mode) { this.transferMode = mode; return this; }
-  public FtpClientConfig withMaxMemoryTransferBytes(ulong maxBytes) { this.maxMemoryTransferBytes = maxBytes; return this; }
+  FtpClientConfig withConnectTimeout(Duration t) { this.connectTimeout = t; return this; }
+  FtpClientConfig withReadTimeout(Duration t) { this.readTimeout = t; return this; }
+  FtpClientConfig withSecurityMode(FtpSecurityMode mode) { this.securityMode = mode; return this; }
+  FtpClientConfig withTlsConfig(TlsConfig cfg) { this.tlsConfig = cfg; return this; }
+  FtpClientConfig withUseEpsv(boolean enabled) { this.useEpsv = enabled; return this; }
+  FtpClientConfig withAllowPasvHostOverride(boolean enabled) { this.allowPasvHostOverride = enabled; return this; }
+  FtpClientConfig withTransferMode(FtpTransferMode mode) { this.transferMode = mode; return this; }
+  FtpClientConfig withMaxMemoryTransferBytes(ulong maxBytes) { this.maxMemoryTransferBytes = maxBytes; return this; }
 }
 
 // ==================== Shared FTP Wire & Parsing Helpers ====================
 
-private const ulong FTP_MAX_REPLY_LINES = 512ul;
-private const ulong FTP_MAX_LINE_BYTES = 8192ul;
+private const ulong FTP_MAX_REPLY_LINES = 512;
+private const ulong FTP_MAX_LINE_BYTES = 8192;
 
 internal void ftp_validate_no_crlf(string value, string label) {
   const ubyte* ptr = (const ubyte*) value.buffer;
-  for (ulong i = 0ul; i < value.length; i++) {
+  for (ulong i = 0; i < value.length; i++) {
     ubyte b = ptr[i];
     if (b == 13u8 || b == 10u8 || b == 0u8) {
       throw new FtpException("Forbidden CR/LF/NUL byte in FTP \{label}");
@@ -188,8 +188,8 @@ internal ulong ftp_parse_ulong_strict(string s, string label) {
     throw new FtpException("Empty numeric field in \{label}");
   }
   const ubyte* p = (const ubyte*) s.buffer;
-  ulong v = 0ul;
-  for (ulong i = 0ul; i < s.length; i++) {
+  ulong v = 0;
+  for (ulong i = 0; i < s.length; i++) {
     ubyte b = p[i];
     if (b < (ubyte) '0' || b > (ubyte) '9') {
       throw new FtpException("Invalid numeric value '\{s}' in \{label}");
@@ -243,10 +243,10 @@ internal FtpReply ftp_read_reply(InputStream inS) {
 }
 
 internal struct FtpPassiveEndpoint {
-  public string host;
-  public ushort port;
+  string host;
+  ushort port;
 
-  public FtpPassiveEndpoint(string host, ushort port) {
+  FtpPassiveEndpoint(string host, ushort port) {
     this.host = host;
     this.port = port;
   }
@@ -342,11 +342,11 @@ internal FtpEntry ftp_parse_list_line(string rawLine) {
   if ((first == (ubyte) 'd' || first == (ubyte) '-' || first == (ubyte) 'l') && line.length >= 10ul) {
     boolean isDir = (first == (ubyte) 'd');
     // Tokenize first 8 whitespace-separated columns, keeping remainder as filename (preserves spaces!)
-    ulong pos = 0ul;
+    ulong pos = 0;
     ulong n = line.length;
-    ulong col = 0ul;
-    ulong sizeVal = 0ul;
-    ulong nameStart = 0ul;
+    ulong col = 0;
+    ulong sizeVal = 0;
+    ulong nameStart = 0;
     while (pos < n && col < 8ul) {
       while (pos < n && (ptr[pos] == (ubyte) ' ' || ptr[pos] == (ubyte) '\t')) {
         pos++;
@@ -359,7 +359,7 @@ internal FtpEntry ftp_parse_list_line(string rawLine) {
         string szTok = slice_bytes(line, tokStart, pos);
         boolean allDigits = true;
         const ubyte* sp = (const ubyte*) szTok.buffer;
-        for (ulong k = 0ul; k < szTok.length; k++) {
+        for (ulong k = 0; k < szTok.length; k++) {
           if (sp[k] < (ubyte) '0' || sp[k] > (ubyte) '9') {
             allDigits = false;
             break;
@@ -394,7 +394,7 @@ internal FtpEntry ftp_parse_list_line(string rawLine) {
  *
  * @since 0.1.7
  */
-public class FtpClient implements Closeable {
+class FtpClient implements Closeable {
   private string serverHost;
   private ushort serverPort;
   private FtpClientConfig config;
@@ -429,21 +429,21 @@ public class FtpClient implements Closeable {
   }
 
   /** Initial `220` greeting reply sent by the FTP server upon connect. */
-  public FtpReply welcomeReply => welcomeReplyVal;
+  FtpReply welcomeReply => welcomeReplyVal;
 
   /** Returns `true` if the control channel is encrypted with TLS 1.3. */
-  public boolean isTlsActive => controlTls != null;
+  boolean isTlsActive => controlTls != null;
 
   /** Returns `true` if this client has been closed. */
-  public boolean isClosed => closedVal;
+  boolean isClosed => closedVal;
 
   /** Connects to an FTP server on `host:port` using default plaintext settings. */
-  public static FtpClient connect(string host, ushort port) {
+  static FtpClient connect(string host, ushort port) {
     return connect(host, port, FtpClientConfig.defaultConfig());
   }
 
   /** Connects to an FTP/FTPS server on `host:port` with explicit `config`. */
-  public static FtpClient connect(string host, ushort port, FtpClientConfig config) {
+  static FtpClient connect(string host, ushort port, FtpClientConfig config) {
     FtpClientConfig cfg = config != null ? config : FtpClientConfig.defaultConfig();
     TcpStream sock = TcpStream.connect(host, port, cfg.connectTimeout);
     sock.setReadTimeout(cfg.readTimeout);
@@ -495,7 +495,7 @@ public class FtpClient implements Closeable {
    * logs in automatically; if `ftps://` is used with a default `PLAIN` config,
    * automatically switches to `IMPLICIT_TLS`.
    */
-  public static FtpClient connect(Url url, FtpClientConfig config) {
+  static FtpClient connect(Url url, FtpClientConfig config) {
     if (url.scheme != "ftp" && url.scheme != "ftps") {
       throw new FtpException("Unsupported scheme '\{url.scheme}' for FTP client");
     }
@@ -523,7 +523,7 @@ public class FtpClient implements Closeable {
   }
 
   /** Connects using an `ftp://` or `ftps://` URL with default configuration. */
-  public static FtpClient connect(Url url) {
+  static FtpClient connect(Url url) {
     return connect(url, null);
   }
 
@@ -532,7 +532,7 @@ public class FtpClient implements Closeable {
    *
    * @throws FtpException If the command contains CR/LF/NUL or the connection is closed.
    */
-  public synchronized FtpReply sendCommand(string command) {
+  synchronized FtpReply sendCommand(string command) {
     if (closedVal) {
       throw new FtpException("FTP client is closed");
     }
@@ -559,7 +559,7 @@ public class FtpClient implements Closeable {
    * Upgrades an existing plaintext FTP session to FTPS using RFC 4217
    * (`AUTH TLS`, TLS 1.3 handshake, `PBSZ 0`, `PROT P`).
    */
-  public synchronized void upgradeToTls() {
+  synchronized void upgradeToTls() {
     if (controlTls != null) {
       return;
     }
@@ -574,7 +574,7 @@ public class FtpClient implements Closeable {
   }
 
   /** Authenticates with `USER` / `PASS` and sets the configured transfer mode. */
-  public void login(string username, string password) {
+  void login(string username, string password) {
     ftp_validate_no_crlf(username, "username");
     ftp_validate_no_crlf(password, "password");
     FtpReply uReply = sendCommand("USER \{username}");
@@ -590,12 +590,12 @@ public class FtpClient implements Closeable {
   }
 
   /** Authenticates as `"anonymous"` with password `"anonymous@mar.local"`. */
-  public void loginAnonymous() {
+  void loginAnonymous() {
     login("anonymous", "anonymous@mar.local");
   }
 
   /** Switches the data transfer representation (`TYPE I` or `TYPE A`). */
-  public void setTransferMode(FtpTransferMode mode) {
+  void setTransferMode(FtpTransferMode mode) {
     string code = mode == FtpTransferMode.BINARY ? "I" : "A";
     FtpReply r = sendCommand("TYPE \{code}");
     if (!r.isPositiveCompletion) {
@@ -604,7 +604,7 @@ public class FtpClient implements Closeable {
   }
 
   /** Sends `NOOP` to verify control channel liveness. */
-  public void noop() {
+  void noop() {
     FtpReply r = sendCommand("NOOP");
     if (!r.isPositiveCompletion) {
       throw new FtpException("FTP NOOP failed: \{r}", r.code);
@@ -612,7 +612,7 @@ public class FtpClient implements Closeable {
   }
 
   /** Queries server system identification via `SYST`. */
-  public string syst() {
+  string syst() {
     FtpReply r = sendCommand("SYST");
     if (!r.isPositiveCompletion) {
       throw new FtpException("FTP SYST failed: \{r}", r.code);
@@ -621,7 +621,7 @@ public class FtpClient implements Closeable {
   }
 
   /** Queries server extensions via `FEAT` (multi-line RFC 2389 reply). */
-  public string[] features() {
+  string[] features() {
     FtpReply r = sendCommand("FEAT");
     if (!r.isPositiveCompletion) {
       throw new FtpException("FTP FEAT failed: \{r}", r.code);
@@ -630,7 +630,7 @@ public class FtpClient implements Closeable {
       return new string[0];
     }
     ArrayList<string> feats = new ArrayList<string>(r.lines.length);
-    for (ulong i = 1ul; i + 1ul < r.lines.length; i++) {
+    for (ulong i = 1; i + 1ul < r.lines.length; i++) {
       string f = trim(r.lines[i]);
       if (f.length > 0ul) {
         feats.add(f);
@@ -640,7 +640,7 @@ public class FtpClient implements Closeable {
   }
 
   /** Returns the current remote working directory (`PWD`). */
-  public string pwd() {
+  string pwd() {
     FtpReply r = sendCommand("PWD");
     if (!r.isPositiveCompletion) {
       throw new FtpException("FTP PWD failed: \{r}", r.code);
@@ -649,7 +649,7 @@ public class FtpClient implements Closeable {
   }
 
   /** Changes the current remote working directory (`CWD`). */
-  public void cwd(string path) {
+  void cwd(string path) {
     ftp_validate_no_crlf(path, "path");
     FtpReply r = sendCommand("CWD \{path}");
     if (!r.isPositiveCompletion) {
@@ -658,7 +658,7 @@ public class FtpClient implements Closeable {
   }
 
   /** Moves up one directory level (`CDUP`). */
-  public void cdup() {
+  void cdup() {
     FtpReply r = sendCommand("CDUP");
     if (!r.isPositiveCompletion) {
       throw new FtpException("FTP CDUP failed: \{r}", r.code);
@@ -666,7 +666,7 @@ public class FtpClient implements Closeable {
   }
 
   /** Creates a remote directory (`MKD`). */
-  public void mkdir(string path) {
+  void mkdir(string path) {
     ftp_validate_no_crlf(path, "path");
     FtpReply r = sendCommand("MKD \{path}");
     if (!r.isPositiveCompletion) {
@@ -675,7 +675,7 @@ public class FtpClient implements Closeable {
   }
 
   /** Removes an empty remote directory (`RMD`). */
-  public void rmdir(string path) {
+  void rmdir(string path) {
     ftp_validate_no_crlf(path, "path");
     FtpReply r = sendCommand("RMD \{path}");
     if (!r.isPositiveCompletion) {
@@ -684,7 +684,7 @@ public class FtpClient implements Closeable {
   }
 
   /** Deletes a remote file (`DELE`). */
-  public void deleteFile(string path) {
+  void deleteFile(string path) {
     ftp_validate_no_crlf(path, "path");
     FtpReply r = sendCommand("DELE \{path}");
     if (!r.isPositiveCompletion) {
@@ -693,7 +693,7 @@ public class FtpClient implements Closeable {
   }
 
   /** Renames a remote file or directory (`RNFR` + `RNTO`). */
-  public void rename(string fromPath, string toPath) {
+  void rename(string fromPath, string toPath) {
     ftp_validate_no_crlf(fromPath, "fromPath");
     ftp_validate_no_crlf(toPath, "toPath");
     FtpReply r1 = sendCommand("RNFR \{fromPath}");
@@ -707,7 +707,7 @@ public class FtpClient implements Closeable {
   }
 
   /** Queries the byte size of a remote file (`SIZE`, RFC 3659). */
-  public ulong fileSize(string path) {
+  ulong fileSize(string path) {
     ftp_validate_no_crlf(path, "path");
     FtpReply r = sendCommand("SIZE \{path}");
     if (r.code != 213) {
@@ -764,7 +764,7 @@ public class FtpClient implements Closeable {
       }
 
       ubyte[] scratch = new ubyte[8192];
-      ulong total = 0ul;
+      ulong total = 0;
       while (true) {
         ulong n = dataIn.read((byte*) scratch.buffer, 0ul, scratch.length);
         if (n == 0ul) {
@@ -819,7 +819,7 @@ public class FtpClient implements Closeable {
       }
 
       ubyte[] scratch = new ubyte[8192];
-      ulong total = 0ul;
+      ulong total = 0;
       while (true) {
         ulong n = src.read((byte*) scratch.buffer, 0ul, scratch.length);
         if (n == 0ul) {
@@ -857,12 +857,12 @@ public class FtpClient implements Closeable {
   // ==================== High-Level Transfers & Listings ====================
 
   /** Lists entries in the current remote working directory (`LIST`). */
-  public FtpEntry[] list() {
+  FtpEntry[] list() {
     return list("");
   }
 
   /** Lists entries in `path` (`LIST [path]`). */
-  public FtpEntry[] list(string path) {
+  FtpEntry[] list(string path) {
     ftp_validate_no_crlf(path, "path");
     string cmd = path.length > 0ul ? "LIST \{path}" : "LIST";
     ByteArrayOutputStream out = new ByteArrayOutputStream(512ul);
@@ -870,7 +870,7 @@ public class FtpClient implements Closeable {
     string text = out.toString();
     string[] rawLines = split_lines(text);
     ArrayList<FtpEntry> entries = new ArrayList<FtpEntry>(rawLines.length);
-    for (ulong i = 0ul; i < rawLines.length; i++) {
+    for (ulong i = 0; i < rawLines.length; i++) {
       FtpEntry e = ftp_parse_list_line(rawLines[i]);
       if (e != null) {
         entries.add(e);
@@ -880,19 +880,19 @@ public class FtpClient implements Closeable {
   }
 
   /** Lists raw entry names in the current directory (`NLST`). */
-  public string[] listNames() {
+  string[] listNames() {
     return listNames("");
   }
 
   /** Lists raw entry names in `path` (`NLST [path]`). */
-  public string[] listNames(string path) {
+  string[] listNames(string path) {
     ftp_validate_no_crlf(path, "path");
     string cmd = path.length > 0ul ? "NLST \{path}" : "NLST";
     ByteArrayOutputStream out = new ByteArrayOutputStream(256ul);
     readFromDataChannel(cmd, out, config.maxMemoryTransferBytes);
     string[] rawLines = split_lines(out.toString());
     ArrayList<string> names = new ArrayList<string>(rawLines.length);
-    for (ulong i = 0ul; i < rawLines.length; i++) {
+    for (ulong i = 0; i < rawLines.length; i++) {
       string ln = trim(rawLines[i]);
       if (ln.length > 0ul) {
         names.add(ln);
@@ -902,7 +902,7 @@ public class FtpClient implements Closeable {
   }
 
   /** Streams remote file `path` (`RETR`) directly into `dest`, returning total bytes transferred. */
-  public ulong downloadTo(string path, OutputStream dest) {
+  ulong downloadTo(string path, OutputStream dest) {
     if (dest == null) {
       throw new NullPointerException("dest must not be null.");
     }
@@ -911,7 +911,7 @@ public class FtpClient implements Closeable {
   }
 
   /** Downloads remote file `path` (`RETR`) completely into a `ubyte[]`. */
-  public ubyte[] downloadBytes(string path) {
+  ubyte[] downloadBytes(string path) {
     ftp_validate_no_crlf(path, "path");
     ByteArrayOutputStream out = new ByteArrayOutputStream(1024ul);
     readFromDataChannel("RETR \{path}", out, config.maxMemoryTransferBytes);
@@ -919,7 +919,7 @@ public class FtpClient implements Closeable {
   }
 
   /** Uploads bytes from `src` stream into remote file `path` (`STOR`), returning bytes sent. */
-  public ulong uploadFrom(string path, InputStream src) {
+  ulong uploadFrom(string path, InputStream src) {
     if (src == null) {
       throw new NullPointerException("src must not be null.");
     }
@@ -928,13 +928,13 @@ public class FtpClient implements Closeable {
   }
 
   /** Uploads `data` into remote file `path` (`STOR`). */
-  public void uploadBytes(string path, ubyte[] data) {
+  void uploadBytes(string path, ubyte[] data) {
     ByteArrayInputStream src = new ByteArrayInputStream(data);
     uploadFrom(path, src);
   }
 
   /** Appends bytes from `src` stream onto remote file `path` (`APPE`), returning bytes sent. */
-  public ulong appendFrom(string path, InputStream src) {
+  ulong appendFrom(string path, InputStream src) {
     if (src == null) {
       throw new NullPointerException("src must not be null.");
     }
@@ -943,13 +943,13 @@ public class FtpClient implements Closeable {
   }
 
   /** Appends `data` onto remote file `path` (`APPE`). */
-  public void appendBytes(string path, ubyte[] data) {
+  void appendBytes(string path, ubyte[] data) {
     ByteArrayInputStream src = new ByteArrayInputStream(data);
     appendFrom(path, src);
   }
 
   /** Sends `QUIT` cleanly and closes the control connection. */
-  public void quit() {
+  void quit() {
     if (closedVal) {
       return;
     }
@@ -962,7 +962,7 @@ public class FtpClient implements Closeable {
   }
 
   @Override
-  public synchronized void close() {
+  synchronized void close() {
     if (closedVal) {
       return;
     }
@@ -985,7 +985,7 @@ public class FtpClient implements Closeable {
  *
  * @since 0.1.7
  */
-public interface FtpAuthenticator {
+interface FtpAuthenticator {
   /** Returns `true` if `(username, password)` is permitted to log in. */
   boolean authenticate(string username, string password);
 }
@@ -995,29 +995,29 @@ public interface FtpAuthenticator {
  *
  * @since 0.1.7
  */
-public class FtpServerConfig {
+class FtpServerConfig {
   /** Per-connection socket timeout (default 30 seconds). */
-  public Duration readTimeout;
+  Duration readTimeout;
 
   /** Greeting banner sent on `220` connect. */
-  public string banner;
+  string banner;
 
   /** Optional authenticator (`null` accepts any username/password). */
-  public FtpAuthenticator authenticator;
+  FtpAuthenticator authenticator;
 
   /** Optional TLS 1.3 server configuration enabling FTPS (`AUTH TLS` or implicit FTPS). */
-  public TlsServerConfig tlsConfig;
+  TlsServerConfig tlsConfig;
 
   /** If `true` and `tlsConfig != null`, negotiates TLS immediately on connect (implicit FTPS). */
-  public boolean implicitTls;
+  boolean implicitTls;
 
   /** Whether to accept `EPSV` commands (default `true`). */
-  public boolean allowEpsv;
+  boolean allowEpsv;
 
   /** Whether to accept `PASV` commands (default `true`). */
-  public boolean allowPasv;
+  boolean allowPasv;
 
-  public FtpServerConfig() {
+  FtpServerConfig() {
     this.readTimeout = Duration.ofSeconds(30l);
     this.banner = "Mar FTP/FTPS Server Ready";
     this.authenticator = null;
@@ -1027,13 +1027,13 @@ public class FtpServerConfig {
     this.allowPasv = true;
   }
 
-  public FtpServerConfig withReadTimeout(Duration t) { this.readTimeout = t; return this; }
-  public FtpServerConfig withBanner(string b) { this.banner = b; return this; }
-  public FtpServerConfig withAuthenticator(FtpAuthenticator auth) { this.authenticator = auth; return this; }
-  public FtpServerConfig withTlsConfig(TlsServerConfig cfg) { this.tlsConfig = cfg; return this; }
-  public FtpServerConfig withImplicitTls(boolean enabled) { this.implicitTls = enabled; return this; }
-  public FtpServerConfig withAllowEpsv(boolean enabled) { this.allowEpsv = enabled; return this; }
-  public FtpServerConfig withAllowPasv(boolean enabled) { this.allowPasv = enabled; return this; }
+  FtpServerConfig withReadTimeout(Duration t) { this.readTimeout = t; return this; }
+  FtpServerConfig withBanner(string b) { this.banner = b; return this; }
+  FtpServerConfig withAuthenticator(FtpAuthenticator auth) { this.authenticator = auth; return this; }
+  FtpServerConfig withTlsConfig(TlsServerConfig cfg) { this.tlsConfig = cfg; return this; }
+  FtpServerConfig withImplicitTls(boolean enabled) { this.implicitTls = enabled; return this; }
+  FtpServerConfig withAllowEpsv(boolean enabled) { this.allowEpsv = enabled; return this; }
+  FtpServerConfig withAllowPasv(boolean enabled) { this.allowPasv = enabled; return this; }
 }
 
 /**
@@ -1046,7 +1046,7 @@ public class FtpServerConfig {
  *
  * @since 0.1.7
  */
-public class FtpServer implements Closeable {
+class FtpServer implements Closeable {
   private TcpListener listener;
   private WritableFileSystem fs;
   private FtpServerConfig config;
@@ -1062,12 +1062,12 @@ public class FtpServer implements Closeable {
   }
 
   /** Binds a new `FtpServer` to `host:port` serving `fs` with default settings. */
-  public static FtpServer bind(string host, ushort port, WritableFileSystem fs) {
+  static FtpServer bind(string host, ushort port, WritableFileSystem fs) {
     return bind(host, port, fs, new FtpServerConfig());
   }
 
   /** Binds a new `FtpServer` to `host:port` serving `fs` with explicit `config`. */
-  public static FtpServer bind(string host, ushort port, WritableFileSystem fs, FtpServerConfig config) {
+  static FtpServer bind(string host, ushort port, WritableFileSystem fs, FtpServerConfig config) {
     if (fs == null) {
       throw new NullPointerException("fs must not be null.");
     }
@@ -1076,10 +1076,10 @@ public class FtpServer implements Closeable {
   }
 
   /** Local bound socket address (useful with ephemeral port `0`). */
-  public SocketAddr localAddr => listener.localAddr;
+  SocketAddr localAddr => listener.localAddr;
 
   /** Starts the background accept loop thread. */
-  public synchronized void start() {
+  synchronized void start() {
     if (running.load()) {
       return;
     }
@@ -1101,7 +1101,7 @@ public class FtpServer implements Closeable {
   }
 
   /** Stops the server and closes the listening socket. */
-  public synchronized void stop() {
+  synchronized void stop() {
     running.store(false);
     try {
       listener.close();
@@ -1117,7 +1117,7 @@ public class FtpServer implements Closeable {
   }
 
   @Override
-  public void close() {
+  void close() {
     stop();
   }
 
@@ -1130,7 +1130,7 @@ public class FtpServer implements Closeable {
 
     string[] segs = split(combined, "/");
     ArrayList<string> stack = new ArrayList<string>();
-    for (ulong i = 0ul; i < segs.length; i++) {
+    for (ulong i = 0; i < segs.length; i++) {
       string s = segs[i];
       if (s.length == 0ul || s == ".") {
         continue;
@@ -1147,7 +1147,7 @@ public class FtpServer implements Closeable {
       return "/";
     }
     StringBuilder sb = new StringBuilder(combined.length);
-    for (ulong i = 0ul; i < stack.size(); i++) {
+    for (ulong i = 0; i < stack.size(); i++) {
       sb.append('/');
       sb.append(stack[i]);
     }
@@ -1534,7 +1534,7 @@ public class FtpServer implements Closeable {
       if (cmd == "LIST") {
         DirEntry[] entries = fs.list(Path(target));
         StringBuilder sb = new StringBuilder(256ul);
-        for (ulong i = 0ul; i < entries.length; i++) {
+        for (ulong i = 0; i < entries.length; i++) {
           DirEntry e = entries[i];
           if (e.isDirectory) {
             sb.append("drwxr-xr-x 1 mar mar 0 Jan 01 00:00 ");
@@ -1557,7 +1557,7 @@ public class FtpServer implements Closeable {
       } else if (cmd == "NLST") {
         DirEntry[] entries = fs.list(Path(target));
         StringBuilder sb = new StringBuilder(128ul);
-        for (ulong i = 0ul; i < entries.length; i++) {
+        for (ulong i = 0; i < entries.length; i++) {
           sb.append(entries[i].name);
           sb.append("\r\n");
         }

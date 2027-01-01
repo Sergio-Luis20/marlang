@@ -5,40 +5,40 @@ import parent collections;
 private class UnmodifiableIterator<T> implements Iterator<T> {
   private ReadOnlyIterator<T> inner;
 
-  public UnmodifiableIterator(ReadOnlyIterator<T> inner) {
+  UnmodifiableIterator(ReadOnlyIterator<T> inner) {
     this.inner = inner;
   }
 
   @Override
-  public boolean hasNext() {
+  boolean hasNext() {
     return inner.hasNext();
   }
 
   @UnsafeCall
   @Override
-  public boolean hasNext() {
+  boolean hasNext() {
     return inner.hasNext();
   }
 
   @Override
-  public T next() {
+  T next() {
     return inner.next();
   }
 
   @UnsafeCall
   @Override
-  public T next() {
+  T next() {
     return inner.next();
   }
 
   @Override
-  public void remove() {
+  void remove() {
     throw new UnsupportedOperationException("Cannot remove from an unmodifiable view");
   }
 
   @UnsafeCall
   @Override
-  public void remove() {
+  void remove() {
     throw new UnsupportedOperationException("Cannot remove from an unmodifiable view");
   }
 }
@@ -46,152 +46,152 @@ private class UnmodifiableIterator<T> implements Iterator<T> {
 private class UnmodifiableCollection<T> implements Collection<T> {
   private ReadOnlyCollection<T> inner;
 
-  public UnmodifiableCollection(ReadOnlyCollection<T> inner) {
+  UnmodifiableCollection(ReadOnlyCollection<T> inner) {
     this.inner = inner;
   }
 
-  @Override public ulong size() { return inner.size(); }
-  @Override public boolean isEmpty() { return inner.isEmpty(); }
-  @Override public boolean contains(T value) { return inner.contains(value); }
-  @Override public T[] toArray() { return inner.toArray(); }
-  @Override public Iterator<T> iterator() { return new UnmodifiableIterator<T>(inner.iterator()); }
-  @Override public boolean add(T value) { throw new UnsupportedOperationException("Collection is unmodifiable"); }
-  @Override public boolean remove(T value) { throw new UnsupportedOperationException("Collection is unmodifiable"); }
-  @Override public void clear() { throw new UnsupportedOperationException("Collection is unmodifiable"); }
+  @Override ulong size() { return inner.size(); }
+  @Override boolean isEmpty() { return inner.isEmpty(); }
+  @Override boolean contains(T value) { return inner.contains(value); }
+  @Override T[] toArray() { return inner.toArray(); }
+  @Override Iterator<T> iterator() { return new UnmodifiableIterator<T>(inner.iterator()); }
+  @Override boolean add(T value) { throw new UnsupportedOperationException("Collection is unmodifiable"); }
+  @Override boolean remove(T value) { throw new UnsupportedOperationException("Collection is unmodifiable"); }
+  @Override void clear() { throw new UnsupportedOperationException("Collection is unmodifiable"); }
 }
 
 private class UnmodifiableList<T> implements List<T> {
   private ReadOnlyList<T> inner;
 
-  public UnmodifiableList(ReadOnlyList<T> inner) {
+  UnmodifiableList(ReadOnlyList<T> inner) {
     this.inner = inner;
   }
 
-  @Override public ulong size() { return inner.size(); }
-  @Override public boolean isEmpty() { return inner.isEmpty(); }
-  @Override public boolean contains(T value) { return inner.contains(value); }
-  @Override public T[] toArray() { return inner.toArray(); }
-  @Override public T get(ulong index) { return inner.get(index); }
-  @UnsafeCall @Override public T get(ulong index) { return inner.get(index); }
-  @Override public ulong? indexOf(T value) { return inner.indexOf(value); }
-  @Override public ulong? lastIndexOf(T value) { return inner.lastIndexOf(value); }
-  @Override public List<T> slice(ulong start, ulong end) { return new UnmodifiableList<T>(inner.slice(start, end)); }
-  @Override public Iterator<T> iterator() { return new UnmodifiableIterator<T>(inner.iterator()); }
-  @Override public void set(ulong index, T value) { throw new UnsupportedOperationException("List is unmodifiable"); }
-  @UnsafeCall @Override public void set(ulong index, T value) { throw new UnsupportedOperationException("List is unmodifiable"); }
-  @Override public boolean add(T value) { throw new UnsupportedOperationException("List is unmodifiable"); }
-  @Override public void insert(ulong index, T value) { throw new UnsupportedOperationException("List is unmodifiable"); }
-  @Override public T removeAt(ulong index) { throw new UnsupportedOperationException("List is unmodifiable"); }
-  @Override public boolean remove(T value) { throw new UnsupportedOperationException("List is unmodifiable"); }
-  @Override public void clear() { throw new UnsupportedOperationException("List is unmodifiable"); }
+  @Override ulong size() { return inner.size(); }
+  @Override boolean isEmpty() { return inner.isEmpty(); }
+  @Override boolean contains(T value) { return inner.contains(value); }
+  @Override T[] toArray() { return inner.toArray(); }
+  @Override T get(ulong index) { return inner.get(index); }
+  @UnsafeCall @Override T get(ulong index) { return inner.get(index); }
+  @Override ulong? indexOf(T value) { return inner.indexOf(value); }
+  @Override ulong? lastIndexOf(T value) { return inner.lastIndexOf(value); }
+  @Override List<T> slice(ulong start, ulong end) { return new UnmodifiableList<T>(inner.slice(start, end)); }
+  @Override Iterator<T> iterator() { return new UnmodifiableIterator<T>(inner.iterator()); }
+  @Override void set(ulong index, T value) { throw new UnsupportedOperationException("List is unmodifiable"); }
+  @UnsafeCall @Override void set(ulong index, T value) { throw new UnsupportedOperationException("List is unmodifiable"); }
+  @Override boolean add(T value) { throw new UnsupportedOperationException("List is unmodifiable"); }
+  @Override void insert(ulong index, T value) { throw new UnsupportedOperationException("List is unmodifiable"); }
+  @Override T removeAt(ulong index) { throw new UnsupportedOperationException("List is unmodifiable"); }
+  @Override boolean remove(T value) { throw new UnsupportedOperationException("List is unmodifiable"); }
+  @Override void clear() { throw new UnsupportedOperationException("List is unmodifiable"); }
 }
 
 private class UnmodifiableSet<T> implements Set<T> {
   private ReadOnlySet<T> inner;
 
-  public UnmodifiableSet(ReadOnlySet<T> inner) {
+  UnmodifiableSet(ReadOnlySet<T> inner) {
     this.inner = inner;
   }
 
-  @Override public ulong size() { return inner.size(); }
-  @Override public boolean isEmpty() { return inner.isEmpty(); }
-  @Override public boolean contains(T value) { return inner.contains(value); }
-  @Override public T[] toArray() { return inner.toArray(); }
-  @Override public Iterator<T> iterator() { return new UnmodifiableIterator<T>(inner.iterator()); }
-  @Override public boolean add(T value) { throw new UnsupportedOperationException("Set is unmodifiable"); }
-  @Override public boolean remove(T value) { throw new UnsupportedOperationException("Set is unmodifiable"); }
-  @Override public void clear() { throw new UnsupportedOperationException("Set is unmodifiable"); }
+  @Override ulong size() { return inner.size(); }
+  @Override boolean isEmpty() { return inner.isEmpty(); }
+  @Override boolean contains(T value) { return inner.contains(value); }
+  @Override T[] toArray() { return inner.toArray(); }
+  @Override Iterator<T> iterator() { return new UnmodifiableIterator<T>(inner.iterator()); }
+  @Override boolean add(T value) { throw new UnsupportedOperationException("Set is unmodifiable"); }
+  @Override boolean remove(T value) { throw new UnsupportedOperationException("Set is unmodifiable"); }
+  @Override void clear() { throw new UnsupportedOperationException("Set is unmodifiable"); }
 }
 
 private class UnmodifiableNavigableSet<T> implements NavigableSet<T> {
   private ReadOnlyNavigableSet<T> inner;
 
-  public UnmodifiableNavigableSet(ReadOnlyNavigableSet<T> inner) {
+  UnmodifiableNavigableSet(ReadOnlyNavigableSet<T> inner) {
     this.inner = inner;
   }
 
-  @Override public ulong size() { return inner.size(); }
-  @Override public boolean isEmpty() { return inner.isEmpty(); }
-  @Override public boolean contains(T value) { return inner.contains(value); }
-  @Override public T[] toArray() { return inner.toArray(); }
-  @Override public Iterator<T> iterator() { return new UnmodifiableIterator<T>(inner.iterator()); }
-  @Override public T first() { return inner.first(); }
-  @Override public T last() { return inner.last(); }
-  @Override public Maybe<T> tryFirst() { return inner.tryFirst(); }
-  @Override public Maybe<T> tryLast() { return inner.tryLast(); }
-  @Override public Maybe<T> floor(T value) { return inner.floor(value); }
-  @Override public Maybe<T> ceiling(T value) { return inner.ceiling(value); }
-  @Override public Maybe<T> lower(T value) { return inner.lower(value); }
-  @Override public Maybe<T> higher(T value) { return inner.higher(value); }
-  @Override public Maybe<T> pollFirst() { throw new UnsupportedOperationException("NavigableSet is unmodifiable"); }
-  @Override public Maybe<T> pollLast() { throw new UnsupportedOperationException("NavigableSet is unmodifiable"); }
-  @Override public boolean add(T value) { throw new UnsupportedOperationException("NavigableSet is unmodifiable"); }
-  @Override public boolean remove(T value) { throw new UnsupportedOperationException("NavigableSet is unmodifiable"); }
-  @Override public void clear() { throw new UnsupportedOperationException("NavigableSet is unmodifiable"); }
+  @Override ulong size() { return inner.size(); }
+  @Override boolean isEmpty() { return inner.isEmpty(); }
+  @Override boolean contains(T value) { return inner.contains(value); }
+  @Override T[] toArray() { return inner.toArray(); }
+  @Override Iterator<T> iterator() { return new UnmodifiableIterator<T>(inner.iterator()); }
+  @Override T first() { return inner.first(); }
+  @Override T last() { return inner.last(); }
+  @Override Maybe<T> tryFirst() { return inner.tryFirst(); }
+  @Override Maybe<T> tryLast() { return inner.tryLast(); }
+  @Override Maybe<T> floor(T value) { return inner.floor(value); }
+  @Override Maybe<T> ceiling(T value) { return inner.ceiling(value); }
+  @Override Maybe<T> lower(T value) { return inner.lower(value); }
+  @Override Maybe<T> higher(T value) { return inner.higher(value); }
+  @Override Maybe<T> pollFirst() { throw new UnsupportedOperationException("NavigableSet is unmodifiable"); }
+  @Override Maybe<T> pollLast() { throw new UnsupportedOperationException("NavigableSet is unmodifiable"); }
+  @Override boolean add(T value) { throw new UnsupportedOperationException("NavigableSet is unmodifiable"); }
+  @Override boolean remove(T value) { throw new UnsupportedOperationException("NavigableSet is unmodifiable"); }
+  @Override void clear() { throw new UnsupportedOperationException("NavigableSet is unmodifiable"); }
 }
 
 private class UnmodifiableMap<K, V> implements Map<K, V> {
   private ReadOnlyMap<K, V> inner;
 
-  public UnmodifiableMap(ReadOnlyMap<K, V> inner) {
+  UnmodifiableMap(ReadOnlyMap<K, V> inner) {
     this.inner = inner;
   }
 
-  @Override public ulong size() { return inner.size(); }
-  @Override public boolean isEmpty() { return inner.isEmpty(); }
-  @Override public V get(K key) { return inner.get(key); }
-  @Override public Maybe<V> tryGet(K key) { return inner.tryGet(key); }
-  @Override public boolean containsKey(K key) { return inner.containsKey(key); }
-  @Override public boolean containsValue(V value) { return inner.containsValue(value); }
-  @Override public K[] keys() { return inner.keys(); }
-  @Override public V[] values() { return inner.values(); }
-  @Override public MapEntry<K, V>[] entries() { return inner.entries(); }
-  @Override public Iterator<MapEntry<K, V>> iterator() { return new UnmodifiableIterator<MapEntry<K, V>>(inner.iterator()); }
-  @Override public void set(K key, V value) { throw new UnsupportedOperationException("Map is unmodifiable"); }
-  @Override public Maybe<V> put(K key, V value) { throw new UnsupportedOperationException("Map is unmodifiable"); }
-  @Override public boolean putIfAbsent(K key, V value) { throw new UnsupportedOperationException("Map is unmodifiable"); }
-  @Override public Maybe<V> remove(K key) { throw new UnsupportedOperationException("Map is unmodifiable"); }
-  @Override public void clear() { throw new UnsupportedOperationException("Map is unmodifiable"); }
+  @Override ulong size() { return inner.size(); }
+  @Override boolean isEmpty() { return inner.isEmpty(); }
+  @Override V get(K key) { return inner.get(key); }
+  @Override Maybe<V> tryGet(K key) { return inner.tryGet(key); }
+  @Override boolean containsKey(K key) { return inner.containsKey(key); }
+  @Override boolean containsValue(V value) { return inner.containsValue(value); }
+  @Override K[] keys() { return inner.keys(); }
+  @Override V[] values() { return inner.values(); }
+  @Override MapEntry<K, V>[] entries() { return inner.entries(); }
+  @Override Iterator<MapEntry<K, V>> iterator() { return new UnmodifiableIterator<MapEntry<K, V>>(inner.iterator()); }
+  @Override void set(K key, V value) { throw new UnsupportedOperationException("Map is unmodifiable"); }
+  @Override Maybe<V> put(K key, V value) { throw new UnsupportedOperationException("Map is unmodifiable"); }
+  @Override boolean putIfAbsent(K key, V value) { throw new UnsupportedOperationException("Map is unmodifiable"); }
+  @Override Maybe<V> remove(K key) { throw new UnsupportedOperationException("Map is unmodifiable"); }
+  @Override void clear() { throw new UnsupportedOperationException("Map is unmodifiable"); }
 }
 
 private class UnmodifiableNavigableMap<K, V> implements NavigableMap<K, V> {
   private ReadOnlyNavigableMap<K, V> inner;
 
-  public UnmodifiableNavigableMap(ReadOnlyNavigableMap<K, V> inner) {
+  UnmodifiableNavigableMap(ReadOnlyNavigableMap<K, V> inner) {
     this.inner = inner;
   }
 
-  @Override public ulong size() { return inner.size(); }
-  @Override public boolean isEmpty() { return inner.isEmpty(); }
-  @Override public V get(K key) { return inner.get(key); }
-  @Override public Maybe<V> tryGet(K key) { return inner.tryGet(key); }
-  @Override public boolean containsKey(K key) { return inner.containsKey(key); }
-  @Override public boolean containsValue(V value) { return inner.containsValue(value); }
-  @Override public K[] keys() { return inner.keys(); }
-  @Override public V[] values() { return inner.values(); }
-  @Override public MapEntry<K, V>[] entries() { return inner.entries(); }
-  @Override public Iterator<MapEntry<K, V>> iterator() { return new UnmodifiableIterator<MapEntry<K, V>>(inner.iterator()); }
-  @Override public K firstKey() { return inner.firstKey(); }
-  @Override public K lastKey() { return inner.lastKey(); }
-  @Override public Maybe<K> tryFirstKey() { return inner.tryFirstKey(); }
-  @Override public Maybe<K> tryLastKey() { return inner.tryLastKey(); }
-  @Override public Maybe<MapEntry<K, V>> firstEntry() { return inner.firstEntry(); }
-  @Override public Maybe<MapEntry<K, V>> lastEntry() { return inner.lastEntry(); }
-  @Override public Maybe<K> floorKey(K key) { return inner.floorKey(key); }
-  @Override public Maybe<K> ceilingKey(K key) { return inner.ceilingKey(key); }
-  @Override public Maybe<K> lowerKey(K key) { return inner.lowerKey(key); }
-  @Override public Maybe<K> higherKey(K key) { return inner.higherKey(key); }
-  @Override public Maybe<MapEntry<K, V>> floorEntry(K key) { return inner.floorEntry(key); }
-  @Override public Maybe<MapEntry<K, V>> ceilingEntry(K key) { return inner.ceilingEntry(key); }
-  @Override public Maybe<MapEntry<K, V>> lowerEntry(K key) { return inner.lowerEntry(key); }
-  @Override public Maybe<MapEntry<K, V>> higherEntry(K key) { return inner.higherEntry(key); }
-  @Override public Maybe<MapEntry<K, V>> pollFirstEntry() { throw new UnsupportedOperationException("NavigableMap is unmodifiable"); }
-  @Override public Maybe<MapEntry<K, V>> pollLastEntry() { throw new UnsupportedOperationException("NavigableMap is unmodifiable"); }
-  @Override public void set(K key, V value) { throw new UnsupportedOperationException("NavigableMap is unmodifiable"); }
-  @Override public Maybe<V> put(K key, V value) { throw new UnsupportedOperationException("NavigableMap is unmodifiable"); }
-  @Override public boolean putIfAbsent(K key, V value) { throw new UnsupportedOperationException("NavigableMap is unmodifiable"); }
-  @Override public Maybe<V> remove(K key) { throw new UnsupportedOperationException("NavigableMap is unmodifiable"); }
-  @Override public void clear() { throw new UnsupportedOperationException("NavigableMap is unmodifiable"); }
+  @Override ulong size() { return inner.size(); }
+  @Override boolean isEmpty() { return inner.isEmpty(); }
+  @Override V get(K key) { return inner.get(key); }
+  @Override Maybe<V> tryGet(K key) { return inner.tryGet(key); }
+  @Override boolean containsKey(K key) { return inner.containsKey(key); }
+  @Override boolean containsValue(V value) { return inner.containsValue(value); }
+  @Override K[] keys() { return inner.keys(); }
+  @Override V[] values() { return inner.values(); }
+  @Override MapEntry<K, V>[] entries() { return inner.entries(); }
+  @Override Iterator<MapEntry<K, V>> iterator() { return new UnmodifiableIterator<MapEntry<K, V>>(inner.iterator()); }
+  @Override K firstKey() { return inner.firstKey(); }
+  @Override K lastKey() { return inner.lastKey(); }
+  @Override Maybe<K> tryFirstKey() { return inner.tryFirstKey(); }
+  @Override Maybe<K> tryLastKey() { return inner.tryLastKey(); }
+  @Override Maybe<MapEntry<K, V>> firstEntry() { return inner.firstEntry(); }
+  @Override Maybe<MapEntry<K, V>> lastEntry() { return inner.lastEntry(); }
+  @Override Maybe<K> floorKey(K key) { return inner.floorKey(key); }
+  @Override Maybe<K> ceilingKey(K key) { return inner.ceilingKey(key); }
+  @Override Maybe<K> lowerKey(K key) { return inner.lowerKey(key); }
+  @Override Maybe<K> higherKey(K key) { return inner.higherKey(key); }
+  @Override Maybe<MapEntry<K, V>> floorEntry(K key) { return inner.floorEntry(key); }
+  @Override Maybe<MapEntry<K, V>> ceilingEntry(K key) { return inner.ceilingEntry(key); }
+  @Override Maybe<MapEntry<K, V>> lowerEntry(K key) { return inner.lowerEntry(key); }
+  @Override Maybe<MapEntry<K, V>> higherEntry(K key) { return inner.higherEntry(key); }
+  @Override Maybe<MapEntry<K, V>> pollFirstEntry() { throw new UnsupportedOperationException("NavigableMap is unmodifiable"); }
+  @Override Maybe<MapEntry<K, V>> pollLastEntry() { throw new UnsupportedOperationException("NavigableMap is unmodifiable"); }
+  @Override void set(K key, V value) { throw new UnsupportedOperationException("NavigableMap is unmodifiable"); }
+  @Override Maybe<V> put(K key, V value) { throw new UnsupportedOperationException("NavigableMap is unmodifiable"); }
+  @Override boolean putIfAbsent(K key, V value) { throw new UnsupportedOperationException("NavigableMap is unmodifiable"); }
+  @Override Maybe<V> remove(K key) { throw new UnsupportedOperationException("NavigableMap is unmodifiable"); }
+  @Override void clear() { throw new UnsupportedOperationException("NavigableMap is unmodifiable"); }
 }
 
 /** Returns an unmodifiable view of `collection` (mutators throw `UnsupportedOperationException`). */
@@ -247,234 +247,234 @@ private class UnmodifiableNavigableMap<K, V> implements NavigableMap<K, V> {
 private class SynchronizedCollection<T> implements Collection<T> {
   private Collection<T> inner;
 
-  public SynchronizedCollection(Collection<T> inner) {
+  SynchronizedCollection(Collection<T> inner) {
     this.inner = inner;
   }
 
-  @Override public synchronized ulong size() { return inner.size(); }
-  @Override public synchronized boolean isEmpty() { return inner.isEmpty(); }
-  @Override public synchronized boolean contains(T value) { return inner.contains(value); }
-  @Override public synchronized T[] toArray() { return inner.toArray(); }
-  @Override public synchronized boolean add(T value) { return inner.add(value); }
-  @Override public synchronized boolean remove(T value) { return inner.remove(value); }
-  @Override public synchronized void clear() { inner.clear(); }
-  @Override public synchronized Iterator<T> iterator() { return inner.iterator(); }
-  @Override public synchronized void forEach(Consumer<T> action) { inner.forEach(action); }
-  @UnsafeCall @Override public synchronized void forEach(Consumer<T> action) { inner.forEach(action); }
-  @Override public synchronized string toString() { return inner.toString(); }
+  @Override synchronized ulong size() { return inner.size(); }
+  @Override synchronized boolean isEmpty() { return inner.isEmpty(); }
+  @Override synchronized boolean contains(T value) { return inner.contains(value); }
+  @Override synchronized T[] toArray() { return inner.toArray(); }
+  @Override synchronized boolean add(T value) { return inner.add(value); }
+  @Override synchronized boolean remove(T value) { return inner.remove(value); }
+  @Override synchronized void clear() { inner.clear(); }
+  @Override synchronized Iterator<T> iterator() { return inner.iterator(); }
+  @Override synchronized void forEach(Consumer<T> action) { inner.forEach(action); }
+  @UnsafeCall @Override synchronized void forEach(Consumer<T> action) { inner.forEach(action); }
+  @Override synchronized string toString() { return inner.toString(); }
 }
 
 private class SynchronizedList<T> implements List<T> {
   private List<T> inner;
 
-  public SynchronizedList(List<T> inner) {
+  SynchronizedList(List<T> inner) {
     this.inner = inner;
   }
 
-  @Override public synchronized ulong size() { return inner.size(); }
-  @Override public synchronized boolean isEmpty() { return inner.isEmpty(); }
-  @Override public synchronized boolean contains(T value) { return inner.contains(value); }
-  @Override public synchronized T[] toArray() { return inner.toArray(); }
-  @Override public synchronized T get(ulong index) { return inner.get(index); }
-  @UnsafeCall @Override public synchronized T get(ulong index) { return inner.get(index); }
-  @Override public synchronized void set(ulong index, T value) { inner.set(index, value); }
-  @UnsafeCall @Override public synchronized void set(ulong index, T value) { inner.set(index, value); }
-  @Override public synchronized ulong? indexOf(T value) { return inner.indexOf(value); }
-  @Override public synchronized ulong? lastIndexOf(T value) { return inner.lastIndexOf(value); }
-  @Override public synchronized boolean add(T value) { return inner.add(value); }
-  @Override public synchronized void insert(ulong index, T value) { inner.insert(index, value); }
-  @Override public synchronized T removeAt(ulong index) { return inner.removeAt(index); }
-  @Override public synchronized boolean remove(T value) { return inner.remove(value); }
-  @Override public synchronized void clear() { inner.clear(); }
-  @Override public synchronized List<T> slice(ulong start, ulong end) { return new SynchronizedList<T>(inner.slice(start, end)); }
-  @Override public synchronized Iterator<T> iterator() { return inner.iterator(); }
-  @Override public synchronized void forEach(Consumer<T> action) { inner.forEach(action); }
-  @UnsafeCall @Override public synchronized void forEach(Consumer<T> action) { inner.forEach(action); }
-  @Override public synchronized string toString() { return inner.toString(); }
+  @Override synchronized ulong size() { return inner.size(); }
+  @Override synchronized boolean isEmpty() { return inner.isEmpty(); }
+  @Override synchronized boolean contains(T value) { return inner.contains(value); }
+  @Override synchronized T[] toArray() { return inner.toArray(); }
+  @Override synchronized T get(ulong index) { return inner.get(index); }
+  @UnsafeCall @Override synchronized T get(ulong index) { return inner.get(index); }
+  @Override synchronized void set(ulong index, T value) { inner.set(index, value); }
+  @UnsafeCall @Override synchronized void set(ulong index, T value) { inner.set(index, value); }
+  @Override synchronized ulong? indexOf(T value) { return inner.indexOf(value); }
+  @Override synchronized ulong? lastIndexOf(T value) { return inner.lastIndexOf(value); }
+  @Override synchronized boolean add(T value) { return inner.add(value); }
+  @Override synchronized void insert(ulong index, T value) { inner.insert(index, value); }
+  @Override synchronized T removeAt(ulong index) { return inner.removeAt(index); }
+  @Override synchronized boolean remove(T value) { return inner.remove(value); }
+  @Override synchronized void clear() { inner.clear(); }
+  @Override synchronized List<T> slice(ulong start, ulong end) { return new SynchronizedList<T>(inner.slice(start, end)); }
+  @Override synchronized Iterator<T> iterator() { return inner.iterator(); }
+  @Override synchronized void forEach(Consumer<T> action) { inner.forEach(action); }
+  @UnsafeCall @Override synchronized void forEach(Consumer<T> action) { inner.forEach(action); }
+  @Override synchronized string toString() { return inner.toString(); }
 }
 
 private class SynchronizedSet<T> implements Set<T> {
   private Set<T> inner;
 
-  public SynchronizedSet(Set<T> inner) {
+  SynchronizedSet(Set<T> inner) {
     this.inner = inner;
   }
 
-  @Override public synchronized ulong size() { return inner.size(); }
-  @Override public synchronized boolean isEmpty() { return inner.isEmpty(); }
-  @Override public synchronized boolean contains(T value) { return inner.contains(value); }
-  @Override public synchronized T[] toArray() { return inner.toArray(); }
-  @Override public synchronized boolean add(T value) { return inner.add(value); }
-  @Override public synchronized boolean remove(T value) { return inner.remove(value); }
-  @Override public synchronized void clear() { inner.clear(); }
-  @Override public synchronized Iterator<T> iterator() { return inner.iterator(); }
-  @Override public synchronized void forEach(Consumer<T> action) { inner.forEach(action); }
-  @UnsafeCall @Override public synchronized void forEach(Consumer<T> action) { inner.forEach(action); }
-  @Override public synchronized string toString() { return inner.toString(); }
+  @Override synchronized ulong size() { return inner.size(); }
+  @Override synchronized boolean isEmpty() { return inner.isEmpty(); }
+  @Override synchronized boolean contains(T value) { return inner.contains(value); }
+  @Override synchronized T[] toArray() { return inner.toArray(); }
+  @Override synchronized boolean add(T value) { return inner.add(value); }
+  @Override synchronized boolean remove(T value) { return inner.remove(value); }
+  @Override synchronized void clear() { inner.clear(); }
+  @Override synchronized Iterator<T> iterator() { return inner.iterator(); }
+  @Override synchronized void forEach(Consumer<T> action) { inner.forEach(action); }
+  @UnsafeCall @Override synchronized void forEach(Consumer<T> action) { inner.forEach(action); }
+  @Override synchronized string toString() { return inner.toString(); }
 }
 
 private class SynchronizedNavigableSet<T> implements NavigableSet<T> {
   private NavigableSet<T> inner;
 
-  public SynchronizedNavigableSet(NavigableSet<T> inner) {
+  SynchronizedNavigableSet(NavigableSet<T> inner) {
     this.inner = inner;
   }
 
-  @Override public synchronized ulong size() { return inner.size(); }
-  @Override public synchronized boolean isEmpty() { return inner.isEmpty(); }
-  @Override public synchronized boolean contains(T value) { return inner.contains(value); }
-  @Override public synchronized T[] toArray() { return inner.toArray(); }
-  @Override public synchronized boolean add(T value) { return inner.add(value); }
-  @Override public synchronized boolean remove(T value) { return inner.remove(value); }
-  @Override public synchronized void clear() { inner.clear(); }
-  @Override public synchronized T first() { return inner.first(); }
-  @Override public synchronized T last() { return inner.last(); }
-  @Override public synchronized Maybe<T> tryFirst() { return inner.tryFirst(); }
-  @Override public synchronized Maybe<T> tryLast() { return inner.tryLast(); }
-  @Override public synchronized Maybe<T> pollFirst() { return inner.pollFirst(); }
-  @Override public synchronized Maybe<T> pollLast() { return inner.pollLast(); }
-  @Override public synchronized Maybe<T> floor(T value) { return inner.floor(value); }
-  @Override public synchronized Maybe<T> ceiling(T value) { return inner.ceiling(value); }
-  @Override public synchronized Maybe<T> lower(T value) { return inner.lower(value); }
-  @Override public synchronized Maybe<T> higher(T value) { return inner.higher(value); }
-  @Override public synchronized Iterator<T> iterator() { return inner.iterator(); }
-  @Override public synchronized void forEach(Consumer<T> action) { inner.forEach(action); }
-  @UnsafeCall @Override public synchronized void forEach(Consumer<T> action) { inner.forEach(action); }
-  @Override public synchronized string toString() { return inner.toString(); }
+  @Override synchronized ulong size() { return inner.size(); }
+  @Override synchronized boolean isEmpty() { return inner.isEmpty(); }
+  @Override synchronized boolean contains(T value) { return inner.contains(value); }
+  @Override synchronized T[] toArray() { return inner.toArray(); }
+  @Override synchronized boolean add(T value) { return inner.add(value); }
+  @Override synchronized boolean remove(T value) { return inner.remove(value); }
+  @Override synchronized void clear() { inner.clear(); }
+  @Override synchronized T first() { return inner.first(); }
+  @Override synchronized T last() { return inner.last(); }
+  @Override synchronized Maybe<T> tryFirst() { return inner.tryFirst(); }
+  @Override synchronized Maybe<T> tryLast() { return inner.tryLast(); }
+  @Override synchronized Maybe<T> pollFirst() { return inner.pollFirst(); }
+  @Override synchronized Maybe<T> pollLast() { return inner.pollLast(); }
+  @Override synchronized Maybe<T> floor(T value) { return inner.floor(value); }
+  @Override synchronized Maybe<T> ceiling(T value) { return inner.ceiling(value); }
+  @Override synchronized Maybe<T> lower(T value) { return inner.lower(value); }
+  @Override synchronized Maybe<T> higher(T value) { return inner.higher(value); }
+  @Override synchronized Iterator<T> iterator() { return inner.iterator(); }
+  @Override synchronized void forEach(Consumer<T> action) { inner.forEach(action); }
+  @UnsafeCall @Override synchronized void forEach(Consumer<T> action) { inner.forEach(action); }
+  @Override synchronized string toString() { return inner.toString(); }
 }
 
 private class SynchronizedQueue<T> implements Queue<T> {
   private Queue<T> inner;
 
-  public SynchronizedQueue(Queue<T> inner) {
+  SynchronizedQueue(Queue<T> inner) {
     this.inner = inner;
   }
 
-  @Override public synchronized ulong size() { return inner.size(); }
-  @Override public synchronized boolean isEmpty() { return inner.isEmpty(); }
-  @Override public synchronized boolean contains(T value) { return inner.contains(value); }
-  @Override public synchronized T[] toArray() { return inner.toArray(); }
-  @Override public synchronized boolean add(T value) { return inner.add(value); }
-  @Override public synchronized boolean remove(T value) { return inner.remove(value); }
-  @Override public synchronized void clear() { inner.clear(); }
-  @Override public synchronized void enqueue(T value) { inner.enqueue(value); }
-  @Override public synchronized T dequeue() { return inner.dequeue(); }
-  @Override public synchronized Maybe<T> poll() { return inner.poll(); }
-  @Override public synchronized Maybe<T> peek() { return inner.peek(); }
-  @Override public synchronized Iterator<T> iterator() { return inner.iterator(); }
-  @Override public synchronized void forEach(Consumer<T> action) { inner.forEach(action); }
-  @UnsafeCall @Override public synchronized void forEach(Consumer<T> action) { inner.forEach(action); }
-  @Override public synchronized string toString() { return inner.toString(); }
+  @Override synchronized ulong size() { return inner.size(); }
+  @Override synchronized boolean isEmpty() { return inner.isEmpty(); }
+  @Override synchronized boolean contains(T value) { return inner.contains(value); }
+  @Override synchronized T[] toArray() { return inner.toArray(); }
+  @Override synchronized boolean add(T value) { return inner.add(value); }
+  @Override synchronized boolean remove(T value) { return inner.remove(value); }
+  @Override synchronized void clear() { inner.clear(); }
+  @Override synchronized void enqueue(T value) { inner.enqueue(value); }
+  @Override synchronized T dequeue() { return inner.dequeue(); }
+  @Override synchronized Maybe<T> poll() { return inner.poll(); }
+  @Override synchronized Maybe<T> peek() { return inner.peek(); }
+  @Override synchronized Iterator<T> iterator() { return inner.iterator(); }
+  @Override synchronized void forEach(Consumer<T> action) { inner.forEach(action); }
+  @UnsafeCall @Override synchronized void forEach(Consumer<T> action) { inner.forEach(action); }
+  @Override synchronized string toString() { return inner.toString(); }
 }
 
 private class SynchronizedDeque<T> implements Deque<T> {
   private Deque<T> inner;
 
-  public SynchronizedDeque(Deque<T> inner) {
+  SynchronizedDeque(Deque<T> inner) {
     this.inner = inner;
   }
 
-  @Override public synchronized ulong size() { return inner.size(); }
-  @Override public synchronized boolean isEmpty() { return inner.isEmpty(); }
-  @Override public synchronized boolean contains(T value) { return inner.contains(value); }
-  @Override public synchronized T[] toArray() { return inner.toArray(); }
-  @Override public synchronized boolean add(T value) { return inner.add(value); }
-  @Override public synchronized boolean remove(T value) { return inner.remove(value); }
-  @Override public synchronized void clear() { inner.clear(); }
-  @Override public synchronized void enqueue(T value) { inner.enqueue(value); }
-  @Override public synchronized T dequeue() { return inner.dequeue(); }
-  @Override public synchronized Maybe<T> poll() { return inner.poll(); }
-  @Override public synchronized Maybe<T> peek() { return inner.peek(); }
-  @Override public synchronized void addFirst(T value) { inner.addFirst(value); }
-  @Override public synchronized void addLast(T value) { inner.addLast(value); }
-  @Override public synchronized T removeFirst() { return inner.removeFirst(); }
-  @Override public synchronized T removeLast() { return inner.removeLast(); }
-  @Override public synchronized Maybe<T> pollFirst() { return inner.pollFirst(); }
-  @Override public synchronized Maybe<T> pollLast() { return inner.pollLast(); }
-  @Override public synchronized Maybe<T> peekFirst() { return inner.peekFirst(); }
-  @Override public synchronized Maybe<T> peekLast() { return inner.peekLast(); }
-  @Override public synchronized void push(T value) { inner.push(value); }
-  @Override public synchronized T pop() { return inner.pop(); }
-  @Override public synchronized Iterator<T> iterator() { return inner.iterator(); }
-  @Override public synchronized void forEach(Consumer<T> action) { inner.forEach(action); }
-  @UnsafeCall @Override public synchronized void forEach(Consumer<T> action) { inner.forEach(action); }
-  @Override public synchronized string toString() { return inner.toString(); }
+  @Override synchronized ulong size() { return inner.size(); }
+  @Override synchronized boolean isEmpty() { return inner.isEmpty(); }
+  @Override synchronized boolean contains(T value) { return inner.contains(value); }
+  @Override synchronized T[] toArray() { return inner.toArray(); }
+  @Override synchronized boolean add(T value) { return inner.add(value); }
+  @Override synchronized boolean remove(T value) { return inner.remove(value); }
+  @Override synchronized void clear() { inner.clear(); }
+  @Override synchronized void enqueue(T value) { inner.enqueue(value); }
+  @Override synchronized T dequeue() { return inner.dequeue(); }
+  @Override synchronized Maybe<T> poll() { return inner.poll(); }
+  @Override synchronized Maybe<T> peek() { return inner.peek(); }
+  @Override synchronized void addFirst(T value) { inner.addFirst(value); }
+  @Override synchronized void addLast(T value) { inner.addLast(value); }
+  @Override synchronized T removeFirst() { return inner.removeFirst(); }
+  @Override synchronized T removeLast() { return inner.removeLast(); }
+  @Override synchronized Maybe<T> pollFirst() { return inner.pollFirst(); }
+  @Override synchronized Maybe<T> pollLast() { return inner.pollLast(); }
+  @Override synchronized Maybe<T> peekFirst() { return inner.peekFirst(); }
+  @Override synchronized Maybe<T> peekLast() { return inner.peekLast(); }
+  @Override synchronized void push(T value) { inner.push(value); }
+  @Override synchronized T pop() { return inner.pop(); }
+  @Override synchronized Iterator<T> iterator() { return inner.iterator(); }
+  @Override synchronized void forEach(Consumer<T> action) { inner.forEach(action); }
+  @UnsafeCall @Override synchronized void forEach(Consumer<T> action) { inner.forEach(action); }
+  @Override synchronized string toString() { return inner.toString(); }
 }
 
 private class SynchronizedMap<K, V> implements Map<K, V> {
   private Map<K, V> inner;
 
-  public SynchronizedMap(Map<K, V> inner) {
+  SynchronizedMap(Map<K, V> inner) {
     this.inner = inner;
   }
 
-  @Override public synchronized ulong size() { return inner.size(); }
-  @Override public synchronized boolean isEmpty() { return inner.isEmpty(); }
-  @Override public synchronized V get(K key) { return inner.get(key); }
-  @Override public synchronized void set(K key, V value) { inner.set(key, value); }
-  @Override public synchronized Maybe<V> tryGet(K key) { return inner.tryGet(key); }
-  @Override public synchronized V getOrDefault(K key, V fallback) { return inner.getOrDefault(key, fallback); }
-  @Override public synchronized boolean containsKey(K key) { return inner.containsKey(key); }
-  @Override public synchronized boolean containsValue(V value) { return inner.containsValue(value); }
-  @Override public synchronized Maybe<V> put(K key, V value) { return inner.put(key, value); }
-  @Override public synchronized boolean putIfAbsent(K key, V value) { return inner.putIfAbsent(key, value); }
-  @Override public synchronized Maybe<V> remove(K key) { return inner.remove(key); }
-  @Override public synchronized void clear() { inner.clear(); }
-  @Override public synchronized K[] keys() { return inner.keys(); }
-  @Override public synchronized V[] values() { return inner.values(); }
-  @Override public synchronized MapEntry<K, V>[] entries() { return inner.entries(); }
-  @Override public synchronized Iterator<MapEntry<K, V>> iterator() { return inner.iterator(); }
-  @Override public synchronized void forEach(Consumer<MapEntry<K, V>> action) { inner.forEach(action); }
-  @UnsafeCall @Override public synchronized void forEach(Consumer<MapEntry<K, V>> action) { inner.forEach(action); }
-  @Override public synchronized void forEachEntry(BiConsumer<K, V> action) { inner.forEachEntry(action); }
-  @UnsafeCall @Override public synchronized void forEachEntry(BiConsumer<K, V> action) { inner.forEachEntry(action); }
-  @Override public synchronized string toString() { return inner.toString(); }
+  @Override synchronized ulong size() { return inner.size(); }
+  @Override synchronized boolean isEmpty() { return inner.isEmpty(); }
+  @Override synchronized V get(K key) { return inner.get(key); }
+  @Override synchronized void set(K key, V value) { inner.set(key, value); }
+  @Override synchronized Maybe<V> tryGet(K key) { return inner.tryGet(key); }
+  @Override synchronized V getOrDefault(K key, V fallback) { return inner.getOrDefault(key, fallback); }
+  @Override synchronized boolean containsKey(K key) { return inner.containsKey(key); }
+  @Override synchronized boolean containsValue(V value) { return inner.containsValue(value); }
+  @Override synchronized Maybe<V> put(K key, V value) { return inner.put(key, value); }
+  @Override synchronized boolean putIfAbsent(K key, V value) { return inner.putIfAbsent(key, value); }
+  @Override synchronized Maybe<V> remove(K key) { return inner.remove(key); }
+  @Override synchronized void clear() { inner.clear(); }
+  @Override synchronized K[] keys() { return inner.keys(); }
+  @Override synchronized V[] values() { return inner.values(); }
+  @Override synchronized MapEntry<K, V>[] entries() { return inner.entries(); }
+  @Override synchronized Iterator<MapEntry<K, V>> iterator() { return inner.iterator(); }
+  @Override synchronized void forEach(Consumer<MapEntry<K, V>> action) { inner.forEach(action); }
+  @UnsafeCall @Override synchronized void forEach(Consumer<MapEntry<K, V>> action) { inner.forEach(action); }
+  @Override synchronized void forEachEntry(BiConsumer<K, V> action) { inner.forEachEntry(action); }
+  @UnsafeCall @Override synchronized void forEachEntry(BiConsumer<K, V> action) { inner.forEachEntry(action); }
+  @Override synchronized string toString() { return inner.toString(); }
 }
 
 private class SynchronizedNavigableMap<K, V> implements NavigableMap<K, V> {
   private NavigableMap<K, V> inner;
 
-  public SynchronizedNavigableMap(NavigableMap<K, V> inner) {
+  SynchronizedNavigableMap(NavigableMap<K, V> inner) {
     this.inner = inner;
   }
 
-  @Override public synchronized ulong size() { return inner.size(); }
-  @Override public synchronized boolean isEmpty() { return inner.isEmpty(); }
-  @Override public synchronized V get(K key) { return inner.get(key); }
-  @Override public synchronized void set(K key, V value) { inner.set(key, value); }
-  @Override public synchronized Maybe<V> tryGet(K key) { return inner.tryGet(key); }
-  @Override public synchronized V getOrDefault(K key, V fallback) { return inner.getOrDefault(key, fallback); }
-  @Override public synchronized boolean containsKey(K key) { return inner.containsKey(key); }
-  @Override public synchronized boolean containsValue(V value) { return inner.containsValue(value); }
-  @Override public synchronized Maybe<V> put(K key, V value) { return inner.put(key, value); }
-  @Override public synchronized boolean putIfAbsent(K key, V value) { return inner.putIfAbsent(key, value); }
-  @Override public synchronized Maybe<V> remove(K key) { return inner.remove(key); }
-  @Override public synchronized void clear() { inner.clear(); }
-  @Override public synchronized K[] keys() { return inner.keys(); }
-  @Override public synchronized V[] values() { return inner.values(); }
-  @Override public synchronized MapEntry<K, V>[] entries() { return inner.entries(); }
-  @Override public synchronized K firstKey() { return inner.firstKey(); }
-  @Override public synchronized K lastKey() { return inner.lastKey(); }
-  @Override public synchronized Maybe<K> tryFirstKey() { return inner.tryFirstKey(); }
-  @Override public synchronized Maybe<K> tryLastKey() { return inner.tryLastKey(); }
-  @Override public synchronized Maybe<MapEntry<K, V>> firstEntry() { return inner.firstEntry(); }
-  @Override public synchronized Maybe<MapEntry<K, V>> lastEntry() { return inner.lastEntry(); }
-  @Override public synchronized Maybe<MapEntry<K, V>> pollFirstEntry() { return inner.pollFirstEntry(); }
-  @Override public synchronized Maybe<MapEntry<K, V>> pollLastEntry() { return inner.pollLastEntry(); }
-  @Override public synchronized Maybe<K> floorKey(K key) { return inner.floorKey(key); }
-  @Override public synchronized Maybe<K> ceilingKey(K key) { return inner.ceilingKey(key); }
-  @Override public synchronized Maybe<K> lowerKey(K key) { return inner.lowerKey(key); }
-  @Override public synchronized Maybe<K> higherKey(K key) { return inner.higherKey(key); }
-  @Override public synchronized Maybe<MapEntry<K, V>> floorEntry(K key) { return inner.floorEntry(key); }
-  @Override public synchronized Maybe<MapEntry<K, V>> ceilingEntry(K key) { return inner.ceilingEntry(key); }
-  @Override public synchronized Maybe<MapEntry<K, V>> lowerEntry(K key) { return inner.lowerEntry(key); }
-  @Override public synchronized Maybe<MapEntry<K, V>> higherEntry(K key) { return inner.higherEntry(key); }
-  @Override public synchronized Iterator<MapEntry<K, V>> iterator() { return inner.iterator(); }
-  @Override public synchronized void forEach(Consumer<MapEntry<K, V>> action) { inner.forEach(action); }
-  @UnsafeCall @Override public synchronized void forEach(Consumer<MapEntry<K, V>> action) { inner.forEach(action); }
-  @Override public synchronized void forEachEntry(BiConsumer<K, V> action) { inner.forEachEntry(action); }
-  @UnsafeCall @Override public synchronized void forEachEntry(BiConsumer<K, V> action) { inner.forEachEntry(action); }
-  @Override public synchronized string toString() { return inner.toString(); }
+  @Override synchronized ulong size() { return inner.size(); }
+  @Override synchronized boolean isEmpty() { return inner.isEmpty(); }
+  @Override synchronized V get(K key) { return inner.get(key); }
+  @Override synchronized void set(K key, V value) { inner.set(key, value); }
+  @Override synchronized Maybe<V> tryGet(K key) { return inner.tryGet(key); }
+  @Override synchronized V getOrDefault(K key, V fallback) { return inner.getOrDefault(key, fallback); }
+  @Override synchronized boolean containsKey(K key) { return inner.containsKey(key); }
+  @Override synchronized boolean containsValue(V value) { return inner.containsValue(value); }
+  @Override synchronized Maybe<V> put(K key, V value) { return inner.put(key, value); }
+  @Override synchronized boolean putIfAbsent(K key, V value) { return inner.putIfAbsent(key, value); }
+  @Override synchronized Maybe<V> remove(K key) { return inner.remove(key); }
+  @Override synchronized void clear() { inner.clear(); }
+  @Override synchronized K[] keys() { return inner.keys(); }
+  @Override synchronized V[] values() { return inner.values(); }
+  @Override synchronized MapEntry<K, V>[] entries() { return inner.entries(); }
+  @Override synchronized K firstKey() { return inner.firstKey(); }
+  @Override synchronized K lastKey() { return inner.lastKey(); }
+  @Override synchronized Maybe<K> tryFirstKey() { return inner.tryFirstKey(); }
+  @Override synchronized Maybe<K> tryLastKey() { return inner.tryLastKey(); }
+  @Override synchronized Maybe<MapEntry<K, V>> firstEntry() { return inner.firstEntry(); }
+  @Override synchronized Maybe<MapEntry<K, V>> lastEntry() { return inner.lastEntry(); }
+  @Override synchronized Maybe<MapEntry<K, V>> pollFirstEntry() { return inner.pollFirstEntry(); }
+  @Override synchronized Maybe<MapEntry<K, V>> pollLastEntry() { return inner.pollLastEntry(); }
+  @Override synchronized Maybe<K> floorKey(K key) { return inner.floorKey(key); }
+  @Override synchronized Maybe<K> ceilingKey(K key) { return inner.ceilingKey(key); }
+  @Override synchronized Maybe<K> lowerKey(K key) { return inner.lowerKey(key); }
+  @Override synchronized Maybe<K> higherKey(K key) { return inner.higherKey(key); }
+  @Override synchronized Maybe<MapEntry<K, V>> floorEntry(K key) { return inner.floorEntry(key); }
+  @Override synchronized Maybe<MapEntry<K, V>> ceilingEntry(K key) { return inner.ceilingEntry(key); }
+  @Override synchronized Maybe<MapEntry<K, V>> lowerEntry(K key) { return inner.lowerEntry(key); }
+  @Override synchronized Maybe<MapEntry<K, V>> higherEntry(K key) { return inner.higherEntry(key); }
+  @Override synchronized Iterator<MapEntry<K, V>> iterator() { return inner.iterator(); }
+  @Override synchronized void forEach(Consumer<MapEntry<K, V>> action) { inner.forEach(action); }
+  @UnsafeCall @Override synchronized void forEach(Consumer<MapEntry<K, V>> action) { inner.forEach(action); }
+  @Override synchronized void forEachEntry(BiConsumer<K, V> action) { inner.forEachEntry(action); }
+  @UnsafeCall @Override synchronized void forEachEntry(BiConsumer<K, V> action) { inner.forEachEntry(action); }
+  @Override synchronized string toString() { return inner.toString(); }
 }
 
 /**
@@ -610,47 +610,47 @@ private class SynchronizedNavigableMap<K, V> implements NavigableMap<K, V> {
 private class MapBackedSet<T> implements Set<T> {
   private Map<T, boolean> map;
 
-  public MapBackedSet(Map<T, boolean> map) {
+  MapBackedSet(Map<T, boolean> map) {
     this.map = map;
   }
 
   @Override
-  public ulong size() {
+  ulong size() {
     return map.size();
   }
 
   @Override
-  public boolean isEmpty() {
+  boolean isEmpty() {
     return map.isEmpty();
   }
 
   @Override
-  public boolean contains(T value) {
+  boolean contains(T value) {
     return map.containsKey(value);
   }
 
   @Override
-  public boolean add(T value) {
+  boolean add(T value) {
     return map.putIfAbsent(value, true);
   }
 
   @Override
-  public boolean remove(T value) {
+  boolean remove(T value) {
     return map.remove(value).isPresent;
   }
 
   @Override
-  public void clear() {
+  void clear() {
     map.clear();
   }
 
   @Override
-  public T[] toArray() {
+  T[] toArray() {
     return map.keys();
   }
 
   @Override
-  public Iterator<T> iterator() {
+  Iterator<T> iterator() {
     return new HashSetIterator<T>(map.iterator());
   }
 }

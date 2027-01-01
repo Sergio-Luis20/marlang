@@ -23,18 +23,18 @@ internal enum RxNodeKind : ubyte {
 }
 
 internal class RxNode {
-  public RxNodeKind kind;
-  public uint codePoint;
-  public boolean caseInsensitive;
-  public boolean dotAll;
-  public CharClass charClass;
-  public RxAssertKind assertKind;
-  public ArrayList<RxNode> children;
-  public RxNode child;
-  public ulong minRep;
-  public ulong maxRep;     // ulong.MAX_VALUE means unbounded
-  public boolean greedy;
-  public ulong groupIndex;
+  RxNodeKind kind;
+  uint codePoint;
+  boolean caseInsensitive;
+  boolean dotAll;
+  CharClass charClass;
+  RxAssertKind assertKind;
+  ArrayList<RxNode> children;
+  RxNode child;
+  ulong minRep;
+  ulong maxRep;     // ulong.MAX_VALUE means unbounded
+  boolean greedy;
+  ulong groupIndex;
 
   private RxNode(RxNodeKind kind) {
     this.kind = kind;
@@ -51,36 +51,36 @@ internal class RxNode {
     this.groupIndex = 0ul;
   }
 
-  public static RxNode empty() {
+  static RxNode empty() {
     return new RxNode(RxNodeKind.EMPTY);
   }
 
-  public static RxNode literal(uint cp, boolean caseInsensitive) {
+  static RxNode literal(uint cp, boolean caseInsensitive) {
     RxNode n = new RxNode(RxNodeKind.LITERAL);
     n.codePoint = cp;
     n.caseInsensitive = caseInsensitive;
     return n;
   }
 
-  public static RxNode dot(boolean dotAll) {
+  static RxNode dot(boolean dotAll) {
     RxNode n = new RxNode(RxNodeKind.DOT);
     n.dotAll = dotAll;
     return n;
   }
 
-  public static RxNode charClassNode(CharClass cc) {
+  static RxNode charClassNode(CharClass cc) {
     RxNode n = new RxNode(RxNodeKind.CHAR_CLASS);
     n.charClass = cc;
     return n;
   }
 
-  public static RxNode anchor(RxAssertKind k) {
+  static RxNode anchor(RxAssertKind k) {
     RxNode n = new RxNode(RxNodeKind.ANCHOR);
     n.assertKind = k;
     return n;
   }
 
-  public static RxNode concat(ArrayList<RxNode> parts) {
+  static RxNode concat(ArrayList<RxNode> parts) {
     if (parts.isEmpty()) {
       return empty();
     }
@@ -92,7 +92,7 @@ internal class RxNode {
     return n;
   }
 
-  public static RxNode alt(ArrayList<RxNode> branches) {
+  static RxNode alt(ArrayList<RxNode> branches) {
     if (branches.isEmpty()) {
       return empty();
     }
@@ -104,7 +104,7 @@ internal class RxNode {
     return n;
   }
 
-  public static RxNode repeat(RxNode sub, ulong minRep, ulong maxRep, boolean greedy) {
+  static RxNode repeat(RxNode sub, ulong minRep, ulong maxRep, boolean greedy) {
     RxNode n = new RxNode(RxNodeKind.REPEAT);
     n.child = sub;
     n.minRep = minRep;
@@ -113,7 +113,7 @@ internal class RxNode {
     return n;
   }
 
-  public static RxNode capture(RxNode sub, ulong groupIndex) {
+  static RxNode capture(RxNode sub, ulong groupIndex) {
     RxNode n = new RxNode(RxNodeKind.CAPTURE);
     n.child = sub;
     n.groupIndex = groupIndex;

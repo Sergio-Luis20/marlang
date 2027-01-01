@@ -17,29 +17,29 @@ private const int WIN_POLLER_FD_CONNECT = 0x10;
 private const int WIN_POLLER_FD_CLOSE   = 0x20;
 
 private const uint WIN_POLLER_INFINITE      = 0xFFFF_FFFFu32;
-private const uint WIN_POLLER_WAIT_OBJECT_0 = 0x0000_0000u32;
-private const uint WIN_POLLER_WAIT_TIMEOUT  = 0x0000_0102u32;
+private const uint WIN_POLLER_WAIT_OBJECT_0 = 0x0000_0000;
+private const uint WIN_POLLER_WAIT_TIMEOUT  = 0x0000_0102;
 
 private struct WinPollerFd {
-  public ulong fd;
-  public short events;
-  public short revents;
+  ulong fd;
+  short events;
+  short revents;
 }
 
 private class WinPollerWsApi {
-  public boolean initialized;
-  public void* fnWSAStartup;
-  public void* fnWSAPoll;
-  public void* fnWSACreateEvent;
-  public void* fnWSACloseEvent;
-  public void* fnWSAEventSelect;
-  public void* fnWSAEnumNetworkEvents;
+  boolean initialized;
+  void* fnWSAStartup;
+  void* fnWSAPoll;
+  void* fnWSACreateEvent;
+  void* fnWSACloseEvent;
+  void* fnWSAEventSelect;
+  void* fnWSAEnumNetworkEvents;
 
-  public WinPollerWsApi() {
+  WinPollerWsApi() {
     this.initialized = false;
   }
 
-  public synchronized void ensureLoaded() {
+  synchronized void ensureLoaded() {
     if (initialized) return;
     void* mod = LoadLibraryA(c"ws2_32.dll");
     if (mod == null) {
@@ -119,7 +119,7 @@ private ulong win_poller_scan_sockets(IOPollerEntry[] entries, ArrayList<IOEvent
   }
   WIN_POLLER_WS.ensureLoaded();
   WinPollerFd[] pfds = new WinPollerFd[n];
-  for (ulong i = 0ul; i < n; i++) {
+  for (ulong i = 0; i < n; i++) {
     short evs = 0;
     if ((entries[i].interestMask & 1u8) != 0u8) evs |= WIN_POLLER_POLLRDNORM;
     if ((entries[i].interestMask & 2u8) != 0u8) evs |= WIN_POLLER_POLLWRNORM;
@@ -136,15 +136,15 @@ private ulong win_poller_scan_sockets(IOPollerEntry[] entries, ArrayList<IOEvent
   // Any readiness already present before enumFn stays visible to WSAPoll; any readiness
   // arriving after enumFn re-signals auxEvent so WaitForMultipleObjects never loses it.
   ubyte[64] netEvBuf;
-  for (ulong i = 0ul; i < n; i++) {
+  for (ulong i = 0; i < n; i++) {
     if (entries[i].auxEvent != 0l) {
       enumFn((ulong) entries[i].handle, (void*) entries[i].auxEvent, (void*) &netEvBuf[0]);
     }
   }
 
   int ready = pollFn(pfds.buffer, (uint) n, 0);
-  ulong added = 0ul;
-  for (ulong i = 0ul; i < n; i++) {
+  ulong added = 0;
+  for (ulong i = 0; i < n; i++) {
     if (ready > 0) {
       short rev = pfds[i].revents;
       if (rev != 0) {
@@ -210,8 +210,8 @@ private ulong win_poller_scan_sockets(IOPollerEntry[] entries, ArrayList<IOEvent
       void*[64] handles;
       handles[0] = (void*) wakerEvent;
       handles[1] = (void*) threadWakeHandle;
-      ulong hCount = 2ul;
-      for (ulong i = 0ul; i < n; i++) {
+      ulong hCount = 2;
+      for (ulong i = 0; i < n; i++) {
         if (entries[i].auxEvent != 0l) {
           handles[hCount] = (void*) entries[i].auxEvent;
           hCount++;

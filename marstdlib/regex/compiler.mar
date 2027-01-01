@@ -14,14 +14,14 @@ internal enum NfaOp : ubyte {
 }
 
 internal struct NfaInst {
-  public NfaOp op;
-  public uint cp1;
-  public uint cp2;
-  public ulong out1;
-  public ulong out2;
-  public RxAssertKind assertKind;
+  NfaOp op;
+  uint cp1;
+  uint cp2;
+  ulong out1;
+  ulong out2;
+  RxAssertKind assertKind;
 
-  public NfaInst(NfaOp op, uint cp1, uint cp2, ulong out1, ulong out2, RxAssertKind assertKind) {
+  NfaInst(NfaOp op, uint cp1, uint cp2, ulong out1, ulong out2, RxAssertKind assertKind) {
     this.op = op;
     this.cp1 = cp1;
     this.cp2 = cp2;
@@ -30,56 +30,56 @@ internal struct NfaInst {
     this.assertKind = assertKind;
   }
 
-  public static NfaInst makeMatch() {
+  static NfaInst makeMatch() {
     return NfaInst(NfaOp.MATCH, 0u32, 0u32, 0ul, 0ul, RxAssertKind.START_TEXT);
   }
 
-  public static NfaInst makeChar(uint cp, ulong nextPc) {
+  static NfaInst makeChar(uint cp, ulong nextPc) {
     return NfaInst(NfaOp.CHAR, cp, cp, nextPc, 0ul, RxAssertKind.START_TEXT);
   }
 
-  public static NfaInst makeCharPair(uint lo, uint hi, ulong nextPc) {
+  static NfaInst makeCharPair(uint lo, uint hi, ulong nextPc) {
     return NfaInst(NfaOp.CHAR_PAIR, lo, hi, nextPc, 0ul, RxAssertKind.START_TEXT);
   }
 
-  public static NfaInst makeClass(ulong classIdx, ulong nextPc) {
+  static NfaInst makeClass(ulong classIdx, ulong nextPc) {
     return NfaInst(NfaOp.CLASS, (uint) classIdx, 0u32, nextPc, 0ul, RxAssertKind.START_TEXT);
   }
 
-  public static NfaInst makeAny(boolean dotAll, ulong nextPc) {
+  static NfaInst makeAny(boolean dotAll, ulong nextPc) {
     return NfaInst(dotAll ? NfaOp.ANY_NL : NfaOp.ANY, 0u32, 0u32, nextPc, 0ul, RxAssertKind.START_TEXT);
   }
 
-  public static NfaInst makeSplit(ulong a, ulong b) {
+  static NfaInst makeSplit(ulong a, ulong b) {
     return NfaInst(NfaOp.SPLIT, 0u32, 0u32, a, b, RxAssertKind.START_TEXT);
   }
 
-  public static NfaInst makeJmp(ulong target) {
+  static NfaInst makeJmp(ulong target) {
     return NfaInst(NfaOp.JMP, 0u32, 0u32, target, 0ul, RxAssertKind.START_TEXT);
   }
 
-  public static NfaInst makeSave(ulong slot, ulong nextPc) {
+  static NfaInst makeSave(ulong slot, ulong nextPc) {
     return NfaInst(NfaOp.SAVE, (uint) slot, 0u32, nextPc, 0ul, RxAssertKind.START_TEXT);
   }
 
-  public static NfaInst makeAssert(RxAssertKind kind, ulong nextPc) {
+  static NfaInst makeAssert(RxAssertKind kind, ulong nextPc) {
     return NfaInst(NfaOp.ASSERT, 0u32, 0u32, nextPc, 0ul, kind);
   }
 }
 
 internal class CompiledProgram {
-  public NfaInst[] insts;
-  public CharClass[] classes;
-  public ulong groupCount;
-  public HashMap<string, ulong> namedGroups;
-  public boolean anchoredStart;
-  public boolean canUseAsciiDfa;
-  public ubyte[] literalPrefix;    // Non-empty exact UTF-8 prefix if unanchored & case-sensitive
-  public boolean hasFirstBytePair; // Fast SIMD 1-or-2 byte prefilter when literalPrefix is empty
-  public ubyte firstByte1;
-  public ubyte firstByte2;
+  NfaInst[] insts;
+  CharClass[] classes;
+  ulong groupCount;
+  HashMap<string, ulong> namedGroups;
+  boolean anchoredStart;
+  boolean canUseAsciiDfa;
+  ubyte[] literalPrefix;    // Non-empty exact UTF-8 prefix if unanchored & case-sensitive
+  boolean hasFirstBytePair; // Fast SIMD 1-or-2 byte prefilter when literalPrefix is empty
+  ubyte firstByte1;
+  ubyte firstByte2;
 
-  public CompiledProgram(
+  CompiledProgram(
       NfaInst[] insts,
       CharClass[] classes,
       ulong groupCount,
@@ -105,21 +105,21 @@ internal class CompiledProgram {
 }
 
 internal class RxCompiler {
-  private static const ulong MAX_INSTRUCTIONS = 65536ul;
+  private static const ulong MAX_INSTRUCTIONS = 65536;
 
   private string pattern;
   private ArrayList<NfaInst> code;
   private ArrayList<CharClass> classes;
   private boolean hasComplexAsserts;
 
-  public RxCompiler(string pattern) {
+  RxCompiler(string pattern) {
     this.pattern = pattern;
     this.code = new ArrayList<NfaInst>();
     this.classes = new ArrayList<CharClass>();
     this.hasComplexAsserts = false;
   }
 
-  public CompiledProgram compile(RxParseResult parsed) {
+  CompiledProgram compile(RxParseResult parsed) {
     // Wrap entire pattern in capture group 0: SAVE 0 -> root -> SAVE 1 -> MATCH
     emit(NfaInst.makeSave(0ul, 1ul));
     compileNode(parsed.root);
@@ -139,8 +139,8 @@ internal class RxCompiler {
     ubyte[] prefix = prefBytes.toArray();
 
     boolean hasPair = false;
-    ubyte fb1 = 0u8;
-    ubyte fb2 = 0u8;
+    ubyte fb1 = 0;
+    ubyte fb2 = 0;
     if (prefix.length == 0ul) {
       RxNode firstLit = findLeadingLiteral(parsed.root);
       if (firstLit != null && firstLit.codePoint < 0x80u32) {
@@ -227,7 +227,7 @@ internal class RxCompiler {
       return;
     }
     if (node.kind == RxNodeKind.CONCAT) {
-      for (ulong i = 0ul; i < node.children.size(); i++) {
+      for (ulong i = 0; i < node.children.size(); i++) {
         compileNode(node.children[i]);
       }
       return;
@@ -245,7 +245,7 @@ internal class RxCompiler {
     if (node.kind == RxNodeKind.ALT) {
       ulong count = node.children.size();
       ArrayList<ulong> jumpPcs = new ArrayList<ulong>(count);
-      for (ulong i = 0ul; i + 1ul < count; i++) {
+      for (ulong i = 0; i + 1ul < count; i++) {
         ulong splitPc = emit(NfaInst.makeSplit(code.size() + 1ul, 0ul));
         compileNode(node.children[i]);
         ulong jmpPc = emit(NfaInst.makeJmp(0ul));
@@ -254,14 +254,14 @@ internal class RxCompiler {
       }
       compileNode(node.children[count - 1ul]);
       ulong endPc = code.size();
-      for (ulong i = 0ul; i < jumpPcs.size(); i++) {
+      for (ulong i = 0; i < jumpPcs.size(); i++) {
         patchOut1(jumpPcs[i], endPc);
       }
       return;
     }
     if (node.kind == RxNodeKind.REPEAT) {
       // 1. Emit required `minRep` copies
-      for (ulong i = 0ul; i < node.minRep; i++) {
+      for (ulong i = 0; i < node.minRep; i++) {
         compileNode(node.child);
       }
       // 2. Unbounded tail: `*`
@@ -287,7 +287,7 @@ internal class RxCompiler {
       }
       // 3. Bounded optional tail: `maxRep - minRep` copies of `sub?`
       ulong optCount = node.maxRep - node.minRep;
-      for (ulong i = 0ul; i < optCount; i++) {
+      for (ulong i = 0; i < optCount; i++) {
         ulong splitPc = emit(NfaInst.makeSplit(0ul, 0ul));
         ulong bodyStart = code.size();
         compileNode(node.child);
@@ -314,7 +314,7 @@ internal class RxCompiler {
       return isStartAnchored(node.children[0]);
     }
     if (node.kind == RxNodeKind.ALT && !node.children.isEmpty()) {
-      for (ulong i = 0ul; i < node.children.size(); i++) {
+      for (ulong i = 0; i < node.children.size(); i++) {
         if (!isStartAnchored(node.children[i])) {
           return false;
         }
@@ -357,7 +357,7 @@ internal class RxCompiler {
       }
       ubyte[4] tmp;
       ulong n = utf8_encode((char) node.codePoint, &tmp[0]);
-      for (ulong i = 0ul; i < n; i++) {
+      for (ulong i = 0; i < n; i++) {
         outBytes.add(tmp[i]);
       }
       return true;
@@ -366,7 +366,7 @@ internal class RxCompiler {
       return extractLiteralPrefix(node.child, outBytes);
     }
     if (node.kind == RxNodeKind.CONCAT) {
-      for (ulong i = 0ul; i < node.children.size(); i++) {
+      for (ulong i = 0; i < node.children.size(); i++) {
         if (!extractLiteralPrefix(node.children[i], outBytes)) {
           return false;
         }
@@ -374,7 +374,7 @@ internal class RxCompiler {
       return true;
     }
     if (node.kind == RxNodeKind.REPEAT && node.minRep >= 1ul) {
-      for (ulong i = 0ul; i < node.minRep; i++) {
+      for (ulong i = 0; i < node.minRep; i++) {
         if (!extractLiteralPrefix(node.child, outBytes)) {
           return false;
         }

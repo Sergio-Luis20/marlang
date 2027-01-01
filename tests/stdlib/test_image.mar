@@ -1,0 +1,191 @@
+import bytes;
+import image;
+import mario;
+import testing;
+
+void test_color_and_pure_image_operations() {
+  Color c = Color.fromRgba32(0x11223380u32);
+  assert_equals(0x11u8, c.r);
+  assert_equals(0x22u8, c.g);
+  assert_equals(0x33u8, c.b);
+  assert_equals(0x80u8, c.a);
+  assert_equals(0x11223380u32, c.toRgba32());
+  assert_equals(0x80112233u32, c.toArgb32());
+  assert_equals(c, Color.fromArgb32(c.toArgb32()));
+  assert_equals("#11223380", c.toHexString());
+  assert_equals("#ff0000", Color.RED.toHexString());
+  assert_equals(0x11223380u32, c.rgba);
+  assert_equals(0x80112233u32, c.argb);
+  assert_equals((int) 0x80112233u32, c.argbInt);
+  Color mut = Color.BLACK;
+  mut.rgba = 0xAA5511CCu32;
+  assert_equals(Color(0xAAu8, 0x55u8, 0x11u8, 0xCCu8), mut);
+  mut.argb = 0xFF102030u32;
+  assert_equals(Color(0x10u8, 0x20u8, 0x30u8, 0xFFu8), mut);
+  mut.argbInt = (int) 0x40ABCDEFu32;
+  assert_equals(Color(0xABu8, 0xCDu8, 0xEFu8, 0x40u8), mut);
+
+  // Porter-Duff straight-alpha blend: 50% red over opaque blue
+  Color semiRed = Color(255u8, 0u8, 0u8, 128u8);
+  Color blended = semiRed.blendOver(Color.BLUE);
+  assert_equals(255u8, blended.a);
+  assert_true(blended.r >= 127u8 && blended.r <= 129u8);
+  assert_true(blended.b >= 126u8 && blended.b <= 128u8);
+
+  // Pure Image container operations (crop, flip, convertTo, blit, rowSlice, clone)
+  Image img = new Image(4ul, 3ul, PixelFormat.RGBA8);
+  assert_equals(16ul, img.stride);
+  assert_equals(48ul, img.byteLength);
+  img.setPixel(0ul, 0ul, Color.RED);
+  img.setPixel(3ul, 0ul, Color.GREEN);
+  img.setPixel(0ul, 2ul, Color.BLUE);
+  img.setPixel(3ul, 2ul, Color(10u8, 20u8, 30u8, 128u8));
+
+  assert_equals(Color.RED, img.getPixel(0ul, 0ul));
+  assert_equals(16ul, img.rowSlice(0ul).length);
+
+  Image hFlip = img.flipHorizontal();
+  assert_equals(Color.RED, hFlip.getPixel(3ul, 0ul));
+  assert_equals(Color.GREEN, hFlip.getPixel(0ul, 0ul));
+
+  Image vFlip = img.flipVertical();
+  assert_equals(Color.BLUE, vFlip.getPixel(0ul, 0ul));
+  assert_equals(Color.RED, vFlip.getPixel(0ul, 2ul));
+
+  Image cropped = img.crop(2ul, 1ul, 2ul, 2ul);
+  assert_equals(2ul, cropped.width);
+  assert_equals(2ul, cropped.height);
+  assert_equals(Color(10u8, 20u8, 30u8, 128u8), cropped.getPixel(1ul, 1ul));
+
+  // Format conversion RGBA8 <-> ARGB8 <-> GRAY8
+  Image argb = img.convertTo(PixelFormat.ARGB8);
+  assert_equals(PixelFormat.ARGB8, argb.pixelFormat);
+  assert_equals(Color.RED, argb.getPixel(0ul, 0ul));
+  assert_equals(img, argb.convertTo(PixelFormat.RGBA8));
+
+  // Alpha blit onto solid background
+  Image canvas = Image.filled(4ul, 4ul, PixelFormat.RGBA8, Color.WHITE);
+  Image overlay = Image.filled(2ul, 2ul, PixelFormat.RGBA8, Color(0u8, 0u8, 0u8, 128u8));
+  canvas.blit(overlay, 1ul, 1ul, true);
+  assert_equals(Color.WHITE, canvas.getPixel(0ul, 0ul));
+  Color center = canvas.getPixel(1ul, 1ul);
+  assert_true(center.r >= 126u8 && center.r <= 128u8);
+}
+
+void test_png_roundtrip_all_pixel_formats_and_streams() {
+  // 1. RGBA8 gradient triggering adaptive filters (Sub/Up/Average/Paeth)
+  Image rgba = new Image(19ul, 13ul, PixelFormat.RGBA8);
+  for (ulong y = 0ul; y < rgba.height; y++) {
+    for (ulong x = 0ul; x < rgba.width; x++) {
+      rgba.setPixel(x, y, Color(
+        (ubyte) ((x * 13ul + y * 5ul) & 255ul),
+        (ubyte) ((y * 19ul) & 255ul),
+        (ubyte) (((x ^ y) * 11ul) & 255ul),
+        (ubyte) (x == 0ul ? 0ul : (100ul + x * 7ul) & 255ul)
+      ));
+    }
+  }
+
+  ImageCodec codec = PNG.codec();
+  assert_equals("png", codec.formatName());
+  ubyte[] pngBytes = codec.encode(rgba);
+  assert_true(codec.matchesMagic(pngBytes));
+
+  ImageInfo info = PNG.inspect(pngBytes);
+  assert_equals(19ul, info.width);
+  assert_equals(13ul, info.height);
+  assert_equals(PixelFormat.RGBA8, info.pixelFormat);
+
+  Image decoded = PNG.decode(pngBytes);
+  assert_equals(rgba, decoded);
+
+  // 2. RGB8, GRAY8, GRAYA8 lossless round-trips
+  Image rgb = rgba.convertTo(PixelFormat.RGB8);
+  assert_equals(rgb, PNG.decode(PNG.encode(rgb)));
+
+  Image gray = rgba.convertTo(PixelFormat.GRAY8);
+  assert_equals(gray, PNG.decode(PNG.encode(gray)));
+
+  Image grayA = rgba.convertTo(PixelFormat.GRAYA8);
+  assert_equals(grayA, PNG.decode(PNG.encode(grayA)));
+
+  // 3. ARGB8 encodes losslessly to PNG RGBA8
+  Image argb = rgba.convertTo(PixelFormat.ARGB8);
+  Image fromArgb = PNG.decode(PNG.encode(argb));
+  assert_equals(rgba, fromArgb);
+
+  // 4. InputStream / OutputStream round-trip
+  try (ByteArrayOutputStream out = new ByteArrayOutputStream(256ul)) {
+    PNG.encode(rgba, out);
+    ubyte[] streamBytes = out.toByteArray();
+    try (ByteArrayInputStream in = new ByteArrayInputStream(streamBytes)) {
+      Image viaStream = PNG.decode(in);
+      assert_equals(rgba, viaStream);
+    }
+  }
+}
+
+void test_png_external_vectors_indexed_adam7_subbyte_and_errors() {
+  // 1. Independently generated 2x2 Indexed PNG (PLTE + tRNS):
+  // (0,0)=red alpha 0, (1,0)=green alpha 128, (0,1)=blue alpha 255, (1,1)=red alpha 0
+  ubyte[] idxPng = hex_decode(
+    "89504e470d0a1a0a0000000d49484452000000020000000208030000004568fd"
+    + "1600000009504c5445ff000000ff000000ff2d4acd8a0000000274524e530080"
+    + "9b2b4e180000000e49444154789c6360606460620000000e0004c6887cf80000"
+    + "000049454e44ae426082"
+  );
+  Image idxImg = PNG.decode(idxPng);
+  assert_equals(2ul, idxImg.width);
+  assert_equals(2ul, idxImg.height);
+  assert_equals(PixelFormat.RGBA8, idxImg.pixelFormat);
+  assert_equals(Color(255u8, 0u8, 0u8, 0u8), idxImg.getPixel(0ul, 0ul));
+  assert_equals(Color(0u8, 255u8, 0u8, 128u8), idxImg.getPixel(1ul, 0ul));
+  assert_equals(Color(0u8, 0u8, 255u8, 255u8), idxImg.getPixel(0ul, 1ul));
+  assert_equals(Color(255u8, 0u8, 0u8, 0u8), idxImg.getPixel(1ul, 1ul));
+
+  // 2. Independently generated 3x2 Adam7 interlaced RGBA8 PNG
+  ubyte[] adam7Png = hex_decode(
+    "89504e470d0a1a0a0000000d4948445200000003000000020806000001ea7356"
+    + "8c0000001949444154789c63f8cfc000440cffc1f47f100d221a80840300ad31"
+    + "0db41ba611890000000049454e44ae426082"
+  );
+  Image a7 = PNG.decode(adam7Png);
+  assert_equals(3ul, a7.width);
+  assert_equals(2ul, a7.height);
+  assert_equals(Color(255u8, 0u8, 0u8, 255u8), a7.getPixel(0ul, 0ul));
+  assert_equals(Color(0u8, 255u8, 0u8, 255u8), a7.getPixel(1ul, 0ul));
+  assert_equals(Color(0u8, 0u8, 255u8, 255u8), a7.getPixel(2ul, 0ul));
+  assert_equals(Color(255u8, 255u8, 0u8, 255u8), a7.getPixel(0ul, 1ul));
+  assert_equals(Color(0u8, 255u8, 255u8, 128u8), a7.getPixel(1ul, 1ul));
+  assert_equals(Color(255u8, 0u8, 255u8, 64u8), a7.getPixel(2ul, 1ul));
+
+  // 3. Independently generated 2x1 1-bit grayscale PNG: [0, 255]
+  ubyte[] gray1Png = hex_decode(
+    "89504e470d0a1a0a0000000d4948445200000002000000010100000000dc5942"
+    + "270000000a49444154789c63700000004200412937f4ef0000000049454e44ae"
+    + "426082"
+  );
+  Image g1 = PNG.decode(gray1Png);
+  assert_equals(PixelFormat.GRAY8, g1.pixelFormat);
+  assert_equals(Color.BLACK, g1.getPixel(0ul, 0ul));
+  assert_equals(Color.WHITE, g1.getPixel(1ul, 0ul));
+
+  // 4. Error handling: bad signature, corrupted CRC, dimension guard
+  assert_throws<ImageException>(() -> { PNG.decode((ubyte[]) { 1u8, 2u8, 3u8, 4u8 }); });
+
+  ubyte[] corrupted = new ubyte[idxPng.length];
+  for (var i, var b : idxPng) corrupted[i] = b;
+  corrupted[20] = corrupted[20] ^ 0xFFu8; // flip byte in IHDR -> CRC mismatch
+  assert_throws<ImageException>(() -> { PNG.decode(corrupted); });
+
+  PngCodec strictLimit = new PngCodec(PngOptions(2ul, 2ul, 1024ul, true, true));
+  assert_throws<ImageException>(() -> { strictLimit.decode(adam7Png); }); // width 3 > maxWidth 2
+}
+
+int main() {
+  test_color_and_pure_image_operations();
+  test_png_roundtrip_all_pixel_formats_and_streams();
+  test_png_external_vectors_indexed_adam7_subbyte_and_errors();
+  stdout.println("ALL image & PNG tests passed!");
+  return 0;
+}

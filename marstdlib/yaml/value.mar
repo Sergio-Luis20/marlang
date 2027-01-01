@@ -5,7 +5,7 @@ import parent yaml;
  *
  * @since 0.1.7
  */
-public enum YamlKind {
+enum YamlKind {
   NULL,
   BOOL,
   INT,
@@ -20,7 +20,7 @@ public enum YamlKind {
  *
  * @since 0.1.7
  */
-public class YamlValue {
+class YamlValue {
   private YamlKind kindVal;
   private boolean boolVal;
   private long intVal;
@@ -39,59 +39,59 @@ public class YamlValue {
     this.mapVal = null;
   }
 
-  public static YamlValue nullValue() {
+  static YamlValue nullValue() {
     return new YamlValue(YamlKind.NULL);
   }
 
-  public static YamlValue ofBool(boolean value) {
+  static YamlValue ofBool(boolean value) {
     YamlValue v = new YamlValue(YamlKind.BOOL);
     v.boolVal = value;
     return v;
   }
 
-  public static YamlValue ofInt(long value) {
+  static YamlValue ofInt(long value) {
     YamlValue v = new YamlValue(YamlKind.INT);
     v.intVal = value;
     v.floatVal = (double) value;
     return v;
   }
 
-  public static YamlValue ofInt(int value) {
+  static YamlValue ofInt(int value) {
     return ofInt((long) value);
   }
 
-  public static YamlValue ofDouble(double value) {
+  static YamlValue ofDouble(double value) {
     YamlValue v = new YamlValue(YamlKind.FLOAT);
     v.floatVal = value;
     return v;
   }
 
-  public static YamlValue ofString(string value) {
+  static YamlValue ofString(string value) {
     YamlValue v = new YamlValue(YamlKind.STRING);
     v.strVal = value;
     return v;
   }
 
-  public static YamlValue emptySequence() {
+  static YamlValue emptySequence() {
     YamlValue v = new YamlValue(YamlKind.SEQUENCE);
     v.seqVal = new ArrayList<YamlValue>(4ul);
     return v;
   }
 
-  public static YamlValue ofSequence(ArrayList<YamlValue> items) {
+  static YamlValue ofSequence(ArrayList<YamlValue> items) {
     if (items == null) throw new NullPointerException("items must not be null.");
     YamlValue v = new YamlValue(YamlKind.SEQUENCE);
     v.seqVal = items;
     return v;
   }
 
-  public static YamlValue emptyMapping() {
+  static YamlValue emptyMapping() {
     YamlValue v = new YamlValue(YamlKind.MAPPING);
     v.mapVal = new LinkedHashMap<string, YamlValue>();
     return v;
   }
 
-  public static YamlValue ofMapping(LinkedHashMap<string, YamlValue> entries) {
+  static YamlValue ofMapping(LinkedHashMap<string, YamlValue> entries) {
     if (entries == null) throw new NullPointerException("entries must not be null.");
     YamlValue v = new YamlValue(YamlKind.MAPPING);
     v.mapVal = entries;
@@ -100,29 +100,29 @@ public class YamlValue {
 
   // -------------------- Predicates --------------------
 
-  public YamlKind kind => kindVal;
-  public boolean isNull => kindVal == YamlKind.NULL;
-  public boolean isBool => kindVal == YamlKind.BOOL;
-  public boolean isInt => kindVal == YamlKind.INT;
-  public boolean isFloat => kindVal == YamlKind.FLOAT;
-  public boolean isNumber => kindVal == YamlKind.INT || kindVal == YamlKind.FLOAT;
-  public boolean isString => kindVal == YamlKind.STRING;
-  public boolean isSequence => kindVal == YamlKind.SEQUENCE;
-  public boolean isMapping => kindVal == YamlKind.MAPPING;
+  YamlKind kind => kindVal;
+  boolean isNull => kindVal == YamlKind.NULL;
+  boolean isBool => kindVal == YamlKind.BOOL;
+  boolean isInt => kindVal == YamlKind.INT;
+  boolean isFloat => kindVal == YamlKind.FLOAT;
+  boolean isNumber => kindVal == YamlKind.INT || kindVal == YamlKind.FLOAT;
+  boolean isString => kindVal == YamlKind.STRING;
+  boolean isSequence => kindVal == YamlKind.SEQUENCE;
+  boolean isMapping => kindVal == YamlKind.MAPPING;
 
   // -------------------- Typed Getters --------------------
 
-  public boolean asBool() {
+  boolean asBool() {
     if (kindVal != YamlKind.BOOL) throw new YamlException("Expected YAML boolean");
     return boolVal;
   }
 
-  public long asLong() {
+  long asLong() {
     if (kindVal == YamlKind.INT) return intVal;
     throw new YamlException("Expected YAML integer");
   }
 
-  public int asInt() {
+  int asInt() {
     long v = asLong();
     if (v < (long) int.MIN_VALUE || v > (long) int.MAX_VALUE) {
       throw new YamlException("YAML integer \{v} out of 32-bit int range");
@@ -130,114 +130,114 @@ public class YamlValue {
     return (int) v;
   }
 
-  public double asDouble() {
+  double asDouble() {
     if (kindVal == YamlKind.FLOAT) return floatVal;
     if (kindVal == YamlKind.INT) return (double) intVal;
     throw new YamlException("Expected YAML number");
   }
 
-  public string asString() {
+  string asString() {
     if (kindVal != YamlKind.STRING) throw new YamlException("Expected YAML string");
     return strVal;
   }
 
-  public ArrayList<YamlValue> asSequence() {
+  ArrayList<YamlValue> asSequence() {
     if (kindVal != YamlKind.SEQUENCE) throw new YamlException("Expected YAML sequence");
     return seqVal;
   }
 
-  public LinkedHashMap<string, YamlValue> asMapping() {
+  LinkedHashMap<string, YamlValue> asMapping() {
     if (kindVal != YamlKind.MAPPING) throw new YamlException("Expected YAML mapping");
     return mapVal;
   }
 
   // -------------------- Container Access & Fluent Builders --------------------
 
-  public ulong size() {
+  ulong size() {
     if (kindVal == YamlKind.SEQUENCE) return seqVal.size();
     if (kindVal == YamlKind.MAPPING) return mapVal.size();
     return 0ul;
   }
 
-  public boolean isEmpty() { return size() == 0ul; }
+  boolean isEmpty() { return size() == 0ul; }
 
-  public YamlValue at(ulong index) { return asSequence()[index]; }
+  YamlValue at(ulong index) { return asSequence()[index]; }
 
-  public YamlValue add(YamlValue value) {
+  YamlValue add(YamlValue value) {
     asSequence().add(value != null ? value : nullValue());
     return this;
   }
 
-  public YamlValue add(string value) { return add(ofString(value)); }
-  public YamlValue add(long value) { return add(ofInt(value)); }
-  public YamlValue add(int value) { return add(ofInt(value)); }
-  public YamlValue add(double value) { return add(ofDouble(value)); }
-  public YamlValue add(boolean value) { return add(ofBool(value)); }
+  YamlValue add(string value) { return add(ofString(value)); }
+  YamlValue add(long value) { return add(ofInt(value)); }
+  YamlValue add(int value) { return add(ofInt(value)); }
+  YamlValue add(double value) { return add(ofDouble(value)); }
+  YamlValue add(boolean value) { return add(ofBool(value)); }
 
-  public boolean containsKey(string key) {
+  boolean containsKey(string key) {
     if (kindVal != YamlKind.MAPPING) return false;
     return mapVal.containsKey(key);
   }
 
-  public YamlValue get(string key) {
+  YamlValue get(string key) {
     Maybe<YamlValue> found = asMapping().tryGet(key);
     if (found.isEmpty) return null;
     return found.unwrap();
   }
 
-  public YamlValue require(string key) {
+  YamlValue require(string key) {
     YamlValue found = get(key);
     if (found == null) throw new YamlException("Missing required YAML key '\{key}'");
     return found;
   }
 
-  public string? getString(string key) {
+  string? getString(string key) {
     YamlValue v = get(key);
     if (v == null || v.isNull) return null;
     return v.asString();
   }
 
-  public string getStringOr(string key, string fallback) {
+  string getStringOr(string key, string fallback) {
     string? v = getString(key);
     return v != null ? v! : fallback;
   }
 
-  public long? getLong(string key) {
+  long? getLong(string key) {
     YamlValue v = get(key);
     if (v == null || v.isNull) return null;
     return v.asLong();
   }
 
-  public double? getDouble(string key) {
+  double? getDouble(string key) {
     YamlValue v = get(key);
     if (v == null || v.isNull) return null;
     return v.asDouble();
   }
 
-  public boolean? getBool(string key) {
+  boolean? getBool(string key) {
     YamlValue v = get(key);
     if (v == null || v.isNull) return null;
     return v.asBool();
   }
 
-  public YamlValue put(string key, YamlValue value) {
+  YamlValue put(string key, YamlValue value) {
     asMapping().put(key, value != null ? value : nullValue());
     return this;
   }
 
-  public YamlValue put(string key, string value) { return put(key, ofString(value)); }
-  public YamlValue put(string key, long value) { return put(key, ofInt(value)); }
-  public YamlValue put(string key, int value) { return put(key, ofInt(value)); }
-  public YamlValue put(string key, double value) { return put(key, ofDouble(value)); }
-  public YamlValue put(string key, boolean value) { return put(key, ofBool(value)); }
-  public YamlValue putNull(string key) { return put(key, nullValue()); }
+  YamlValue put(string key, string value) { return put(key, ofString(value)); }
+  YamlValue put(string key, long value) { return put(key, ofInt(value)); }
+  YamlValue put(string key, int value) { return put(key, ofInt(value)); }
+  YamlValue put(string key, double value) { return put(key, ofDouble(value)); }
+  YamlValue put(string key, boolean value) { return put(key, ofBool(value)); }
+  YamlValue putNull(string key) { return put(key, nullValue()); }
 
-  public string[] keys() {
+  string[] keys() {
     return asMapping().keys();
   }
 
   @Override
-  public boolean equals(object other) {
+  boolean equals(object other) {
     if (this === other) return true;
     if (!(other is YamlValue o)) return false;
     if (kindVal != o.kindVal) return false;
@@ -252,7 +252,7 @@ public class YamlValue {
       case STRING: return strVal == o.strVal;
       case SEQUENCE: {
         if (seqVal.size() != o.seqVal.size()) return false;
-        for (ulong i = 0ul; i < seqVal.size(); i++) {
+        for (ulong i = 0; i < seqVal.size(); i++) {
           if (!seqVal[i].equals(o.seqVal[i])) return false;
         }
         return true;
@@ -266,10 +266,9 @@ public class YamlValue {
         return true;
       }
     }
-    return false;
   }
 
-  public string toString() {
+  string toString() {
     return yaml_stringify(this);
   }
 }

@@ -6,7 +6,7 @@ import parent random;
 private extern void* LoadLibraryA(const byte* lpLibFileName);
 private extern void* GetProcAddress(void* hModule, const byte* lpProcName);
 
-private const uint BCRYPT_USE_SYSTEM_PREFERRED_RNG = 2u32;
+private const uint BCRYPT_USE_SYSTEM_PREFERRED_RNG = 2;
 
 private void* cached_bcrypt_fn;
 private void* cached_rtl_fn;
@@ -38,7 +38,7 @@ private void resolve_win_entropy() {
   }
   resolve_win_entropy();
 
-  ulong offset = 0ul;
+  ulong offset = 0;
   if (cached_bcrypt_fn != null) {
     int(void*, ubyte*, uint, uint) genFn = (int(void*, ubyte*, uint, uint)) cached_bcrypt_fn;
     while (offset < len) {

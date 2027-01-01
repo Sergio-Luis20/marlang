@@ -22,19 +22,19 @@ internal class ArrayDequeIterator<T> implements Iterator<T> {
   }
 
   @Override
-  public boolean hasNext() {
+  boolean hasNext() {
     checkForComodification();
     return offset < deque.size();
   }
 
   @UnsafeCall
   @Override
-  public boolean hasNext() {
+  boolean hasNext() {
     return offset < deque.size();
   }
 
   @Override
-  public T next() {
+  T next() {
     checkForComodification();
     if (offset >= deque.size()) {
       throw new NoSuchElementException("ArrayDeque iterator exhausted");
@@ -48,7 +48,7 @@ internal class ArrayDequeIterator<T> implements Iterator<T> {
 
   @UnsafeCall
   @Override
-  public T next() {
+  T next() {
     if (offset >= deque.size()) {
       throw new NoSuchElementException("ArrayDeque iterator exhausted");
     }
@@ -60,7 +60,7 @@ internal class ArrayDequeIterator<T> implements Iterator<T> {
   }
 
   @Override
-  public void remove() {
+  void remove() {
     checkForComodification();
     if (!canRemove) {
       throw new IllegalStateException("Cannot call remove() before next() or twice for the same element");
@@ -73,7 +73,7 @@ internal class ArrayDequeIterator<T> implements Iterator<T> {
 
   @UnsafeCall
   @Override
-  public void remove() {
+  void remove() {
     if (!canRemove) {
       throw new IllegalStateException("Cannot call remove() before next() or twice for the same element");
     }
@@ -100,10 +100,10 @@ internal class ArrayDequeIterator<T> implements Iterator<T> {
  */
 class ArrayDeque<T> implements Deque<T>, WritableIndexable<ulong, T>, Cloneable {
   /** Default initial ring buffer capacity (power of 2). */
-  public static const ulong DEFAULT_INITIAL_CAPACITY = 16ul;
+  static const ulong DEFAULT_INITIAL_CAPACITY = 16;
 
   /** Maximum power-of-2 ring buffer capacity supported without overflow. */
-  public static const ulong MAX_CAPACITY = 1ul << 62;
+  static const ulong MAX_CAPACITY = 1ul << 62;
 
   private T[] data;
   private ulong head;
@@ -112,10 +112,10 @@ class ArrayDeque<T> implements Deque<T>, WritableIndexable<ulong, T>, Cloneable 
   internal ulong modCount;
 
   /** Number of elements currently in this deque. */
-  public ulong length => count;
+  ulong length => count;
 
   /** Allocated capacity of the internal ring buffer (always a power of 2 when non-zero). */
-  public ulong capacity => data.length;
+  ulong capacity => data.length;
 
   private static ulong nextPowerOfTwo(ulong minCap) {
     if (minCap <= DEFAULT_INITIAL_CAPACITY) {
@@ -128,12 +128,12 @@ class ArrayDeque<T> implements Deque<T>, WritableIndexable<ulong, T>, Cloneable 
   }
 
   /** Creates an empty `ArrayDeque<T>` with the default capacity (16). */
-  public ArrayDeque() {
+  ArrayDeque() {
     this(DEFAULT_INITIAL_CAPACITY);
   }
 
   /** Creates an empty `ArrayDeque<T>` with capacity rounded up to a power of 2. */
-  public ArrayDeque(ulong initialCapacity) {
+  ArrayDeque(ulong initialCapacity) {
     ulong cap = nextPowerOfTwo(initialCapacity);
     this.data = new T[cap];
     this.head = 0;
@@ -190,17 +190,17 @@ class ArrayDeque<T> implements Deque<T>, WritableIndexable<ulong, T>, Cloneable 
   }
 
   @Override
-  public ulong size() {
+  ulong size() {
     return count;
   }
 
   @Override
-  public boolean isEmpty() {
+  boolean isEmpty() {
     return count == 0;
   }
 
   @Override
-  public T get(ulong index) {
+  T get(ulong index) {
     if (index >= count) {
       throw new IndexOutOfBoundsException("Index \{index} out of bounds for ArrayDeque of size \{count}");
     }
@@ -209,12 +209,12 @@ class ArrayDeque<T> implements Deque<T>, WritableIndexable<ulong, T>, Cloneable 
 
   @UnsafeCall
   @Override
-  public T get(ulong index) {
+  T get(ulong index) {
     return data[(head + index) & (data.length - 1)];
   }
 
   @Override
-  public void set(ulong index, T value) {
+  void set(ulong index, T value) {
     if (index >= count) {
       throw new IndexOutOfBoundsException("Index \{index} out of bounds for ArrayDeque of size \{count}");
     }
@@ -223,12 +223,12 @@ class ArrayDeque<T> implements Deque<T>, WritableIndexable<ulong, T>, Cloneable 
 
   @UnsafeCall
   @Override
-  public void set(ulong index, T value) {
+  void set(ulong index, T value) {
     data[(head + index) & (data.length - 1)] = value;
   }
 
   @Override
-  public void addFirst(T value) {
+  void addFirst(T value) {
     if (count >= data.length) {
       grow();
     }
@@ -240,7 +240,7 @@ class ArrayDeque<T> implements Deque<T>, WritableIndexable<ulong, T>, Cloneable 
   }
 
   @Override
-  public void addLast(T value) {
+  void addLast(T value) {
     if (count >= data.length) {
       grow();
     }
@@ -251,43 +251,43 @@ class ArrayDeque<T> implements Deque<T>, WritableIndexable<ulong, T>, Cloneable 
   }
 
   @Override
-  public boolean add(T value) {
+  boolean add(T value) {
     addLast(value);
     return true;
   }
 
   @Override
-  public void enqueue(T value) {
+  void enqueue(T value) {
     addLast(value);
   }
 
   @Override
-  public T dequeue() {
+  T dequeue() {
     return removeFirst();
   }
 
   @Override
-  public Maybe<T> poll() {
+  Maybe<T> poll() {
     return pollFirst();
   }
 
   @Override
-  public Maybe<T> peek() {
+  Maybe<T> peek() {
     return peekFirst();
   }
 
   @Override
-  public void push(T value) {
+  void push(T value) {
     addLast(value);
   }
 
   @Override
-  public T pop() {
+  T pop() {
     return removeLast();
   }
 
   @Override
-  public T removeFirst() {
+  T removeFirst() {
     if (count == 0) {
       throw new NoSuchElementException("ArrayDeque is empty");
     }
@@ -300,7 +300,7 @@ class ArrayDeque<T> implements Deque<T>, WritableIndexable<ulong, T>, Cloneable 
   }
 
   @Override
-  public T removeLast() {
+  T removeLast() {
     if (count == 0) {
       throw new NoSuchElementException("ArrayDeque is empty");
     }
@@ -313,22 +313,22 @@ class ArrayDeque<T> implements Deque<T>, WritableIndexable<ulong, T>, Cloneable 
   }
 
   @Override
-  public Maybe<T> pollFirst() {
+  Maybe<T> pollFirst() {
     return count == 0 ? Maybe<T>() : Maybe<T>(removeFirst());
   }
 
   @Override
-  public Maybe<T> pollLast() {
+  Maybe<T> pollLast() {
     return count == 0 ? Maybe<T>() : Maybe<T>(removeLast());
   }
 
   @Override
-  public Maybe<T> peekFirst() {
+  Maybe<T> peekFirst() {
     return count == 0 ? Maybe<T>() : Maybe<T>(data[head]);
   }
 
   @Override
-  public Maybe<T> peekLast() {
+  Maybe<T> peekLast() {
     if (count == 0) {
       return Maybe<T>();
     }
@@ -336,7 +336,7 @@ class ArrayDeque<T> implements Deque<T>, WritableIndexable<ulong, T>, Cloneable 
   }
 
   /** Returns the front element, or throws `NoSuchElementException` if empty. */
-  public T first() {
+  T first() {
     if (count == 0) {
       throw new NoSuchElementException("ArrayDeque is empty");
     }
@@ -344,7 +344,7 @@ class ArrayDeque<T> implements Deque<T>, WritableIndexable<ulong, T>, Cloneable 
   }
 
   /** Returns the back element, or throws `NoSuchElementException` if empty. */
-  public T last() {
+  T last() {
     if (count == 0) {
       throw new NoSuchElementException("ArrayDeque is empty");
     }
@@ -352,7 +352,7 @@ class ArrayDeque<T> implements Deque<T>, WritableIndexable<ulong, T>, Cloneable 
   }
 
   @Override
-  public boolean contains(T value) {
+  boolean contains(T value) {
     ulong mask = data.length - 1;
     for (ulong i = 0; i < count; i++) {
       if (data[(head + i) & mask] == value) {
@@ -363,7 +363,7 @@ class ArrayDeque<T> implements Deque<T>, WritableIndexable<ulong, T>, Cloneable 
   }
 
   @Override
-  public boolean remove(T value) {
+  boolean remove(T value) {
     ulong mask = data.length - 1;
     for (ulong i = 0; i < count; i++) {
       if (data[(head + i) & mask] == value) {
@@ -375,7 +375,7 @@ class ArrayDeque<T> implements Deque<T>, WritableIndexable<ulong, T>, Cloneable 
   }
 
   @Override
-  public void clear() {
+  void clear() {
     ulong mask = data.length - 1;
     for (ulong i = 0; i < count; i++) {
       data[(head + i) & mask] = zeroSlot;
@@ -386,7 +386,7 @@ class ArrayDeque<T> implements Deque<T>, WritableIndexable<ulong, T>, Cloneable 
   }
 
   @Override
-  public T[] toArray() {
+  T[] toArray() {
     T[] out = new T[count];
     ulong mask = data.length - 1;
     for (ulong i = 0; i < count; i++) {
@@ -397,7 +397,7 @@ class ArrayDeque<T> implements Deque<T>, WritableIndexable<ulong, T>, Cloneable 
 
   /** Returns a shallow copy of this `ArrayDeque<T>`. */
   @Override
-  public ArrayDeque<T> clone() {
+  ArrayDeque<T> clone() {
     ArrayDeque<T> copy = new ArrayDeque<T>(data.length);
     ulong mask = data.length - 1;
     for (ulong i = 0; i < count; i++) {
@@ -409,12 +409,12 @@ class ArrayDeque<T> implements Deque<T>, WritableIndexable<ulong, T>, Cloneable 
   }
 
   @Override
-  public Iterator<T> iterator() {
+  Iterator<T> iterator() {
     return new ArrayDequeIterator<T>(this);
   }
 
   @Override
-  public void forEach(Consumer<T> action) {
+  void forEach(Consumer<T> action) {
     if (action == null) {
       throw new NullPointerException("action must not be null.");
     }
@@ -435,7 +435,7 @@ class ArrayDeque<T> implements Deque<T>, WritableIndexable<ulong, T>, Cloneable 
 
   @UnsafeCall
   @Override
-  public void forEach(Consumer<T> action) {
+  void forEach(Consumer<T> action) {
     if (action == null) {
       throw new NullPointerException("action must not be null.");
     }

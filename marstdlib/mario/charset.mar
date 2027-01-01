@@ -191,16 +191,16 @@ private boolean charset_name_eq(string input, string expectedLower) {
  * @see InputStreamReader
  * @since 0.1.2
  */
-public class ByteReader {
+class ByteReader {
   /** Maximum number of bytes that can be pushed back at once. */
-  public static const ulong MAX_PUSHBACK = 16ul;
+  static const ulong MAX_PUSHBACK = 16;
 
   private InputStream in;
   private ubyte[16] stack;
   private ulong pushCount;
 
   /** Whether one or more pushed-back bytes are currently buffered. */
-  public boolean hasBuffered => pushCount > 0;
+  boolean hasBuffered => pushCount > 0;
 
   /**
    * Creates a `ByteReader` wrapping `in`.
@@ -208,7 +208,7 @@ public class ByteReader {
    * @throws NullPointerException If `in` is `null`.
    * @param in The in (`InputStream`).
    */
-  public ByteReader(InputStream in) {
+  ByteReader(InputStream in) {
     this.in = not_null(in, "in");
     this.pushCount = 0;
   }
@@ -218,7 +218,7 @@ public class ByteReader {
    *
    * @return Next byte, or `null` on EOF.
    */
-  public ubyte? readByte() {
+  ubyte? readByte() {
     if (pushCount > 0) {
       pushCount--;
       return stack[pushCount];
@@ -232,7 +232,7 @@ public class ByteReader {
    * @throws IOException If the pushback buffer is full.
    * @param b Second operand.
    */
-  public void unreadByte(ubyte b) {
+  void unreadByte(ubyte b) {
     if (pushCount >= MAX_PUSHBACK) {
       throw new IOException("ByteReader pushback buffer overflow");
     }
@@ -241,7 +241,7 @@ public class ByteReader {
   }
 
   /** Discards any buffered pushback bytes. */
-  public void clearPushback() {
+  void clearPushback() {
     pushCount = 0;
   }
 }
@@ -269,41 +269,41 @@ public class ByteReader {
  * @see FileWriter
  * @since 0.1.2
  */
-public abstract class Charset {
+abstract class Charset {
   /** Unicode Replacement Character (`U+FFFD`) emitted on malformed input. */
-  public static const char REPLACEMENT_CHAR = (char) 0xFFFDu;
+  static const char REPLACEMENT_CHAR = (char) 0xFFFDu;
 
   /** ASCII `'?'` (`0x3F`) emitted by single-byte charsets for unmappable characters. */
-  public static const ubyte ASCII_REPLACEMENT_BYTE = 63ub;
+  static const ubyte ASCII_REPLACEMENT_BYTE = 63;
 
   /** Standard UTF-8 encoding (Mar's native string encoding). */
-  public static Charset UTF_8 = new Utf8Charset();
+  static Charset UTF_8 = new Utf8Charset();
 
   /** 7-bit US-ASCII encoding (`U+0000..U+007F`). */
-  public static Charset US_ASCII = new UsAsciiCharset();
+  static Charset US_ASCII = new UsAsciiCharset();
 
   /** ISO-8859-1 (Latin-1) single-byte encoding (`U+0000..U+00FF`). */
-  public static Charset ISO_8859_1 = new Iso88591Charset();
+  static Charset ISO_8859_1 = new Iso88591Charset();
 
   /** Windows-1252 (CP1252) Western European single-byte encoding. */
-  public static Charset WINDOWS_1252 = new Windows1252Charset();
+  static Charset WINDOWS_1252 = new Windows1252Charset();
 
   /** UTF-16 Little-Endian encoding (without BOM). */
-  public static Charset UTF_16LE = new Utf16Charset(false);
+  static Charset UTF_16LE = new Utf16Charset(false);
 
   /** UTF-16 Big-Endian encoding (without BOM). */
-  public static Charset UTF_16BE = new Utf16Charset(true);
+  static Charset UTF_16BE = new Utf16Charset(true);
 
   protected string canonicalName;
 
   /** Canonical name of this charset (e.g. `"UTF-8"`, `"ISO-8859-1"`). */
-  public string name => canonicalName;
+  string name => canonicalName;
 
   /** Maximum number of encoded bytes produced for a single Unicode scalar `char`. */
-  public abstract ulong maxBytesPerChar { get; }
+  abstract ulong maxBytesPerChar { get; }
 
   /** Whether this charset is standard UTF-8 (enables zero-reencoding fast paths). */
-  public boolean isUtf8 => false;
+  boolean isUtf8 => false;
 
   protected Charset(string canonicalName) {
     this.canonicalName = canonicalName;
@@ -314,7 +314,7 @@ public abstract class Charset {
    *
    * @return The resulting `Charset` value.
    */
-  public static Charset defaultCharset() {
+  static Charset defaultCharset() {
     return UTF_8;
   }
 
@@ -325,7 +325,7 @@ public abstract class Charset {
    * @param name Identifier or name.
    * @return The resulting `Charset` value.
    */
-  public static Charset forNameOrNull(string name) {
+  static Charset forNameOrNull(string name) {
     if (charset_name_eq(name, "utf-8") || charset_name_eq(name, "utf8")) {
       return UTF_8;
     }
@@ -357,7 +357,7 @@ public abstract class Charset {
    * @param name Identifier or name.
    * @return The resulting `Charset` value.
    */
-  public static Charset forName(string name) {
+  static Charset forName(string name) {
     Charset found = forNameOrNull(name);
     if (found == null) {
       throw new IllegalArgumentException("Unsupported charset: \{name}");
@@ -371,7 +371,7 @@ public abstract class Charset {
    * @param name Identifier or name.
    * @return `true` if the operation succeeded or matched, `false` otherwise.
    */
-  public static boolean isSupported(string name) {
+  static boolean isSupported(string name) {
     return forNameOrNull(name) != null;
   }
 
@@ -381,7 +381,7 @@ public abstract class Charset {
    * @param c Character or byte value.
    * @return `true` if the operation succeeded or matched, `false` otherwise.
    */
-  public boolean canEncode(char c) {
+  boolean canEncode(char c) {
     return true;
   }
 
@@ -393,7 +393,7 @@ public abstract class Charset {
    * @param dest Destination buffer or target.
    * @return The resulting `ulong` value.
    */
-  public abstract ulong encodeChar(char c, ubyte* dest);
+  abstract ulong encodeChar(char c, ubyte* dest);
 
   /**
    * Decodes one Unicode scalar starting at `ptr[offset]` (`offset < length`),
@@ -406,7 +406,7 @@ public abstract class Charset {
    * @param nextOffset The next offset (`ulong*`).
    * @return The resulting `char` value.
    */
-  public abstract char decodeNext(const ubyte* ptr, ulong length, ulong offset, ulong* nextOffset);
+  abstract char decodeNext(const ubyte* ptr, ulong length, ulong offset, ulong* nextOffset);
 
   /**
    * Reads and decodes one Unicode scalar from a streaming `ByteReader`.
@@ -417,7 +417,7 @@ public abstract class Charset {
    * @return Decoded character, or `null` on EOF.
    * @param src Source value or collection.
    */
-  public char? readChar(ByteReader src) {
+  char? readChar(ByteReader src) {
     ulong limit = maxBytesPerChar;
     if (limit == 0) {
       limit = 1ul;
@@ -457,7 +457,7 @@ public abstract class Charset {
    * @param text Input text string.
    * @return The resulting `ubyte[]` value.
    */
-  public ubyte[] encode(string text) {
+  ubyte[] encode(string text) {
     if (text.length == 0) {
       return new ubyte[0];
     }
@@ -491,7 +491,7 @@ public abstract class Charset {
    * @param length Number of elements or bytes.
    * @return The resulting `string` value.
    */
-  public string decode(const ubyte* ptr, ulong offset, ulong length) {
+  string decode(const ubyte* ptr, ulong offset, ulong length) {
     if (length == 0) {
       return "";
     }
@@ -520,7 +520,7 @@ public abstract class Charset {
    * @param data Input byte data.
    * @return The resulting `string` value.
    */
-  public string decode(ubyte[] data) {
+  string decode(ubyte[] data) {
     return decode((const ubyte*) data.buffer, 0ul, data.length);
   }
 
@@ -530,7 +530,7 @@ public abstract class Charset {
    * @param data Input byte data.
    * @return The resulting `string` value.
    */
-  public string decode(Slice<ubyte> data) {
+  string decode(Slice<ubyte> data) {
     return decode((const ubyte*) data.buffer, 0ul, data.length);
   }
 
@@ -539,7 +539,7 @@ public abstract class Charset {
    *
    * @return The resulting `string` value.
    */
-  public string toString() {
+  string toString() {
     return canonicalName;
   }
 }
@@ -552,18 +552,18 @@ internal class Utf8Charset extends Charset {
   }
 
   @Override
-  public ulong maxBytesPerChar => 4ul;
+  ulong maxBytesPerChar => 4ul;
 
   @Override
-  public boolean isUtf8 => true;
+  boolean isUtf8 => true;
 
   @Override
-  public ulong encodeChar(char c, ubyte* dest) {
+  ulong encodeChar(char c, ubyte* dest) {
     return utf8_encode_char(c, dest);
   }
 
   @Override
-  public char decodeNext(const ubyte* ptr, ulong length, ulong offset, ulong* nextOffset) {
+  char decodeNext(const ubyte* ptr, ulong length, ulong offset, ulong* nextOffset) {
     return utf8_decode_at(ptr, length, offset, nextOffset);
   }
 
@@ -582,7 +582,7 @@ internal class Utf8Charset extends Charset {
   }
 
   @Override
-  public char? readChar(ByteReader src) {
+  char? readChar(ByteReader src) {
     ubyte? b0 = src.readByte();
     if (b0 == null) {
       return null;
@@ -595,15 +595,15 @@ internal class Utf8Charset extends Charset {
       if (u0 < 0xC2u) {
         return REPLACEMENT_CHAR;
       }
-      uint c1 = 0u;
+      uint c1 = 0;
       if (!readContinuation(src, &c1)) {
         return REPLACEMENT_CHAR;
       }
       return (char) (((u0 & 0x1Fu) << 6) | c1);
     }
     if ((u0 & 0xF0u) == 0xE0u) {
-      uint c1 = 0u;
-      uint c2 = 0u;
+      uint c1 = 0;
+      uint c2 = 0;
       if (!readContinuation(src, &c1) || !readContinuation(src, &c2)) {
         return REPLACEMENT_CHAR;
       }
@@ -617,9 +617,9 @@ internal class Utf8Charset extends Charset {
       if (u0 > 0xF4u) {
         return REPLACEMENT_CHAR;
       }
-      uint c1 = 0u;
-      uint c2 = 0u;
-      uint c3 = 0u;
+      uint c1 = 0;
+      uint c2 = 0;
+      uint c3 = 0;
       if (!readContinuation(src, &c1) || !readContinuation(src, &c2) || !readContinuation(src, &c3)) {
         return REPLACEMENT_CHAR;
       }
@@ -633,12 +633,12 @@ internal class Utf8Charset extends Charset {
   }
 
   @Override
-  public ubyte[] encode(string text) {
+  ubyte[] encode(string text) {
     return text.toBytes();
   }
 
   @Override
-  public string decode(const ubyte* ptr, ulong offset, ulong length) {
+  string decode(const ubyte* ptr, ulong offset, ulong length) {
     if (length == 0) {
       return "";
     }
@@ -659,29 +659,29 @@ internal class UsAsciiCharset extends Charset {
   }
 
   @Override
-  public ulong maxBytesPerChar => 1ul;
+  ulong maxBytesPerChar => 1ul;
 
   @Override
-  public boolean canEncode(char c) {
+  boolean canEncode(char c) {
     return (uint) c <= 0x7Fu;
   }
 
   @Override
-  public ulong encodeChar(char c, ubyte* dest) {
+  ulong encodeChar(char c, ubyte* dest) {
     uint cp = (uint) c;
     dest[0] = cp <= 0x7Fu ? (ubyte) cp : ASCII_REPLACEMENT_BYTE;
     return 1ul;
   }
 
   @Override
-  public char decodeNext(const ubyte* ptr, ulong length, ulong offset, ulong* nextOffset) {
+  char decodeNext(const ubyte* ptr, ulong length, ulong offset, ulong* nextOffset) {
     *nextOffset = offset + 1;
     uint b = (uint) ptr[offset];
     return b <= 0x7Fu ? (char) b : REPLACEMENT_CHAR;
   }
 
   @Override
-  public char? readChar(ByteReader src) {
+  char? readChar(ByteReader src) {
     ubyte? b = src.readByte();
     if (b == null) {
       return null;
@@ -697,28 +697,28 @@ internal class Iso88591Charset extends Charset {
   }
 
   @Override
-  public ulong maxBytesPerChar => 1ul;
+  ulong maxBytesPerChar => 1ul;
 
   @Override
-  public boolean canEncode(char c) {
+  boolean canEncode(char c) {
     return (uint) c <= 0xFFu;
   }
 
   @Override
-  public ulong encodeChar(char c, ubyte* dest) {
+  ulong encodeChar(char c, ubyte* dest) {
     uint cp = (uint) c;
     dest[0] = cp <= 0xFFu ? (ubyte) cp : ASCII_REPLACEMENT_BYTE;
     return 1ul;
   }
 
   @Override
-  public char decodeNext(const ubyte* ptr, ulong length, ulong offset, ulong* nextOffset) {
+  char decodeNext(const ubyte* ptr, ulong length, ulong offset, ulong* nextOffset) {
     *nextOffset = offset + 1;
     return (char) ((uint) ptr[offset]);
   }
 
   @Override
-  public char? readChar(ByteReader src) {
+  char? readChar(ByteReader src) {
     ubyte? b = src.readByte();
     if (b == null) {
       return null;
@@ -733,7 +733,7 @@ internal class Windows1252Charset extends Charset {
   }
 
   @Override
-  public ulong maxBytesPerChar => 1ul;
+  ulong maxBytesPerChar => 1ul;
 
   private static uint decodeC1(ubyte b) {
     switch (b) {
@@ -802,7 +802,7 @@ internal class Windows1252Charset extends Charset {
   }
 
   @Override
-  public boolean canEncode(char c) {
+  boolean canEncode(char c) {
     uint cp = (uint) c;
     if (cp <= 0x7Fu || (cp >= 0xA0u && cp <= 0xFFu)) {
       return true;
@@ -811,7 +811,7 @@ internal class Windows1252Charset extends Charset {
   }
 
   @Override
-  public ulong encodeChar(char c, ubyte* dest) {
+  ulong encodeChar(char c, ubyte* dest) {
     uint cp = (uint) c;
     if (cp <= 0x7Fu || (cp >= 0xA0u && cp <= 0xFFu)) {
       dest[0] = (ubyte) cp;
@@ -823,7 +823,7 @@ internal class Windows1252Charset extends Charset {
   }
 
   @Override
-  public char decodeNext(const ubyte* ptr, ulong length, ulong offset, ulong* nextOffset) {
+  char decodeNext(const ubyte* ptr, ulong length, ulong offset, ulong* nextOffset) {
     *nextOffset = offset + 1;
     ubyte b = ptr[offset];
     if (b >= 0x80ub && b <= 0x9Fub) {
@@ -833,7 +833,7 @@ internal class Windows1252Charset extends Charset {
   }
 
   @Override
-  public char? readChar(ByteReader src) {
+  char? readChar(ByteReader src) {
     ubyte? b = src.readByte();
     if (b == null) {
       return null;
@@ -855,7 +855,7 @@ internal class Utf16Charset extends Charset {
   }
 
   @Override
-  public ulong maxBytesPerChar => 4ul;
+  ulong maxBytesPerChar => 4ul;
 
   private void writeUnit(uint unit, ubyte* dest) {
     if (bigEndian) {
@@ -875,7 +875,7 @@ internal class Utf16Charset extends Charset {
   }
 
   @Override
-  public ulong encodeChar(char c, ubyte* dest) {
+  ulong encodeChar(char c, ubyte* dest) {
     uint cp = (uint) c;
     if (cp <= 0xFFFFu) {
       writeUnit(cp, dest);
@@ -890,7 +890,7 @@ internal class Utf16Charset extends Charset {
   }
 
   @Override
-  public char decodeNext(const ubyte* ptr, ulong length, ulong offset, ulong* nextOffset) {
+  char decodeNext(const ubyte* ptr, ulong length, ulong offset, ulong* nextOffset) {
     if (offset + 1 >= length) {
       *nextOffset = length;
       return REPLACEMENT_CHAR;
@@ -917,7 +917,7 @@ internal class Utf16Charset extends Charset {
   }
 
   @Override
-  public char? readChar(ByteReader src) {
+  char? readChar(ByteReader src) {
     ubyte? b0 = src.readByte();
     if (b0 == null) {
       return null;

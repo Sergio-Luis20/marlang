@@ -1,0 +1,277 @@
+import parent image;
+
+/**
+ * Pixel channel memory layout used by an `Image` buffer.
+ *
+ * @since 0.1.7
+ */
+enum PixelFormat {
+  /** 4 bytes/pixel: Red, Green, Blue, Alpha (`R, G, B, A`). */
+  RGBA8,
+  /** 4 bytes/pixel: Alpha, Red, Green, Blue (`A, R, G, B`). */
+  ARGB8,
+  /** 3 bytes/pixel: Red, Green, Blue (`R, G, B`, opaque). */
+  RGB8,
+  /** 1 byte/pixel: 8-bit luminance (`Y`, opaque). */
+  GRAY8,
+  /** 2 bytes/pixel: 8-bit luminance + Alpha (`Y, A`). */
+  GRAYA8;
+
+  /** Number of bytes per pixel in this layout (`1`, `2`, `3`, or `4`). */
+  ulong bytesPerPixel {
+    get {
+      switch (this) {
+        case RGBA8:  return 4ul;
+        case ARGB8:  return 4ul;
+        case RGB8:   return 3ul;
+        case GRAY8:  return 1ul;
+        case GRAYA8: return 2ul;
+      }
+    }
+  }
+
+  /** Number of channels per pixel (`1`, `2`, `3`, or `4`). */
+  ulong channelCount => bytesPerPixel;
+
+  /** `true` if this layout stores an explicit alpha channel. */
+  boolean hasAlpha {
+    get {
+      switch (this) {
+        case RGBA8:  return true;
+        case ARGB8:  return true;
+        case GRAYA8: return true;
+        case RGB8:   return false;
+        case GRAY8:  return false;
+      }
+    }
+  }
+
+  /** `true` if this layout stores luminance instead of separate RGB channels. */
+  boolean isGrayscale {
+    get {
+      switch (this) {
+        case GRAY8:  return true;
+        case GRAYA8: return true;
+        default:     return false;
+      }
+    }
+  }
+}
+
+private const ubyte[16] COLOR_HEX_LOWER = {
+  (ubyte) '0', (ubyte) '1', (ubyte) '2', (ubyte) '3',
+  (ubyte) '4', (ubyte) '5', (ubyte) '6', (ubyte) '7',
+  (ubyte) '8', (ubyte) '9', (ubyte) 'a', (ubyte) 'b',
+  (ubyte) 'c', (ubyte) 'd', (ubyte) 'e', (ubyte) 'f'
+};
+
+/**
+ * 8-bit-per-channel sRGBA color value (`r`, `g`, `b`, `a` in `0..255`).
+ *
+ * @since 0.1.7
+ */
+struct Color implements Comparable<Color>, Hashable {
+  static const Color TRANSPARENT = Color(0u8, 0u8, 0u8, 0u8);
+  static const Color BLACK       = Color(0u8, 0u8, 0u8, 255u8);
+  static const Color WHITE       = Color(255u8, 255u8, 255u8, 255u8);
+  static const Color RED         = Color(255u8, 0u8, 0u8, 255u8);
+  static const Color GREEN       = Color(0u8, 255u8, 0u8, 255u8);
+  static const Color BLUE        = Color(0u8, 0u8, 255u8, 255u8);
+  static const Color YELLOW      = Color(255u8, 255u8, 0u8, 255u8);
+  static const Color CYAN        = Color(0u8, 255u8, 255u8, 255u8);
+  static const Color MAGENTA     = Color(255u8, 0u8, 255u8, 255u8);
+
+  ubyte r;
+  ubyte g;
+  ubyte b;
+  ubyte a;
+
+  Color(ubyte r, ubyte g, ubyte b, ubyte a) {
+    this.r = r;
+    this.g = g;
+    this.b = b;
+    this.a = a;
+  }
+
+  Color(ubyte r, ubyte g, ubyte b) {
+    this.r = r;
+    this.g = g;
+    this.b = b;
+    this.a = 255u8;
+  }
+
+  static Color rgba(ubyte r, ubyte g, ubyte b, ubyte a) {
+    return Color(r, g, b, a);
+  }
+
+  static Color rgb(ubyte r, ubyte g, ubyte b) {
+    return Color(r, g, b, 255u8);
+  }
+
+  static Color gray(ubyte luminance) {
+    return Color(luminance, luminance, luminance, 255u8);
+  }
+
+  static Color grayAlpha(ubyte luminance, ubyte alpha) {
+    return Color(luminance, luminance, luminance, alpha);
+  }
+
+  /** Unpacks a 32-bit `0xRRGGBBAA` integer into a `Color`. */
+  static Color fromRgba32(uint rgba) {
+    return Color(
+      (ubyte) ((rgba >> 24u32) & 0xFFu32),
+      (ubyte) ((rgba >> 16u32) & 0xFFu32),
+      (ubyte) ((rgba >> 8u32) & 0xFFu32),
+      (ubyte) (rgba & 0xFFu32)
+    );
+  }
+
+  /** Unpacks a 32-bit `0xAARRGGBB` integer into a `Color`. */
+  static Color fromArgb32(uint argb) {
+    return Color(
+      (ubyte) ((argb >> 16u32) & 0xFFu32),
+      (ubyte) ((argb >> 8u32) & 0xFFu32),
+      (ubyte) (argb & 0xFFu32),
+      (ubyte) ((argb >> 24u32) & 0xFFu32)
+    );
+  }
+
+  /** Unpacks an opaque 24-bit `0x00RRGGBB` integer (`a = 255`). */
+  static Color fromRgb24(uint rgb) {
+    return Color(
+      (ubyte) ((rgb >> 16u32) & 0xFFu32),
+      (ubyte) ((rgb >> 8u32) & 0xFFu32),
+      (ubyte) (rgb & 0xFFu32),
+      255u8
+    );
+  }
+
+  /** Endian-independent packed `0xRRGGBBAA` view over `(r, g, b, a)`. */
+  uint rgba {
+    get { return toRgba32(); }
+    set {
+      r = (ubyte) ((value >> 24u32) & 0xFFu32);
+      g = (ubyte) ((value >> 16u32) & 0xFFu32);
+      b = (ubyte) ((value >> 8u32) & 0xFFu32);
+      a = (ubyte) (value & 0xFFu32);
+    }
+  }
+
+  /** Endian-independent packed `0xAARRGGBB` view over `(a, r, g, b)`. */
+  uint argb {
+    get { return toArgb32(); }
+    set {
+      a = (ubyte) ((value >> 24u32) & 0xFFu32);
+      r = (ubyte) ((value >> 16u32) & 0xFFu32);
+      g = (ubyte) ((value >> 8u32) & 0xFFu32);
+      b = (ubyte) (value & 0xFFu32);
+    }
+  }
+
+  /** Signed 32-bit `0xAARRGGBB` integer view (compatible with Java/Android packed color APIs). */
+  int argbInt {
+    get { return (int) toArgb32(); }
+    set {
+      uint u = (uint) value;
+      a = (ubyte) ((u >> 24u32) & 0xFFu32);
+      r = (ubyte) ((u >> 16u32) & 0xFFu32);
+      g = (ubyte) ((u >> 8u32) & 0xFFu32);
+      b = (ubyte) (u & 0xFFu32);
+    }
+  }
+
+  /** Packs this color into a 32-bit `0xRRGGBBAA` integer. */
+  uint toRgba32() {
+    return ((uint) r << 24u32) | ((uint) g << 16u32) | ((uint) b << 8u32) | (uint) a;
+  }
+
+  /** Packs this color into a 32-bit `0xAARRGGBB` integer. */
+  uint toArgb32() {
+    return ((uint) a << 24u32) | ((uint) r << 16u32) | ((uint) g << 8u32) | (uint) b;
+  }
+
+  /** Converts RGB to 8-bit perceptual luminance (`(77*R + 150*G + 29*B + 128) >> 8`). */
+  ubyte toGray() {
+    uint lum = (77u32 * (uint) r + 150u32 * (uint) g + 29u32 * (uint) b + 128u32) >> 8u32;
+    return lum > 255u32 ? 255u8 : (ubyte) lum;
+  }
+
+  /** Returns a copy of this color with alpha replaced by `newAlpha`. */
+  Color withAlpha(ubyte newAlpha) {
+    return Color(r, g, b, newAlpha);
+  }
+
+  /** Standard Porter-Duff straight-alpha source-over composite (`this` over `dst`). */
+  Color blendOver(Color dst) {
+    if (a == 255u8) return Color(r, g, b, a);
+    if (a == 0u8) return dst;
+    uint sa = (uint) a;
+    uint da = (uint) dst.a;
+    uint invSa = 255u32 - sa;
+    uint outA = sa + ((da * invSa + 127u32) / 255u32);
+    if (outA == 0u32) return Color.TRANSPARENT;
+
+    uint daPremul = (da * invSa + 127u32) / 255u32;
+    uint outR = (((uint) r * sa) + ((uint) dst.r * daPremul) + (outA / 2u32)) / outA;
+    uint outG = (((uint) g * sa) + ((uint) dst.g * daPremul) + (outA / 2u32)) / outA;
+    uint outB = (((uint) b * sa) + ((uint) dst.b * daPremul) + (outA / 2u32)) / outA;
+    if (outR > 255u32) outR = 255u32;
+    if (outG > 255u32) outG = 255u32;
+    if (outB > 255u32) outB = 255u32;
+    if (outA > 255u32) outA = 255u32;
+    return Color((ubyte) outR, (ubyte) outG, (ubyte) outB, (ubyte) outA);
+  }
+
+  /** Linearly interpolates each channel between `this` (`t = 0.0`) and `other` (`t = 1.0`). */
+  Color lerp(Color other, double t) {
+    double k = t;
+    if (k < 0.0) k = 0.0;
+    else if (k > 1.0) k = 1.0;
+    double inv = 1.0 - k;
+    ubyte nr = (ubyte) (int) ((double) r * inv + (double) other.r * k + 0.5);
+    ubyte ng = (ubyte) (int) ((double) g * inv + (double) other.g * k + 0.5);
+    ubyte nb = (ubyte) (int) ((double) b * inv + (double) other.b * k + 0.5);
+    ubyte na = (ubyte) (int) ((double) a * inv + (double) other.a * k + 0.5);
+    return Color(nr, ng, nb, na);
+  }
+
+  /** Formats as `#rrggbb` when opaque (`a == 255`) or `#rrggbbaa` otherwise. */
+  string toHexString() {
+    ulong total = a == 255u8 ? 7ul : 9ul;
+    ubyte[9] out;
+    out[0] = (ubyte) '#';
+    out[1] = COLOR_HEX_LOWER[(r >> 4u8) & 0x0Fu8];
+    out[2] = COLOR_HEX_LOWER[r & 0x0Fu8];
+    out[3] = COLOR_HEX_LOWER[(g >> 4u8) & 0x0Fu8];
+    out[4] = COLOR_HEX_LOWER[g & 0x0Fu8];
+    out[5] = COLOR_HEX_LOWER[(b >> 4u8) & 0x0Fu8];
+    out[6] = COLOR_HEX_LOWER[b & 0x0Fu8];
+    if (a != 255u8) {
+      out[7] = COLOR_HEX_LOWER[(a >> 4u8) & 0x0Fu8];
+      out[8] = COLOR_HEX_LOWER[a & 0x0Fu8];
+    }
+    return string.fromBytes(&out[0], total);
+  }
+
+  string toString() {
+    return toHexString();
+  }
+
+  boolean equals(Color other) {
+    return r == other.r && g == other.g && b == other.b && a == other.a;
+  }
+
+  @Override
+  int compareTo(Color other) {
+    uint a32 = toRgba32();
+    uint b32 = other.toRgba32();
+    if (a32 < b32) return -1;
+    if (a32 > b32) return 1;
+    return 0;
+  }
+
+  @Override
+  void hashInto(HashBuilder hasher) {
+    hasher.writeUInt(toRgba32());
+  }
+}

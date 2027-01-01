@@ -125,44 +125,44 @@ private const int POSIX_SO_NOSIGPIPE         = 0x1022;
 
 @Platform(os = "linux")
 private struct PosixAddrInfo {
-  public int ai_flags;
-  public int ai_family;
-  public int ai_socktype;
-  public int ai_protocol;
-  public uint ai_addrlen;
-  public ubyte* ai_addr;
-  public byte* ai_canonname;
-  public PosixAddrInfo* ai_next;
+  int ai_flags;
+  int ai_family;
+  int ai_socktype;
+  int ai_protocol;
+  uint ai_addrlen;
+  ubyte* ai_addr;
+  byte* ai_canonname;
+  PosixAddrInfo* ai_next;
 }
 
 @Platform(os = "macos")
 private struct PosixAddrInfo {
-  public int ai_flags;
-  public int ai_family;
-  public int ai_socktype;
-  public int ai_protocol;
-  public uint ai_addrlen;
-  public byte* ai_canonname;
-  public ubyte* ai_addr;
-  public PosixAddrInfo* ai_next;
+  int ai_flags;
+  int ai_family;
+  int ai_socktype;
+  int ai_protocol;
+  uint ai_addrlen;
+  byte* ai_canonname;
+  ubyte* ai_addr;
+  PosixAddrInfo* ai_next;
 }
 
 private struct PosixPollFd {
-  public int fd;
-  public short events;
-  public short revents;
+  int fd;
+  short events;
+  short revents;
 }
 
 @Platform(os = "linux")
 private struct PosixTimeval {
-  public long tv_sec;
-  public long tv_usec;
+  long tv_sec;
+  long tv_usec;
 }
 
 @Platform(os = "macos")
 private struct PosixTimeval {
-  public long tv_sec;
-  public int tv_usec;
+  long tv_sec;
+  int tv_usec;
 }
 
 private extern int socket(int domain, int stype, int protocol);
@@ -448,7 +448,7 @@ private boolean posix_wait_fd_interruptible(int fd, short events, long timeoutMi
       throw new SocketTimeoutException("Connect to \{addr} timed out after \{timeoutMillis}ms", POSIX_ETIMEDOUT);
     }
     int soErr = 0;
-    uint optLen = 4u32;
+    uint optLen = 4;
     if (getsockopt(fd, POSIX_SOL_SOCKET, POSIX_SO_ERROR, (void*) &soErr, &optLen) != 0) {
       posix_throw_net_error("getsockopt(SO_ERROR)", net_posix_errno());
     }
@@ -489,7 +489,7 @@ private boolean posix_wait_fd_interruptible(int fd, short events, long timeoutMi
     posix_throw_net_error("poll(finishConnect)", net_posix_errno());
   }
   int soErr = 0;
-  uint optLen = 4u32;
+  uint optLen = 4;
   if (getsockopt(fd, POSIX_SOL_SOCKET, POSIX_SO_ERROR, (void*) &soErr, &optLen) != 0) {
     posix_throw_net_error("getsockopt(SO_ERROR)", net_posix_errno());
   }
@@ -514,7 +514,7 @@ private boolean posix_wait_fd_interruptible(int fd, short events, long timeoutMi
       posix_throw_net_error("poll(tryAccept)", net_posix_errno());
     }
     ubyte[128] sa;
-    uint saLen = 128u32;
+    uint saLen = 128;
     int cfd = accept(fd, (void*) &sa[0], &saLen);
     if (cfd < 0) {
       int err = net_posix_errno();
@@ -535,7 +535,7 @@ private boolean posix_wait_fd_interruptible(int fd, short events, long timeoutMi
     while (true) {
       check_interrupted();
       ubyte[128] sa;
-      uint saLen = 128u32;
+      uint saLen = 128;
       int cfd = accept(fd, (void*) &sa[0], &saLen);
       if (cfd >= 0) {
         posix_disable_sigpipe(cfd);
@@ -547,7 +547,7 @@ private boolean posix_wait_fd_interruptible(int fd, short events, long timeoutMi
         continue;
       }
       if (err == POSIX_EAGAIN) {
-        long remMs = -1l;
+        long remMs = -1;
         if (hasDeadline) {
           remMs = deadline.remaining().toMillis();
           if (remMs <= 0l) {
@@ -586,7 +586,7 @@ private boolean posix_wait_fd_interruptible(int fd, short events, long timeoutMi
         continue;
       }
       if (err == POSIX_EAGAIN) {
-        long remMs = -1l;
+        long remMs = -1;
         if (hasDeadline) {
           remMs = deadline.remaining().toMillis();
           if (remMs <= 0l) {
@@ -628,7 +628,7 @@ private boolean posix_wait_fd_interruptible(int fd, short events, long timeoutMi
         continue;
       }
       if (err == POSIX_EAGAIN) {
-        long remMs = -1l;
+        long remMs = -1;
         if (hasDeadline) {
           remMs = deadline.remaining().toMillis();
           if (remMs <= 0l) {
@@ -693,7 +693,7 @@ private boolean posix_wait_fd_interruptible(int fd, short events, long timeoutMi
     while (true) {
       check_interrupted();
       ubyte[128] sa;
-      uint saLen = 128u32;
+      uint saLen = 128;
       long n = recvfrom(fd, (void*) buf, len, 0, (void*) &sa[0], &saLen);
       if (n >= 0l) {
         return NativeUdpRecv((ulong) n, posix_decode_sockaddr(&sa[0]));
@@ -701,7 +701,7 @@ private boolean posix_wait_fd_interruptible(int fd, short events, long timeoutMi
       int err = net_posix_errno();
       if (err == POSIX_EINTR) continue;
       if (err == POSIX_EAGAIN) {
-        long remMs = -1l;
+        long remMs = -1;
         if (hasDeadline) {
           remMs = deadline.remaining().toMillis();
           if (remMs <= 0l) {
@@ -737,7 +737,7 @@ private boolean posix_wait_fd_interruptible(int fd, short events, long timeoutMi
       int err = net_posix_errno();
       if (err == POSIX_EINTR) continue;
       if (err == POSIX_EAGAIN) {
-        long remMs = -1l;
+        long remMs = -1;
         if (hasDeadline) {
           remMs = deadline.remaining().toMillis();
           if (remMs <= 0l) {
@@ -759,7 +759,7 @@ private boolean posix_wait_fd_interruptible(int fd, short events, long timeoutMi
 @Actual internal NativeTryUdpRecv native_socket_try_recv_from(long handle, ubyte* buf, ulong len) {
   int fd = (int) handle;
   ubyte[128] sa;
-  uint saLen = 128u32;
+  uint saLen = 128;
   while (true) {
     long n = recvfrom(fd, (void*) buf, len, 0, (void*) &sa[0], &saLen);
     if (n >= 0l) {
@@ -796,7 +796,7 @@ private boolean posix_wait_fd_interruptible(int fd, short events, long timeoutMi
 
 @Actual internal SocketAddr native_socket_local_addr(long handle) {
   ubyte[128] sa;
-  uint saLen = 128u32;
+  uint saLen = 128;
   if (getsockname((int) handle, (void*) &sa[0], &saLen) != 0) {
     posix_throw_net_error("getsockname", net_posix_errno());
   }
@@ -805,7 +805,7 @@ private boolean posix_wait_fd_interruptible(int fd, short events, long timeoutMi
 
 @Actual internal SocketAddr native_socket_peer_addr(long handle) {
   ubyte[128] sa;
-  uint saLen = 128u32;
+  uint saLen = 128;
   if (getpeername((int) handle, (void*) &sa[0], &saLen) != 0) {
     posix_throw_net_error("getpeername", net_posix_errno());
   }
@@ -860,7 +860,7 @@ private PosixTimeval make_timeval(long timeoutMillis) {
 
 @Actual internal boolean native_socket_get_nodelay(long handle) {
   int v = 0;
-  uint len = 4u32;
+  uint len = 4;
   if (getsockopt((int) handle, POSIX_IPPROTO_TCP, POSIX_TCP_NODELAY, (void*) &v, &len) != 0) {
     posix_throw_net_error("getsockopt(TCP_NODELAY)", net_posix_errno());
   }

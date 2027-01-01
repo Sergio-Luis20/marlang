@@ -3,32 +3,32 @@ import parent time;
 // ==================== Internal Cursor / Digit Helpers ====================
 
 private struct ParseCursor {
-  public const ubyte* buf;
-  public ulong len;
-  public ulong pos;
+  const ubyte* buf;
+  ulong len;
+  ulong pos;
 
-  public ParseCursor(string s) {
+  ParseCursor(string s) {
     this.buf = (const ubyte*) s.buffer;
     this.len = s.length;
     this.pos = 0ul;
   }
 
   @Inline(InlineMode.ALWAYS)
-  public boolean eof() {
+  boolean eof() {
     return pos >= len;
   }
 
   @Inline(InlineMode.ALWAYS)
-  public ubyte peek() {
+  ubyte peek() {
     return pos < len ? buf[pos] : 0u8;
   }
 
   @Inline(InlineMode.ALWAYS)
-  public boolean isDigit(ubyte b) {
+  boolean isDigit(ubyte b) {
     return b >= 48u8 && b <= 57u8;
   }
 
-  public int readFixedDigits(int count, string label) {
+  int readFixedDigits(int count, string label) {
     if (pos + (ulong) count > len) {
       throw new IllegalArgumentException("Unexpected end of input while parsing \{label}");
     }
@@ -44,9 +44,9 @@ private struct ParseCursor {
     return acc;
   }
 
-  public long readDigitsRange(int minDigits, int maxDigits, string label) {
+  long readDigitsRange(int minDigits, int maxDigits, string label) {
     int count = 0;
-    long acc = 0l;
+    long acc = 0;
     while (count < maxDigits && pos < len && isDigit(buf[pos])) {
       acc = add_exact(mul_exact(acc, 10l), (long) (buf[pos] - 48u8));
       pos++;
@@ -58,7 +58,7 @@ private struct ParseCursor {
     return acc;
   }
 
-  public int readFractionNanos() {
+  int readFractionNanos() {
     int digits = 0;
     int nanos = 0;
     while (pos < len && isDigit(buf[pos])) {
@@ -78,7 +78,7 @@ private struct ParseCursor {
     return nanos;
   }
 
-  public void expectByte(ubyte expected, string desc) {
+  void expectByte(ubyte expected, string desc) {
     if (pos >= len || buf[pos] != expected) {
       throw new IllegalArgumentException("Expected \{desc} at offset \{pos}");
     }
@@ -276,8 +276,8 @@ Duration parse_duration_iso(string text) {
 
   boolean inTime = false;
   boolean sawComponent = false;
-  long totalSecs = 0l;
-  long totalNanos = 0l;
+  long totalSecs = 0;
+  long totalNanos = 0;
 
   while (!c.eof()) {
     ubyte b = c.peek();
@@ -361,7 +361,7 @@ private string format_core(Date d, LocalTime t, UtcOffset off, boolean hasDate, 
   StringBuilder sb = new StringBuilder(pattern.length + 16ul);
   const ubyte* p = (const ubyte*) pattern.buffer;
   ulong plen = pattern.length;
-  ulong i = 0ul;
+  ulong i = 0;
 
   while (i < plen) {
     ubyte ch = p[i];
@@ -575,7 +575,7 @@ private OffsetDateTime parse_pattern_core(string text, string pattern, boolean n
   ParseCursor c = ParseCursor(text);
   const ubyte* p = (const ubyte*) pattern.buffer;
   ulong plen = pattern.length;
-  ulong i = 0ul;
+  ulong i = 0;
 
   int year = 1970;
   int month = 1;

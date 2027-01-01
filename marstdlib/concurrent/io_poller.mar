@@ -7,7 +7,7 @@ import parent concurrent;
  * @see IOSource
  * @since 0.1.6
  */
-public enum IOInterest : ubyte {
+enum IOInterest : ubyte {
   /** Notify when the source can be read or accepted without blocking. */
   READABLE = 1,
   /** Notify when the source can be written or finishes connecting without blocking. */
@@ -24,14 +24,14 @@ public enum IOInterest : ubyte {
  * @see IOEvent
  * @since 0.1.6
  */
-public struct IOToken implements Comparable<IOToken> {
+struct IOToken implements Comparable<IOToken> {
   /** Raw numeric token value. */
-  public ulong value;
+  ulong value;
 
   /**
    * Constructs a new `IOToken` instance.
    */
-  public IOToken() {
+  IOToken() {
     this.value = 0ul;
   }
 
@@ -40,19 +40,19 @@ public struct IOToken implements Comparable<IOToken> {
    *
    * @param value Value to process or store.
    */
-  public IOToken(ulong value) {
+  IOToken(ulong value) {
     this.value = value;
   }
 
   @Override
-  public int compareTo(IOToken other) {
+  int compareTo(IOToken other) {
     if (value < other.value) return -1;
     if (value > other.value) return 1;
     return 0;
   }
 
   @Override
-  public string toString() {
+  string toString() {
     return "IOToken(\{value})";
   }
 }
@@ -64,22 +64,22 @@ public struct IOToken implements Comparable<IOToken> {
  * @see IOToken
  * @since 0.1.6
  */
-public struct IOEvent {
+struct IOEvent {
   /** Token supplied when the source (or waker) was registered. */
-  public IOToken token;
+  IOToken token;
   /** Whether the source is ready for non-blocking read / accept. */
-  public boolean readable;
+  boolean readable;
   /** Whether the source is ready for non-blocking write / connect completion. */
-  public boolean writable;
+  boolean writable;
   /** Whether an asynchronous socket/fd error condition was reported. */
-  public boolean error;
+  boolean error;
   /** Whether the peer hung up / closed its side of the connection. */
-  public boolean hangup;
+  boolean hangup;
 
   /**
    * Constructs a new `IOEvent` instance.
    */
-  public IOEvent() {
+  IOEvent() {
     this.token = IOToken(0ul);
     this.readable = false;
     this.writable = false;
@@ -96,7 +96,7 @@ public struct IOEvent {
    * @param error Error or exception instance.
    * @param hangup The hangup (`boolean`).
    */
-  public IOEvent(IOToken token, boolean readable, boolean writable, boolean error, boolean hangup) {
+  IOEvent(IOToken token, boolean readable, boolean writable, boolean error, boolean hangup) {
     this.token = token;
     this.readable = readable;
     this.writable = writable;
@@ -105,7 +105,7 @@ public struct IOEvent {
   }
 
   /** Whether this event indicates either a socket error or peer hangup. */
-  public boolean isClosedOrError => error || hangup;
+  boolean isClosedOrError => error || hangup;
 }
 
 /**
@@ -115,7 +115,7 @@ public struct IOEvent {
  * @see IOPoller
  * @since 0.1.6
  */
-public interface IOSource {
+interface IOSource {
   /**
    * Underlying platform OS handle (Winsock `SOCKET` on Windows, file descriptor on POSIX).
    *
@@ -162,7 +162,7 @@ internal struct IOPollerEntry {
  * @see IOPoller
  * @since 0.1.6
  */
-public class IOWaker {
+class IOWaker {
   private long wakeEventHandle;
   private AtomicBool pendingFlag;
   private AtomicBool closedFlag;
@@ -174,7 +174,7 @@ public class IOWaker {
   }
 
   /** Signals the associated `IOPoller`, causing `poll(...)` to return immediately. */
-  public void wake() {
+  void wake() {
     if (closedFlag.load()) {
       return;
     }
@@ -197,7 +197,7 @@ public class IOWaker {
  * @see IOInterest
  * @since 0.1.6
  */
-public class IOPoller implements Closeable {
+class IOPoller implements Closeable {
   private ArrayList<IOPollerEntry> entries;
   private long wakerEvent;
   private AtomicBool wakerPending;
@@ -208,7 +208,7 @@ public class IOPoller implements Closeable {
   /**
    * Constructs a new `IOPoller` instance.
    */
-  public IOPoller() {
+  IOPoller() {
     this.entries = new ArrayList<IOPollerEntry>(16);
     this.wakerEvent = native_event_create();
     this.wakerPending = new AtomicBool(false);
@@ -224,10 +224,10 @@ public class IOPoller implements Closeable {
   }
 
   /** Whether this poller has been closed. */
-  public boolean isClosed => closedFlag.load();
+  boolean isClosed => closedFlag.load();
 
   /** Number of currently registered `IOSource`s. */
-  public ulong registeredCount {
+  ulong registeredCount {
     get {
       synchronized (this) {
         return entries.size();
@@ -241,7 +241,7 @@ public class IOPoller implements Closeable {
    *
    * @return The resulting `IOWaker` value.
    */
-  public IOWaker createWaker() {
+  IOWaker createWaker() {
     ensureOpen();
     return new IOWaker(wakerEvent, wakerPending, closedFlag);
   }
@@ -253,7 +253,7 @@ public class IOPoller implements Closeable {
    * @param token The token (`IOToken`).
    * @return The resulting `IOWaker` value.
    */
-  public synchronized IOWaker createWaker(IOToken token) {
+  synchronized IOWaker createWaker(IOToken token) {
     ensureOpen();
     hasWakerToken = true;
     wakerTokenVal = token;
@@ -270,7 +270,7 @@ public class IOPoller implements Closeable {
    * @throws IllegalArgumentException If iOSource has an invalid or closed handle.
    * @throws IllegalStateException If iOSource handle is already registered in this IOPoller.
    */
-  public synchronized void register(IOSource source, IOToken token, IOInterest interest) {
+  synchronized void register(IOSource source, IOToken token, IOInterest interest) {
     ensureOpen();
     if (source == null) {
       throw new NullPointerException("IOSource must not be null.");
@@ -279,7 +279,7 @@ public class IOPoller implements Closeable {
     if (raw < 0l) {
       throw new IllegalArgumentException("IOSource has an invalid or closed handle");
     }
-    for (ulong i = 0ul; i < entries.size(); i++) {
+    for (ulong i = 0; i < entries.size(); i++) {
       if (entries[i].handle == raw) {
         throw new IllegalStateException("IOSource handle is already registered in this IOPoller");
       }
@@ -298,14 +298,14 @@ public class IOPoller implements Closeable {
    * @throws NullPointerException If iOSource must not be null.
    * @throws NoSuchElementException If iOSource is not registered in this IOPoller.
    */
-  public synchronized void reregister(IOSource source, IOToken token, IOInterest interest) {
+  synchronized void reregister(IOSource source, IOToken token, IOInterest interest) {
     ensureOpen();
     if (source == null) {
       throw new NullPointerException("IOSource must not be null.");
     }
     long raw = source.ioRawHandle();
     ubyte mask = interest.value();
-    for (ulong i = 0ul; i < entries.size(); i++) {
+    for (ulong i = 0; i < entries.size(); i++) {
       if (entries[i].handle == raw) {
         IOPollerEntry old = entries[i];
         native_poller_update_source(raw, old.isSocket, mask, old.auxEvent);
@@ -321,12 +321,12 @@ public class IOPoller implements Closeable {
    *
    * @param source Source value or stream.
    */
-  public synchronized void deregister(IOSource source) {
+  synchronized void deregister(IOSource source) {
     if (closedFlag.load() || source == null) {
       return;
     }
     long raw = source.ioRawHandle();
-    for (ulong i = 0ul; i < entries.size(); i++) {
+    for (ulong i = 0; i < entries.size(); i++) {
       if (entries[i].handle == raw) {
         IOPollerEntry e = entries.removeAt(i);
         native_poller_detach_source(e.handle, e.isSocket, e.auxEvent);
@@ -347,14 +347,14 @@ public class IOPoller implements Closeable {
    * @return The resulting `ulong` value.
    * @throws NullPointerException If outEvents must not be null.
    */
-  public ulong poll(ArrayList<IOEvent> outEvents, Duration? timeout) {
+  ulong poll(ArrayList<IOEvent> outEvents, Duration? timeout) {
     ensureOpen();
     if (outEvents == null) {
       throw new NullPointerException("outEvents must not be null.");
     }
     current_thread_state().checkAndClearInterrupt();
 
-    long timeoutMs = -1l;
+    long timeoutMs = -1;
     if (timeout != null) {
       timeoutMs = duration_to_wait_millis_ceil(timeout!);
     }
@@ -393,7 +393,7 @@ public class IOPoller implements Closeable {
    * @param timeout Maximum duration to wait before timing out.
    * @return The resulting `IOEvent[]` value.
    */
-  public IOEvent[] poll(Duration? timeout) {
+  IOEvent[] poll(Duration? timeout) {
     ArrayList<IOEvent> list = new ArrayList<IOEvent>(16);
     poll(list, timeout);
     return list.toArray();
@@ -401,11 +401,11 @@ public class IOPoller implements Closeable {
 
   /** Releases all internal OS polling handles (does not close registered sockets). */
   @Override
-  public synchronized void close() {
+  synchronized void close() {
     if (closedFlag.exchange(true)) {
       return;
     }
-    for (ulong i = 0ul; i < entries.size(); i++) {
+    for (ulong i = 0; i < entries.size(); i++) {
       IOPollerEntry e = entries[i];
       native_poller_detach_source(e.handle, e.isSocket, e.auxEvent);
     }

@@ -5,7 +5,7 @@ import parent mario;
  *
  * @since 0.1.5
  */
-public enum FileType : ubyte {
+enum FileType : ubyte {
   /** Regular file. */
   FILE = 0,
   /** Directory. */
@@ -17,9 +17,9 @@ public enum FileType : ubyte {
 
   internal static FileType fromNativeCode(ubyte code) {
     switch (code) {
-      case 0u8: return FileType.FILE;
-      case 1u8: return FileType.DIRECTORY;
-      case 2u8: return FileType.SYMLINK;
+      case 0: return FileType.FILE;
+      case 1: return FileType.DIRECTORY;
+      case 2: return FileType.SYMLINK;
       default:  return FileType.OTHER;
     }
   }
@@ -30,7 +30,7 @@ public enum FileType : ubyte {
  *
  * @since 0.1.5
  */
-public struct FileStat {
+struct FileStat {
   private FileType kind;
   private ulong byteSize;
   private SystemTime mtime;
@@ -39,7 +39,7 @@ public struct FileStat {
   private boolean ro;
 
   /** Creates a default empty `FileStat`. */
-  public FileStat() {
+  FileStat() {
     this.kind = FileType.OTHER;
     this.byteSize = 0ul;
     this.mtime = SystemTime.UNIX_EPOCH;
@@ -58,7 +58,7 @@ public struct FileStat {
    * @param accessedAt The accessed at (`SystemTime`).
    * @param isReadOnly The is read only (`boolean`).
    */
-  public FileStat(
+  FileStat(
       FileType fileType,
       ulong size,
       SystemTime modifiedAt,
@@ -75,26 +75,26 @@ public struct FileStat {
   }
 
   /** Kind of entry (`FILE`, `DIRECTORY`, `SYMLINK`, `OTHER`). */
-  public FileType fileType => kind;
+  FileType fileType => kind;
   /** Size in bytes (`0` for directories). */
-  public ulong size => byteSize;
+  ulong size => byteSize;
   /** Last modification timestamp (UTC). */
-  public SystemTime modifiedAt => mtime;
+  SystemTime modifiedAt => mtime;
   /** Creation / metadata-change timestamp (UTC). */
-  public SystemTime createdAt => ctime;
+  SystemTime createdAt => ctime;
   /** Last access timestamp (UTC). */
-  public SystemTime accessedAt => atime;
+  SystemTime accessedAt => atime;
   /** Whether the entry is marked read-only. */
-  public boolean isReadOnly => ro;
+  boolean isReadOnly => ro;
   /** Whether `fileType == FileType.FILE`. */
-  public boolean isFile => kind == FileType.FILE;
+  boolean isFile => kind == FileType.FILE;
   /** Whether `fileType == FileType.DIRECTORY`. */
-  public boolean isDirectory => kind == FileType.DIRECTORY;
+  boolean isDirectory => kind == FileType.DIRECTORY;
   /** Whether `fileType == FileType.SYMLINK`. */
-  public boolean isSymlink => kind == FileType.SYMLINK;
+  boolean isSymlink => kind == FileType.SYMLINK;
 
   @Override
-  public string toString() {
+  string toString() {
     return "FileStat(type=\{kind.name()}, size=\{byteSize}, modified=\{mtime})";
   }
 }
@@ -104,13 +104,13 @@ public struct FileStat {
  *
  * @since 0.1.5
  */
-public struct DirEntry implements Comparable<DirEntry> {
+struct DirEntry implements Comparable<DirEntry> {
   private Path entryPath;
   private string entryName;
   private FileType entryType;
 
   /** Creates an empty `DirEntry`. */
-  public DirEntry() {
+  DirEntry() {
     this.entryPath = Path();
     this.entryName = "";
     this.entryType = FileType.OTHER;
@@ -123,32 +123,32 @@ public struct DirEntry implements Comparable<DirEntry> {
    * @param name Identifier or name.
    * @param fileType The file type (`FileType`).
    */
-  public DirEntry(Path path, string name, FileType fileType) {
+  DirEntry(Path path, string name, FileType fileType) {
     this.entryPath = path;
     this.entryName = name;
     this.entryType = fileType;
   }
 
   /** Full path to this entry within its filesystem. */
-  public Path path => entryPath;
+  Path path => entryPath;
   /** Base name of this entry (final segment). */
-  public string name => entryName;
+  string name => entryName;
   /** Kind of entry. */
-  public FileType fileType => entryType;
+  FileType fileType => entryType;
   /** Whether this entry is a regular file. */
-  public boolean isFile => entryType == FileType.FILE;
+  boolean isFile => entryType == FileType.FILE;
   /** Whether this entry is a directory. */
-  public boolean isDirectory => entryType == FileType.DIRECTORY;
+  boolean isDirectory => entryType == FileType.DIRECTORY;
   /** Whether this entry is a symlink. */
-  public boolean isSymlink => entryType == FileType.SYMLINK;
+  boolean isSymlink => entryType == FileType.SYMLINK;
 
   @Override
-  public int compareTo(DirEntry other) {
+  int compareTo(DirEntry other) {
     return entryPath.compareTo(other.entryPath);
   }
 
   @Override
-  public string toString() {
+  string toString() {
     return entryPath.toString();
   }
 }
@@ -164,7 +164,7 @@ public struct DirEntry implements Comparable<DirEntry> {
  * @see MemoryFileSystem
  * @since 0.1.5
  */
-public interface FileSystem {
+interface FileSystem {
   /**
    * Returns `true` if an entry exists at `path`.
    *
@@ -288,7 +288,7 @@ public interface FileSystem {
     while (!stack.isEmpty()) {
       Path cur = stack.removeLast();
       DirEntry[] entries = list(cur);
-      for (ulong i = 0ul; i < entries.length; i++) {
+      for (ulong i = 0; i < entries.length; i++) {
         DirEntry e = entries[i];
         acc.add(e);
         if (e.isDirectory) {
@@ -310,7 +310,7 @@ public interface FileSystem {
  * @see MemoryFileSystem
  * @since 0.1.5
  */
-public interface WritableFileSystem extends FileSystem {
+interface WritableFileSystem extends FileSystem {
   /**
    * Opens an `OutputStream` writing to `path` with the given `FileOpenMode`.
    *
@@ -387,7 +387,7 @@ public interface WritableFileSystem extends FileSystem {
     FileStat st = lstat(path);
     if (st.isDirectory) {
       DirEntry[] children = list(path);
-      for (ulong i = 0ul; i < children.length; i++) {
+      for (ulong i = 0; i < children.length; i++) {
         deleteAll(children[i].path);
       }
     }
@@ -455,15 +455,15 @@ public interface WritableFileSystem extends FileSystem {
  *
  * @since 0.1.5
  */
-public class OsFileSystem implements WritableFileSystem {
+class OsFileSystem implements WritableFileSystem {
   /**
    * Constructs a new `OsFileSystem` instance.
    */
-  public OsFileSystem() {
+  OsFileSystem() {
   }
 
   @Override
-  public boolean exists(Path path) {
+  boolean exists(Path path) {
     if (path.isEmpty) return false;
     return native_exists(path.raw);
   }
@@ -487,32 +487,32 @@ public class OsFileSystem implements WritableFileSystem {
   }
 
   @Override
-  public FileStat stat(Path path) {
+  FileStat stat(Path path) {
     return statInternal(path, true);
   }
 
   @Override
-  public FileStat lstat(Path path) {
+  FileStat lstat(Path path) {
     return statInternal(path, false);
   }
 
   @Override
-  public DirEntry[] list(Path dir) {
+  DirEntry[] list(Path dir) {
     return native_list_dir(dir.raw);
   }
 
   @Override
-  public InputStream openRead(Path path) {
+  InputStream openRead(Path path) {
     return new FileInputStream(path);
   }
 
   @Override
-  public OutputStream openWrite(Path path, FileOpenMode mode) {
+  OutputStream openWrite(Path path, FileOpenMode mode) {
     return new FileOutputStream(path, mode);
   }
 
   @Override
-  public void mkdir(Path dir) {
+  void mkdir(Path dir) {
     if (dir.isEmpty) {
       throw new IOException("Cannot create directory with empty path");
     }
@@ -522,7 +522,7 @@ public class OsFileSystem implements WritableFileSystem {
   }
 
   @Override
-  public void mkdirAll(Path dir) {
+  void mkdirAll(Path dir) {
     if (dir.isEmpty) {
       throw new IOException("Cannot create directory with empty path");
     }
@@ -546,7 +546,7 @@ public class OsFileSystem implements WritableFileSystem {
   }
 
   @Override
-  public void delete(Path path) {
+  void delete(Path path) {
     if (path.isEmpty) {
       throw new IOException("Cannot delete empty path");
     }
@@ -566,7 +566,7 @@ public class OsFileSystem implements WritableFileSystem {
   }
 
   @Override
-  public void rename(Path from, Path to) {
+  void rename(Path from, Path to) {
     if (from.isEmpty || to.isEmpty) {
       throw new IOException("Source and destination paths cannot be empty");
     }
@@ -576,7 +576,7 @@ public class OsFileSystem implements WritableFileSystem {
   }
 
   @Override
-  public void copy(Path src, Path dst, boolean overwrite) {
+  void copy(Path src, Path dst, boolean overwrite) {
     if (src.isEmpty || dst.isEmpty) {
       throw new IOException("Source and destination paths cannot be empty");
     }
@@ -589,12 +589,12 @@ public class OsFileSystem implements WritableFileSystem {
 // ==================== MemoryFileSystem (In-Memory Virtual FileSystem) ====================
 
 private class MemNode {
-  public boolean isDir;
-  public ubyte[] data;
-  public SystemTime createdAt;
-  public SystemTime modifiedAt;
+  boolean isDir;
+  ubyte[] data;
+  SystemTime createdAt;
+  SystemTime modifiedAt;
 
-  public MemNode(boolean isDir, ubyte[] data, SystemTime now) {
+  MemNode(boolean isDir, ubyte[] data, SystemTime now) {
     this.isDir = isDir;
     this.data = data;
     this.createdAt = now;
@@ -607,7 +607,7 @@ private class MemoryFileOutputStream extends ByteArrayOutputStream {
   private string key;
   private boolean appendMode;
 
-  public MemoryFileOutputStream(MemoryFileSystem fs, string key, boolean appendMode) {
+  MemoryFileOutputStream(MemoryFileSystem fs, string key, boolean appendMode) {
     this.fs = fs;
     this.key = key;
     this.appendMode = appendMode;
@@ -615,7 +615,7 @@ private class MemoryFileOutputStream extends ByteArrayOutputStream {
   }
 
   @Override
-  public synchronized void flush() {
+  synchronized void flush() {
     ensureOpen();
     fs.commitBytes(key, toByteArray(), appendMode);
     if (appendMode) {
@@ -624,7 +624,7 @@ private class MemoryFileOutputStream extends ByteArrayOutputStream {
   }
 
   @Override
-  public synchronized void close() {
+  synchronized void close() {
     if (!isClosed) {
       fs.commitBytes(key, toByteArray(), appendMode);
       super.close();
@@ -641,11 +641,11 @@ private class MemoryFileOutputStream extends ByteArrayOutputStream {
  *
  * @since 0.1.5
  */
-public class MemoryFileSystem implements WritableFileSystem {
+class MemoryFileSystem implements WritableFileSystem {
   private HashMap<string, MemNode> nodes;
 
   /** Creates a new empty `MemoryFileSystem` initialized with root directory `"/"`. */
-  public MemoryFileSystem() {
+  MemoryFileSystem() {
     this.nodes = new HashMap<string, MemNode>();
     SystemTime now = SystemTime.now();
     this.nodes.put("/", new MemNode(true, new ubyte[0], now));
@@ -659,7 +659,7 @@ public class MemoryFileSystem implements WritableFileSystem {
     string anchored = ((const ubyte*) raw.buffer)[0] == 47u8 ? raw : "/\{raw}";
     string[] segs = Path(anchored).parts();
     ArrayList<string> stack = new ArrayList<string>();
-    for (ulong i = 0ul; i < segs.length; i++) {
+    for (ulong i = 0; i < segs.length; i++) {
       string s = segs[i];
       if (s == "." || s.length == 0ul) continue;
       if (s == "..") {
@@ -670,7 +670,7 @@ public class MemoryFileSystem implements WritableFileSystem {
     }
     if (stack.isEmpty()) return "/";
     StringBuilder sb = new StringBuilder();
-    for (ulong i = 0ul; i < stack.size(); i++) {
+    for (ulong i = 0; i < stack.size(); i++) {
       sb.append('/');
       sb.append(stack[i]);
     }
@@ -701,29 +701,29 @@ public class MemoryFileSystem implements WritableFileSystem {
       }
       if (appendMode && n.data.length > 0ul) {
         ubyte[] combined = new ubyte[n.data.length + incoming.length];
-        for (ulong i = 0ul; i < n.data.length; i++) combined[i] = n.data[i];
-        for (ulong i = 0ul; i < incoming.length; i++) combined[n.data.length + i] = incoming[i];
+        for (ulong i = 0; i < n.data.length; i++) combined[i] = n.data[i];
+        for (ulong i = 0; i < incoming.length; i++) combined[n.data.length + i] = incoming[i];
         n.data = combined;
       } else {
         ubyte[] copy = new ubyte[incoming.length];
-        for (ulong i = 0ul; i < incoming.length; i++) copy[i] = incoming[i];
+        for (ulong i = 0; i < incoming.length; i++) copy[i] = incoming[i];
         n.data = copy;
       }
       n.modifiedAt = now;
     } else {
       ubyte[] copy = new ubyte[incoming.length];
-      for (ulong i = 0ul; i < incoming.length; i++) copy[i] = incoming[i];
+      for (ulong i = 0; i < incoming.length; i++) copy[i] = incoming[i];
       nodes.put(key, new MemNode(false, copy, now));
     }
   }
 
   @Override
-  public synchronized boolean exists(Path path) {
+  synchronized boolean exists(Path path) {
     return nodes.containsKey(canonicalKey(path));
   }
 
   @Override
-  public synchronized FileStat stat(Path path) {
+  synchronized FileStat stat(Path path) {
     string key = canonicalKey(path);
     Maybe<MemNode> found = nodes.tryGet(key);
     if (!found.isPresent) {
@@ -741,7 +741,7 @@ public class MemoryFileSystem implements WritableFileSystem {
   }
 
   @Override
-  public synchronized DirEntry[] list(Path dir) {
+  synchronized DirEntry[] list(Path dir) {
     string key = canonicalKey(dir);
     Maybe<MemNode> found = nodes.tryGet(key);
     if (!found.isPresent || !found.unwrap().isDir) {
@@ -749,7 +749,7 @@ public class MemoryFileSystem implements WritableFileSystem {
     }
     ArrayList<DirEntry> out = new ArrayList<DirEntry>();
     string[] keys = nodes.keys();
-    for (ulong i = 0ul; i < keys.length; i++) {
+    for (ulong i = 0; i < keys.length; i++) {
       string k = keys[i];
       if (k == "/") continue;
       if (parentKeyOf(k) == key) {
@@ -761,7 +761,7 @@ public class MemoryFileSystem implements WritableFileSystem {
   }
 
   @Override
-  public synchronized InputStream openRead(Path path) {
+  synchronized InputStream openRead(Path path) {
     string key = canonicalKey(path);
     Maybe<MemNode> found = nodes.tryGet(key);
     if (!found.isPresent) {
@@ -772,12 +772,12 @@ public class MemoryFileSystem implements WritableFileSystem {
       throw new IOException("Cannot open directory for reading: \{path}");
     }
     ubyte[] snap = new ubyte[n.data.length];
-    for (ulong i = 0ul; i < n.data.length; i++) snap[i] = n.data[i];
+    for (ulong i = 0; i < n.data.length; i++) snap[i] = n.data[i];
     return new ByteArrayInputStream(snap);
   }
 
   @Override
-  public synchronized OutputStream openWrite(Path path, FileOpenMode mode) {
+  synchronized OutputStream openWrite(Path path, FileOpenMode mode) {
     string key = canonicalKey(path);
     if (key == "/") {
       throw new IOException("Cannot open root directory for writing");
@@ -806,7 +806,7 @@ public class MemoryFileSystem implements WritableFileSystem {
   }
 
   @Override
-  public synchronized void mkdir(Path dir) {
+  synchronized void mkdir(Path dir) {
     string key = canonicalKey(dir);
     if (nodes.containsKey(key)) {
       throw new IOException("Path already exists in MemoryFileSystem: \{dir}");
@@ -820,7 +820,7 @@ public class MemoryFileSystem implements WritableFileSystem {
   }
 
   @Override
-  public synchronized void mkdirAll(Path dir) {
+  synchronized void mkdirAll(Path dir) {
     string key = canonicalKey(dir);
     if (key == "/") return;
     Maybe<MemNode> existing = nodes.tryGet(key);
@@ -831,7 +831,7 @@ public class MemoryFileSystem implements WritableFileSystem {
     string[] segs = Path(key).parts();
     StringBuilder cur = new StringBuilder();
     SystemTime now = SystemTime.now();
-    for (ulong i = 0ul; i < segs.length; i++) {
+    for (ulong i = 0; i < segs.length; i++) {
       cur.append('/');
       cur.append(segs[i]);
       string k = cur.toString();
@@ -847,7 +847,7 @@ public class MemoryFileSystem implements WritableFileSystem {
   }
 
   @Override
-  public synchronized void delete(Path path) {
+  synchronized void delete(Path path) {
     string key = canonicalKey(path);
     if (key == "/") {
       throw new IOException("Cannot delete root directory of MemoryFileSystem");
@@ -858,7 +858,7 @@ public class MemoryFileSystem implements WritableFileSystem {
     }
     if (found.unwrap().isDir) {
       string[] keys = nodes.keys();
-      for (ulong i = 0ul; i < keys.length; i++) {
+      for (ulong i = 0; i < keys.length; i++) {
         if (keys[i] != "/" && parentKeyOf(keys[i]) == key) {
           throw new IOException("Directory is not empty: \{path}");
         }
@@ -868,7 +868,7 @@ public class MemoryFileSystem implements WritableFileSystem {
   }
 
   @Override
-  public synchronized void rename(Path from, Path to) {
+  synchronized void rename(Path from, Path to) {
     string srcKey = canonicalKey(from);
     string dstKey = canonicalKey(to);
     if (srcKey == "/" || dstKey == "/") {
@@ -895,21 +895,176 @@ public class MemoryFileSystem implements WritableFileSystem {
     string prefix = "\{srcKey}/";
     string[] keys = nodes.keys();
     ArrayList<string> toMove = new ArrayList<string>();
-    for (ulong i = 0ul; i < keys.length; i++) {
+    for (ulong i = 0; i < keys.length; i++) {
       string k = keys[i];
       if (k == srcKey || starts_with(k, prefix)) {
         toMove.add(k);
       }
     }
     ArrayList<MemNode> movedNodes = new ArrayList<MemNode>();
-    for (ulong i = 0ul; i < toMove.size(); i++) {
+    for (ulong i = 0; i < toMove.size(); i++) {
       movedNodes.add(nodes.get(toMove[i]));
       nodes.remove(toMove[i]);
     }
-    for (ulong i = 0ul; i < toMove.size(); i++) {
+    for (ulong i = 0; i < toMove.size(); i++) {
       string oldK = toMove[i];
       string newK = oldK == srcKey ? dstKey : "\{dstKey}\{slice_bytes(oldK, srcKey.length, oldK.length)}";
       nodes.put(newK, movedNodes[i]);
     }
   }
 }
+
+// ==================== EmbeddedFileSystem (Read-Only .rodata Virtual FileSystem) ====================
+
+/**
+ * Read-only `FileSystem` backed directly by compile-time embedded resources
+ * (`Slice<const EmbeddedEntry>` in `.rodata`), created via `embed_fs(path)`.
+ *
+ * Supports `exists`, `stat`, `list`, zero-copy `openRead` (via `ByteArrayInputStream`),
+ * `readSlice`, `readAllBytes`, `readAllText`, and `walk` with zero disk I/O at runtime.
+ *
+ * @see FileSystem
+ * @see embed_fs
+ * @since 0.1.7
+ */
+class EmbeddedFileSystem implements FileSystem {
+  private Slice<const EmbeddedEntry> entryTable;
+  private HashMap<string, ulong> indexByPath;
+  private HashSet<string> dirSet;
+
+  /** Creates a read-only `EmbeddedFileSystem` over a compile-time `Slice<const EmbeddedEntry>`. */
+  EmbeddedFileSystem(Slice<const EmbeddedEntry> entries) {
+    this.entryTable = entries;
+    this.indexByPath = new HashMap<string, ulong>(entries.length > 0 ? entries.length : 4);
+    this.dirSet = new HashSet<string>(8);
+    this.dirSet.add("");
+
+    for (ulong i = 0; i < entries.length; i++) {
+      string norm = normalizeEmbeddedKey(entries[i].path);
+      this.indexByPath.put(norm, i);
+      registerParentDirs(norm);
+    }
+  }
+
+  private void registerParentDirs(string relKey) {
+    ulong len = relKey.length;
+    const ubyte* buf = relKey.buffer;
+    for (ulong i = 0; i < len; i++) {
+      if (buf[i] == (ubyte) '/') {
+        if (i > 0) {
+          dirSet.add(slice_bytes(relKey, 0, i));
+        }
+      }
+    }
+  }
+
+  private static string normalizeEmbeddedKey(string raw) {
+    string s = replace(trim(raw), "\\", "/");
+    while (starts_with(s, "./")) {
+      s = slice_bytes(s, 2, s.length);
+    }
+    while (starts_with(s, "/")) {
+      s = slice_bytes(s, 1, s.length);
+    }
+    while (ends_with(s, "/")) {
+      s = slice_bytes(s, 0, s.length - 1);
+    }
+    if (s == ".") {
+      return "";
+    }
+    return s;
+  }
+
+  private static string normalizePathKey(Path p) {
+    return normalizeEmbeddedKey(p.normalize().toString());
+  }
+
+  /** Number of embedded files stored in this virtual filesystem. */
+  ulong fileCount => entryTable.length;
+
+  /** Direct read-only slice view over all underlying `EmbeddedEntry` records in `.rodata`. */
+  Slice<const EmbeddedEntry> entries => entryTable;
+
+  /** Returns a zero-copy `Slice<const ubyte>` directly pointing into `.rodata` for `path`. */
+  Slice<const ubyte> readSlice(Path path) {
+    string key = normalizePathKey(path);
+    Maybe<ulong> idx = indexByPath.tryGet(key);
+    if (idx.isEmpty) {
+      throw new IOException("Embedded resource not found: \{path}");
+    }
+    return entryTable[idx.unwrap()].data;
+  }
+
+  @Override
+  boolean exists(Path path) {
+    string key = normalizePathKey(path);
+    return indexByPath.containsKey(key) || dirSet.contains(key);
+  }
+
+  @Override
+  FileStat stat(Path path) {
+    string key = normalizePathKey(path);
+    Maybe<ulong> idx = indexByPath.tryGet(key);
+    if (idx.isPresent) {
+      ulong sz = entryTable[idx.unwrap()].data.length;
+      return FileStat(FileType.FILE, sz, SystemTime.UNIX_EPOCH, SystemTime.UNIX_EPOCH, SystemTime.UNIX_EPOCH, true);
+    }
+    if (dirSet.contains(key)) {
+      return FileStat(FileType.DIRECTORY, 0, SystemTime.UNIX_EPOCH, SystemTime.UNIX_EPOCH, SystemTime.UNIX_EPOCH, true);
+    }
+    throw new IOException("Embedded path does not exist: \{path}");
+  }
+
+  @Override
+  DirEntry[] list(Path dir) {
+    string dirKey = normalizePathKey(dir);
+    if (!dirSet.contains(dirKey)) {
+      throw new IOException("Embedded directory does not exist: \{dir}");
+    }
+    string prefix = dirKey.length == 0 ? "" : "\{dirKey}/";
+    HashSet<string> seenSubDirs = new HashSet<string>(4);
+    ArrayList<DirEntry> results = new ArrayList<DirEntry>(8);
+
+    for (ulong i = 0; i < entryTable.length; i++) {
+      string fKey = normalizeEmbeddedKey(entryTable[i].path);
+      if (prefix.length > 0 && !starts_with(fKey, prefix)) {
+        continue;
+      }
+      string tail = prefix.length == 0 ? fKey : slice_bytes(fKey, prefix.length, fKey.length);
+      if (tail.length == 0) {
+        continue;
+      }
+      ulong? slash = index_of(tail, '/');
+      if (slash == null) {
+        results.add(DirEntry(Path(fKey), tail, FileType.FILE));
+      } else {
+        string subName = slice_bytes(tail, 0, slash!);
+        if (seenSubDirs.add(subName)) {
+          string subPath = prefix.length == 0 ? subName : "\{prefix}\{subName}";
+          results.add(DirEntry(Path(subPath), subName, FileType.DIRECTORY));
+        }
+      }
+    }
+
+    DirEntry[] arr = results.toArray();
+    sort<DirEntry>(arr);
+    return arr;
+  }
+
+  @Override
+  InputStream openRead(Path path) {
+    return new ByteArrayInputStream(readSlice(path));
+  }
+}
+
+/**
+ * Embeds a resource directory (or glob) from the module's configured `resources/`
+ * folders into `.rodata` at compile time and returns a read-only `EmbeddedFileSystem`
+ * (`mario.FileSystem`) over those files.
+ *
+ * @param path Compile-time constant relative directory (`"assets"`, `""`) or glob (`"i18n/**\/*.yml"`).
+ * @return Read-only `EmbeddedFileSystem` backed by `.rodata`.
+ * @since 0.1.7
+ */
+@Intrinsic("mar.embed_fs")
+EmbeddedFileSystem embed_fs(string path);

@@ -3,7 +3,7 @@ import parent xml;
 private void xml_escape_text(string s, boolean forAttr, StringBuilder sb) {
   const ubyte* buf = (const ubyte*) s.buffer;
   ulong len = s.length;
-  for (ulong i = 0ul; i < len; i++) {
+  for (ulong i = 0; i < len; i++) {
     ubyte b = buf[i];
     if (b == (ubyte) '&') sb.append("&amp;");
     else if (b == (ubyte) '<') sb.append("&lt;");
@@ -77,19 +77,19 @@ private void xml_emit_node(XmlNode node, StringBuilder sb, ulong indentStep, ulo
   }
 }
 
-public string xml_stringify_node(XmlNode node) {
+string xml_stringify_node(XmlNode node) {
   StringBuilder sb = new StringBuilder(64ul);
   xml_emit_node(node, sb, 0ul, 0ul);
   return sb.toString();
 }
 
-public string xml_stringify_node_pretty(XmlNode node, ulong indentSpaces) {
+string xml_stringify_node_pretty(XmlNode node, ulong indentSpaces) {
   StringBuilder sb = new StringBuilder(128ul);
   xml_emit_node(node, sb, indentSpaces == 0ul ? 2ul : indentSpaces, 0ul);
   return sb.toString();
 }
 
-public string xml_stringify(XmlDocument doc) {
+string xml_stringify(XmlDocument doc) {
   if (doc == null) throw new NullPointerException("doc must not be null.");
   StringBuilder sb = new StringBuilder(128ul);
   if (doc.hasXmlDeclaration) {
@@ -106,7 +106,7 @@ public string xml_stringify(XmlDocument doc) {
   return sb.toString();
 }
 
-public string xml_stringify_pretty(XmlDocument doc, ulong indentSpaces) {
+string xml_stringify_pretty(XmlDocument doc, ulong indentSpaces) {
   if (doc == null) throw new NullPointerException("doc must not be null.");
   ulong step = indentSpaces == 0ul ? 2ul : indentSpaces;
   StringBuilder sb = new StringBuilder(256ul);
@@ -126,6 +126,6 @@ public string xml_stringify_pretty(XmlDocument doc, ulong indentSpaces) {
   return sb.toString();
 }
 
-public string xml_stringify_pretty(XmlDocument doc) {
+string xml_stringify_pretty(XmlDocument doc) {
   return xml_stringify_pretty(doc, 2ul);
 }

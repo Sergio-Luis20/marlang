@@ -11,7 +11,7 @@ import parent collections.concurrent;
  * @see ConcurrentQueue
  * @since 0.1.6
  */
-public class BlockingQueue<T> implements Queue<T> {
+class BlockingQueue<T> implements Queue<T> {
   private ArrayDeque<T> inner;
   private ulong capLimit; // 0 == unbounded
   private ArrayList<WaitEvent> takeWaiters;
@@ -29,7 +29,7 @@ public class BlockingQueue<T> implements Queue<T> {
    *
    * @return The resulting `BlockingQueue<T>` value.
    */
-  public static BlockingQueue<T> unbounded() {
+  static BlockingQueue<T> unbounded() {
     return new BlockingQueue<T>(0ul);
   }
 
@@ -40,7 +40,7 @@ public class BlockingQueue<T> implements Queue<T> {
    * @return The resulting `BlockingQueue<T>` value.
    * @throws IllegalArgumentException If blockingQueue capacity must be > 0.
    */
-  public static BlockingQueue<T> bounded(ulong capacity) {
+  static BlockingQueue<T> bounded(ulong capacity) {
     if (capacity == 0ul) {
       throw new IllegalArgumentException("BlockingQueue capacity must be > 0");
     }
@@ -48,26 +48,26 @@ public class BlockingQueue<T> implements Queue<T> {
   }
 
   /** Maximum capacity (`0` for unbounded). */
-  public ulong capacityLimit => capLimit;
+  ulong capacityLimit => capLimit;
 
-  public ulong length => size();
+  ulong length => size();
 
   private void wakeAll(ArrayList<WaitEvent> list) {
-    for (ulong i = 0ul; i < list.size(); i++) {
+    for (ulong i = 0; i < list.size(); i++) {
       list[i].signal();
     }
     list.clear();
   }
 
   @Override
-  public ulong size() {
+  ulong size() {
     synchronized (this) {
       return inner.size();
     }
   }
 
   @Override
-  public boolean isEmpty() {
+  boolean isEmpty() {
     synchronized (this) {
       return inner.isEmpty();
     }
@@ -79,7 +79,7 @@ public class BlockingQueue<T> implements Queue<T> {
    * @param value Value to process or store.
    * @return `true` if the operation succeeded or matched, `false` otherwise.
    */
-  public boolean offer(T value) {
+  boolean offer(T value) {
     synchronized (this) {
       if (capLimit > 0ul && inner.size() >= capLimit) {
         return false;
@@ -96,7 +96,7 @@ public class BlockingQueue<T> implements Queue<T> {
    *
    * @param value Value to process or store.
    */
-  public void put(T value) {
+  void put(T value) {
     while (true) {
       check_interrupted();
       WaitEvent ev = null;
@@ -128,7 +128,7 @@ public class BlockingQueue<T> implements Queue<T> {
    * @param timeout Maximum duration to wait before timing out.
    * @return `true` if the operation succeeded or matched, `false` otherwise.
    */
-  public boolean offerTimeout(T value, Duration timeout) {
+  boolean offerTimeout(T value, Duration timeout) {
     check_interrupted();
     Instant deadline = Instant.now().plus(timeout);
     while (true) {
@@ -166,7 +166,7 @@ public class BlockingQueue<T> implements Queue<T> {
    *
    * @return The resulting `T` value.
    */
-  public T take() {
+  T take() {
     while (true) {
       check_interrupted();
       WaitEvent ev = null;
@@ -197,7 +197,7 @@ public class BlockingQueue<T> implements Queue<T> {
    * @param timeout Maximum duration to wait before timing out.
    * @return A `Maybe<T>` containing the result if present, or `Maybe.none()` otherwise.
    */
-  public Maybe<T> pollTimeout(Duration timeout) {
+  Maybe<T> pollTimeout(Duration timeout) {
     check_interrupted();
     Instant deadline = Instant.now().plus(timeout);
     while (true) {
@@ -230,7 +230,7 @@ public class BlockingQueue<T> implements Queue<T> {
   }
 
   @Override
-  public Maybe<T> poll() {
+  Maybe<T> poll() {
     synchronized (this) {
       if (!inner.isEmpty()) {
         T val = inner.removeFirst();
@@ -242,21 +242,21 @@ public class BlockingQueue<T> implements Queue<T> {
   }
 
   @Override
-  public Maybe<T> peek() {
+  Maybe<T> peek() {
     synchronized (this) {
       return inner.peekFirst();
     }
   }
 
   @Override
-  public void enqueue(T value) {
+  void enqueue(T value) {
     if (!offer(value)) {
       throw new IllegalStateException("BlockingQueue is full");
     }
   }
 
   @Override
-  public T dequeue() {
+  T dequeue() {
     Maybe<T> item = poll();
     if (!item.isPresent) {
       throw new NoSuchElementException("BlockingQueue is empty");
@@ -265,13 +265,13 @@ public class BlockingQueue<T> implements Queue<T> {
   }
 
   @Override
-  public boolean add(T value) {
+  boolean add(T value) {
     enqueue(value);
     return true;
   }
 
   @Override
-  public boolean remove(T value) {
+  boolean remove(T value) {
     synchronized (this) {
       boolean removed = inner.remove(value);
       if (removed) {
@@ -282,14 +282,14 @@ public class BlockingQueue<T> implements Queue<T> {
   }
 
   @Override
-  public boolean contains(T value) {
+  boolean contains(T value) {
     synchronized (this) {
       return inner.contains(value);
     }
   }
 
   @Override
-  public void clear() {
+  void clear() {
     synchronized (this) {
       if (!inner.isEmpty()) {
         inner.clear();
@@ -305,10 +305,10 @@ public class BlockingQueue<T> implements Queue<T> {
    * @return The resulting `ulong` value.
    * @throws NullPointerException If dest must not be null.
    */
-  public ulong drainTo(ArrayList<T> dest) {
+  ulong drainTo(ArrayList<T> dest) {
     if (dest == null) throw new NullPointerException("dest must not be null.");
     synchronized (this) {
-      ulong moved = 0ul;
+      ulong moved = 0;
       while (!inner.isEmpty()) {
         dest.add(inner.removeFirst());
         moved++;
@@ -328,10 +328,10 @@ public class BlockingQueue<T> implements Queue<T> {
    * @return The resulting `ulong` value.
    * @throws NullPointerException If dest must not be null.
    */
-  public ulong drainTo(ArrayList<T> dest, ulong maxElements) {
+  ulong drainTo(ArrayList<T> dest, ulong maxElements) {
     if (dest == null) throw new NullPointerException("dest must not be null.");
     synchronized (this) {
-      ulong moved = 0ul;
+      ulong moved = 0;
       while (moved < maxElements && !inner.isEmpty()) {
         dest.add(inner.removeFirst());
         moved++;
@@ -344,14 +344,14 @@ public class BlockingQueue<T> implements Queue<T> {
   }
 
   @Override
-  public T[] toArray() {
+  T[] toArray() {
     synchronized (this) {
       return inner.toArray();
     }
   }
 
   @Override
-  public Iterator<T> iterator() {
+  Iterator<T> iterator() {
     return new SnapshotSliceIterator<T>(toArray());
   }
 }

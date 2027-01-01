@@ -27,6 +27,7 @@ import com.mar.compiler.semantic.symbol.*;
 import com.mar.compiler.semantic.type.*;
 
 import java.lang.reflect.RecordComponent;
+import java.nio.file.Path;
 import java.util.*;
 
 public final class SemanticModel {
@@ -70,6 +71,22 @@ public final class SemanticModel {
     private final Map<Object, ConstExpressionEvaluator.ConstValue> constValues = new IdentityHashMap<>();
     private final Map<IfStatement, Boolean> constIfDecisions = new IdentityHashMap<>();
     private final Map<CallExpression, Boolean> isUnsafeCallResults = new IdentityHashMap<>();
+    private List<Path> resourceRoots = List.of();
+    private final Map<CallExpression, EmbeddedAsset> embeddedAssets = new IdentityHashMap<>();
+    private final Set<Path> embeddedSourceFiles = new LinkedHashSet<>();
+
+    public enum EmbeddedKind {
+        BYTES,
+        STRING,
+        DIR,
+        FS
+    }
+
+    public record EmbeddedFileData(String logicalPath, Path sourceFile, byte[] bytes) {
+    }
+
+    public record EmbeddedAsset(EmbeddedKind kind, String requestedPath, List<EmbeddedFileData> files) {
+    }
     private final Map<Expression, IntLiteralRange> literalRanges = new IdentityHashMap<>();
     private final Map<Expression, FloatLiteralGroup> floatLiteralGroups = new IdentityHashMap<>();
     private final Map<Expression, List<Expression>> blockYieldExpressions = new IdentityHashMap<>();
@@ -690,6 +707,33 @@ public final class SemanticModel {
 
     public Optional<Boolean> getIsUnsafeCall(CallExpression call) {
         return Optional.ofNullable(isUnsafeCallResults.get(call));
+    }
+
+    public void setResourceRoots(List<Path> roots) {
+        this.resourceRoots = roots != null ? List.copyOf(roots) : List.of();
+    }
+
+    public List<Path> resourceRoots() {
+        return resourceRoots;
+    }
+
+    public void recordEmbeddedAsset(CallExpression call, EmbeddedAsset asset) {
+        if (call != null && asset != null) {
+            embeddedAssets.put(call, asset);
+            for (EmbeddedFileData f : asset.files()) {
+                if (f.sourceFile() != null) {
+                    embeddedSourceFiles.add(f.sourceFile().toAbsolutePath().normalize());
+                }
+            }
+        }
+    }
+
+    public Optional<EmbeddedAsset> getEmbeddedAsset(CallExpression call) {
+        return Optional.ofNullable(embeddedAssets.get(call));
+    }
+
+    public Set<Path> embeddedSourceFiles() {
+        return Collections.unmodifiableSet(embeddedSourceFiles);
     }
 
     public void recordLiteralRange(Expression expr, IntLiteralRange range) {

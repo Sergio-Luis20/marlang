@@ -2,15 +2,15 @@ import parent compression;
 
 // ==================== RFC 1952 Gzip Header & Metadata ====================
 
-private const ubyte GZIP_ID1 = 0x1Fu8;
-private const ubyte GZIP_ID2 = 0x8Bu8;
-private const ubyte GZIP_CM_DEFLATE = 8u8;
-private const ubyte GZIP_FLAG_FTEXT = 0x01u8;
-private const ubyte GZIP_FLAG_FHCRC = 0x02u8;
-private const ubyte GZIP_FLAG_FEXTRA = 0x04u8;
-private const ubyte GZIP_FLAG_FNAME = 0x08u8;
-private const ubyte GZIP_FLAG_FCOMMENT = 0x10u8;
-private const ubyte GZIP_FLAG_RESERVED = 0xE0u8;
+private const ubyte GZIP_ID1 = 0x1F;
+private const ubyte GZIP_ID2 = 0x8B;
+private const ubyte GZIP_CM_DEFLATE = 8;
+private const ubyte GZIP_FLAG_FTEXT = 0x01;
+private const ubyte GZIP_FLAG_FHCRC = 0x02;
+private const ubyte GZIP_FLAG_FEXTRA = 0x04;
+private const ubyte GZIP_FLAG_FNAME = 0x08;
+private const ubyte GZIP_FLAG_FCOMMENT = 0x10;
+private const ubyte GZIP_FLAG_RESERVED = 0xE0;
 
 /**
  * Parsed metadata from an RFC 1952 Gzip member header.
@@ -19,26 +19,26 @@ private const ubyte GZIP_FLAG_RESERVED = 0xE0u8;
  */
 struct GzipHeader {
   /** Raw FLG byte from the Gzip header. */
-  public ubyte flags;
+  ubyte flags;
   /** Modification timestamp in seconds since Unix epoch (`0` = unset). */
-  public uint mtime;
+  uint mtime;
   /** Extra compression flags (`XFL`: `2` = best, `4` = fastest, `0` = default). */
-  public ubyte extraFlags;
+  ubyte extraFlags;
   /** Originating OS identifier (`3` = Unix, `0` = FAT, `255` = unknown). */
-  public ubyte os;
+  ubyte os;
   /** Original filename (`FNAME`), or empty string if absent. */
-  public string filename;
+  string filename;
   /** Embedded file comment (`FCOMMENT`), or empty string if absent. */
-  public string comment;
+  string comment;
   /** Optional `FEXTRA` payload bytes (empty if absent). */
-  public ubyte[] extra;
+  ubyte[] extra;
   /** Whether the `FHCRC` 16-bit header CRC flag was set. */
-  public boolean hasHeaderCrc;
+  boolean hasHeaderCrc;
   /** Whether the `FTEXT` ASCII-text hint flag was set. */
-  public boolean isText;
+  boolean isText;
 
   /** Creates a default empty `GzipHeader`. */
-  public GzipHeader() {
+  GzipHeader() {
     this.flags = 0u8;
     this.mtime = 0u32;
     this.extraFlags = 0u8;
@@ -171,7 +171,7 @@ private ubyte[] gzip_compress_raw(
   uint checksum = crc32(data, len);
   uint isize = (uint) (len & 0xFFFFFFFFul);
 
-  ubyte flg = 0u8;
+  ubyte flg = 0;
   if (filename.length > 0ul) {
     flg |= GZIP_FLAG_FNAME;
   }
@@ -274,17 +274,17 @@ ubyte[] gzip_decompress(Slice<const ubyte> data, ulong maxOutputBytes) {
   const ubyte* ptr = data.buffer;
   ulong totalLen = data.length;
 
-  ulong pos = 0ul;
-  ulong memberCount = 0ul;
+  ulong pos = 0;
+  ulong memberCount = 0;
   ubyte[] firstMember = new ubyte[0];
   ByteGrowBuf combined = null;
-  ulong totalOut = 0ul;
+  ulong totalOut = 0;
 
   while (pos < totalLen) {
-    ulong payloadStart = 0ul;
+    ulong payloadStart = 0;
     parse_gzip_header_at(ptr, totalLen, pos, &payloadStart);
 
-    ulong remainingBudget = 0ul;
+    ulong remainingBudget = 0;
     if (maxOutputBytes > 0ul) {
       if (totalOut > maxOutputBytes) {
         throw new CompressionException(
@@ -298,7 +298,7 @@ ubyte[] gzip_decompress(Slice<const ubyte> data, ulong maxOutputBytes) {
       }
     }
 
-    ulong deflateEnd = 0ul;
+    ulong deflateEnd = 0;
     ubyte[] memberPlain = inflate_raw_ex(ptr, totalLen, payloadStart, remainingBudget, &deflateEnd);
     if (maxOutputBytes > 0ul && (memberPlain.length > maxOutputBytes - totalOut)) {
       throw new CompressionException(

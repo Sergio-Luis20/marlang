@@ -8,26 +8,26 @@ import parent mario;
  *
  * @since 0.1.0
  */
-public class OutputStream implements Closeable, TextSink {
+class OutputStream implements Closeable, TextSink {
   /** Maximum number of bytes written in a single native write call. */
-  public static const ulong MAX_WRITE_CHUNK = 0x7FFF_FFFFul;
+  static const ulong MAX_WRITE_CHUNK = 0x7FFF_FFFF;
 
   protected int fd;
   protected boolean ownsFd;
   protected boolean closed;
 
   /** Underlying operating system file descriptor. */
-  public int fileDescriptor => fd;
+  int fileDescriptor => fd;
 
   /** Whether this stream has already been closed. */
-  public boolean isClosed => closed;
+  boolean isClosed => closed;
 
   /**
    * Creates an output stream that takes ownership of the given file descriptor.
    *
    * @param fd Valid OS file descriptor to write to.
    */
-  public OutputStream(int fd) {
+  OutputStream(int fd) {
     this.fd = fd;
     this.ownsFd = true;
     this.closed = false;
@@ -58,7 +58,7 @@ public class OutputStream implements Closeable, TextSink {
    * @throws IllegalArgumentException If `ptr` is `null` and `length > 0`.
    * @throws IOException If the stream is closed or the underlying write fails.
    */
-  public synchronized ulong write(const byte* ptr, ulong offset, ulong length) {
+  synchronized ulong write(const byte* ptr, ulong offset, ulong length) {
     ensureOpen();
     if (length == 0) {
       return 0;
@@ -94,7 +94,7 @@ public class OutputStream implements Closeable, TextSink {
    * @throws IllegalArgumentException If `ptr` is `null` and `length > 0`.
    * @throws IOException If the stream is closed or the underlying write fails.
    */
-  public synchronized ulong write(const byte* ptr, ulong length) {
+  synchronized ulong write(const byte* ptr, ulong length) {
     return write(ptr, 0, length);
   }
 
@@ -105,7 +105,7 @@ public class OutputStream implements Closeable, TextSink {
    * @return Total number of bytes written.
    * @throws IOException If the stream is closed or the underlying write fails.
    */
-  public synchronized ulong write(ubyte[] data) {
+  synchronized ulong write(ubyte[] data) {
     return write((const byte*) data.buffer, 0, data.length);
   }
 
@@ -117,7 +117,7 @@ public class OutputStream implements Closeable, TextSink {
    * @throws IOException If the stream is closed or the underlying write fails.
    * @since 0.1.2
    */
-  public synchronized ulong write(Slice<ubyte> data) {
+  synchronized ulong write(Slice<ubyte> data) {
     return write((const byte*) data.buffer, 0, data.length);
   }
 
@@ -128,7 +128,7 @@ public class OutputStream implements Closeable, TextSink {
    * @return Total number of bytes written.
    * @throws IOException If the stream is closed or the underlying write fails.
    */
-  public synchronized ulong write(string text) {
+  synchronized ulong write(string text) {
     return write((const byte*) text.cString(), 0, text.length);
   }
 
@@ -138,7 +138,7 @@ public class OutputStream implements Closeable, TextSink {
    * @param value Byte value to write.
    * @throws IOException If the stream is closed or the underlying write fails.
    */
-  public synchronized void writeByte(ubyte value) {
+  synchronized void writeByte(ubyte value) {
     ensureOpen();
     int n = native_write(fd, (const void*) &value, 1);
     if (n != 1) {
@@ -153,7 +153,7 @@ public class OutputStream implements Closeable, TextSink {
    * @throws IOException If writing or flushing fails.
    */
   @Override
-  public synchronized void print(string text) {
+  synchronized void print(string text) {
     write(text);
     flush();
   }
@@ -165,7 +165,7 @@ public class OutputStream implements Closeable, TextSink {
    * @throws IOException If writing or flushing fails.
    */
   @Override
-  public synchronized <T> void print(T value) {
+  synchronized <T> void print(T value) {
     write("\{value}");
     flush();
   }
@@ -176,7 +176,7 @@ public class OutputStream implements Closeable, TextSink {
    * @throws IOException If writing or flushing fails.
    */
   @Override
-  public synchronized void println() {
+  synchronized void println() {
     writeByte((ubyte) '\n');
     flush();
   }
@@ -188,7 +188,7 @@ public class OutputStream implements Closeable, TextSink {
    * @throws IOException If writing or flushing fails.
    */
   @Override
-  public synchronized void println(string text) {
+  synchronized void println(string text) {
     write(text);
     writeByte((ubyte) '\n');
     flush();
@@ -201,7 +201,7 @@ public class OutputStream implements Closeable, TextSink {
    * @throws IOException If writing or flushing fails.
    */
   @Override
-  public synchronized <T> void println(T value) {
+  synchronized <T> void println(T value) {
     println("\{value}");
   }
 
@@ -212,7 +212,7 @@ public class OutputStream implements Closeable, TextSink {
    *           such as `BufferedOutputStream` override this method to flush their buffer.
    * @throws IOException If the stream is closed or flushing fails.
    */
-  public synchronized void flush() {
+  synchronized void flush() {
     ensureOpen();
   }
 
@@ -224,7 +224,7 @@ public class OutputStream implements Closeable, TextSink {
    * @throws IOException If closing the underlying file descriptor fails.
    */
   @Override
-  public synchronized void close() {
+  synchronized void close() {
     if (closed) {
       return;
     }
@@ -250,22 +250,22 @@ public class OutputStream implements Closeable, TextSink {
  *
  * @since 0.1.0
  */
-public class InputStream implements Closeable {
+class InputStream implements Closeable {
   /** Maximum number of bytes requested in a single native read call. */
-  public static const ulong MAX_READ_CHUNK = 0x7FFF_FFFFul;
+  static const ulong MAX_READ_CHUNK = 0x7FFF_FFFF;
 
   /** Default chunk size in bytes used by bulk read and transfer helpers (8 KiB). */
-  public static const ulong DEFAULT_BUFFER_SIZE = 8192ul;
+  static const ulong DEFAULT_BUFFER_SIZE = 8192;
 
   protected int fd;
   protected boolean ownsFd;
   protected boolean closed;
 
   /** Underlying operating system file descriptor. */
-  public int fileDescriptor => fd;
+  int fileDescriptor => fd;
 
   /** Whether this stream has already been closed. */
-  public boolean isClosed => closed;
+  boolean isClosed => closed;
 
   /**
    * Estimate of the number of bytes that can be read without blocking.
@@ -275,7 +275,7 @@ public class InputStream implements Closeable {
    *           override this property when an estimate is known.
    * @throws IOException If this stream is closed.
    */
-  public ulong available {
+  ulong available {
     get {
       ensureOpen();
       return 0ul;
@@ -287,7 +287,7 @@ public class InputStream implements Closeable {
    *
    * @param fd Valid OS file descriptor to read from.
    */
-  public InputStream(int fd) {
+  InputStream(int fd) {
     this.fd = fd;
     this.ownsFd = true;
     this.closed = false;
@@ -318,7 +318,7 @@ public class InputStream implements Closeable {
    * @throws IllegalArgumentException If `ptr` is `null` and `length > 0`.
    * @throws IOException If the stream is closed or the underlying read fails.
    */
-  public synchronized ulong read(byte* ptr, ulong offset, ulong length) {
+  synchronized ulong read(byte* ptr, ulong offset, ulong length) {
     ensureOpen();
     if (length == 0) {
       return 0;
@@ -343,7 +343,7 @@ public class InputStream implements Closeable {
    * @throws IllegalArgumentException If `ptr` is `null` and `length > 0`.
    * @throws IOException If the stream is closed or the underlying read fails.
    */
-  public synchronized ulong read(byte* ptr, ulong length) {
+  synchronized ulong read(byte* ptr, ulong length) {
     return read(ptr, 0, length);
   }
 
@@ -354,7 +354,7 @@ public class InputStream implements Closeable {
    * @return Number of bytes read, or `0` on end-of-stream (EOF).
    * @throws IOException If the stream is closed or the underlying read fails.
    */
-  public synchronized ulong read(ubyte[] buffer) {
+  synchronized ulong read(ubyte[] buffer) {
     return read((byte*) buffer.buffer, 0, buffer.length);
   }
 
@@ -366,7 +366,7 @@ public class InputStream implements Closeable {
    * @throws IOException If the stream is closed or the underlying read fails.
    * @since 0.1.2
    */
-  public synchronized ulong read(Slice<ubyte> buffer) {
+  synchronized ulong read(Slice<ubyte> buffer) {
     return read((byte*) buffer.buffer, 0, buffer.length);
   }
 
@@ -376,7 +376,7 @@ public class InputStream implements Closeable {
    * @return The next byte, or `null` if end-of-stream (EOF) is reached.
    * @throws IOException If the stream is closed or the underlying read fails.
    */
-  public synchronized ubyte? readByte() {
+  synchronized ubyte? readByte() {
     ensureOpen();
     ubyte b = 0;
     int n = native_read(fd, (void*) &b, 1);
@@ -404,7 +404,7 @@ public class InputStream implements Closeable {
    * @throws IOException If the stream is closed or an underlying read fails.
    * @since 0.1.2
    */
-  public synchronized ulong readNBytes(byte* ptr, ulong offset, ulong length) {
+  synchronized ulong readNBytes(byte* ptr, ulong offset, ulong length) {
     ensureOpen();
     if (length == 0) {
       return 0;
@@ -436,7 +436,7 @@ public class InputStream implements Closeable {
    * @throws IOException If the stream is closed or an underlying read fails.
    * @since 0.1.2
    */
-  public synchronized ulong readNBytes(ubyte[] buffer, ulong offset, ulong length) {
+  synchronized ulong readNBytes(ubyte[] buffer, ulong offset, ulong length) {
     ensureOpen();
     if (offset > buffer.length || length > buffer.length - offset) {
       throw new IllegalArgumentException("Offset/length out of bounds for destination buffer");
@@ -452,7 +452,7 @@ public class InputStream implements Closeable {
    * @throws IOException If the stream is closed or an underlying read fails.
    * @since 0.1.2
    */
-  public synchronized ulong readNBytes(Slice<ubyte> buffer) {
+  synchronized ulong readNBytes(Slice<ubyte> buffer) {
     return readNBytes((byte*) buffer.buffer, 0, buffer.length);
   }
 
@@ -466,7 +466,7 @@ public class InputStream implements Closeable {
    * @throws IOException If the stream is closed or an underlying read fails.
    * @since 0.1.2
    */
-  public synchronized ubyte[] readNBytes(ulong length) {
+  synchronized ubyte[] readNBytes(ulong length) {
     ensureOpen();
     if (length == 0) {
       return new ubyte[0];
@@ -509,7 +509,7 @@ public class InputStream implements Closeable {
    * @throws IOException If the stream is closed or an underlying read fails.
    * @since 0.1.2
    */
-  public synchronized ubyte[] readAllBytes() {
+  synchronized ubyte[] readAllBytes() {
     ensureOpen();
     ulong hint = available;
     ulong initCap = hint == 0ul ? 256ul : (hint > 65536ul ? 65536ul : hint);
@@ -530,7 +530,7 @@ public class InputStream implements Closeable {
    * @throws IOException If either stream is closed or an I/O error occurs.
    * @since 0.1.2
    */
-  public synchronized ulong transferTo(OutputStream out) {
+  synchronized ulong transferTo(OutputStream out) {
     ensureOpen();
     if (out == null) {
       throw new IllegalArgumentException("Target OutputStream cannot be null");
@@ -559,7 +559,7 @@ public class InputStream implements Closeable {
    * @throws IOException If closing the underlying file descriptor fails.
    */
   @Override
-  public synchronized void close() {
+  synchronized void close() {
     if (closed) {
       return;
     }

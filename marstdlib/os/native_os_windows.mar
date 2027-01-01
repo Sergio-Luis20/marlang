@@ -4,16 +4,16 @@ import parent os;
 // ==================== Win32 Wide (*W) OS Bindings (kernel32 + UCRT) ====================
 
 private struct WinSystemInfo {
-  public uint dwOemId;
-  public uint dwPageSize;
-  public void* lpMinimumApplicationAddress;
-  public void* lpMaximumApplicationAddress;
-  public ulong dwActiveProcessorMask;
-  public uint dwNumberOfProcessors;
-  public uint dwProcessorType;
-  public uint dwAllocationGranularity;
-  public ushort wProcessorLevel;
-  public ushort wProcessorRevision;
+  uint dwOemId;
+  uint dwPageSize;
+  void* lpMinimumApplicationAddress;
+  void* lpMaximumApplicationAddress;
+  ulong dwActiveProcessorMask;
+  uint dwNumberOfProcessors;
+  uint dwProcessorType;
+  uint dwAllocationGranularity;
+  ushort wProcessorLevel;
+  ushort wProcessorRevision;
 }
 
 private extern uint GetCurrentProcessId();
@@ -49,7 +49,7 @@ private const int WIN_SIGABRT = 22;
 
 @Actual internal string native_os_hostname() {
   ushort[256] buf;
-  uint sz = 256u32;
+  uint sz = 256;
   if (GetComputerNameW(&buf[0], &sz) != 0 && sz > 0u32) {
     return win_utf16_to_utf8(&buf[0], (ulong) sz);
   }
@@ -111,7 +111,7 @@ private const int WIN_SIGABRT = 22;
 }
 
 @Actual internal ulong native_os_open_handle_count() {
-  uint count = 0u32;
+  uint count = 0;
   if (GetProcessHandleCount(GetCurrentProcess(), &count) != 0) {
     return (ulong) count;
   }

@@ -1,0 +1,148 @@
+import audio;
+import bytes;
+import mario;
+import math;
+import testing;
+import time;
+
+void test_audio_buffer_dsp_and_conversions() {
+  // Synthesize 440 Hz stereo sine wave at 44,100 Hz (0.05s = 2205 frames)
+  uint rate = 44100u32;
+  ulong frames = 2205ul;
+  AudioBuffer stereo = new AudioBuffer(AudioFormat.stereoFloat(rate), frames);
+  assert_equals(8ul, stereo.format.frameSize);
+  assert_equals(frames * 8ul, stereo.byteLength);
+  assert_approx(0.05, stereo.durationSeconds, 1e-6);
+  assert_equals(50l, stereo.duration.toMillis());
+
+  for (ulong f = 0ul; f < frames; f++) {
+    double t = (double) f / (double) rate;
+    float sL = (float) (0.5 * sin(2.0 * PI * 440.0 * t));
+    float sR = (float) (0.25 * sin(2.0 * PI * 440.0 * t));
+    stereo.setSampleFloat(f, 0u16, sL);
+    stereo.setSampleFloat(f, 1u16, sR);
+  }
+
+  assert_approx(0.5, (double) stereo.peakAmplitude(), 0.01);
+  // RMS of (0.5*sin, 0.25*sin) = sqrt((0.25/2 + 0.0625/2)/2) = sqrt(0.078125) ~= 0.2795
+  assert_approx(0.2795, (double) stereo.rmsAmplitude(), 0.015);
+
+  // Downmix to mono: (0.5 + 0.25) / 2 = 0.375 peak
+  AudioBuffer mono = stereo.toMono();
+  assert_equals(1u16, mono.channels);
+  assert_approx(0.375, (double) mono.peakAmplitude(), 0.01);
+
+  // Gain & sliceFrames & mixIn
+  AudioBuffer boosted = mono.clone();
+  boosted.applyGain(2.0f);
+  assert_approx(0.75, (double) boosted.peakAmplitude(), 0.015);
+
+  AudioBuffer sub = mono.sliceFrames(100ul, 500ul);
+  assert_equals(500ul, sub.frameCount);
+  assert_approx((double) mono.getSampleFloat(100ul, 0u16), (double) sub.getSampleFloat(0ul, 0u16), 1e-6);
+
+  // Sample format conversions (FLOAT_32 -> PCM_I16 -> PCM_I24 -> PCM_I32 -> PCM_U8)
+  AudioBuffer i16 = mono.convertTo(AudioSampleFormat.PCM_I16);
+  AudioBuffer i24 = mono.convertTo(AudioSampleFormat.PCM_I24);
+  AudioBuffer i32 = mono.convertTo(AudioSampleFormat.PCM_I32);
+  AudioBuffer u8b = mono.convertTo(AudioSampleFormat.PCM_U8);
+  assert_approx((double) mono.getSampleFloat(25ul, 0u16), (double) i16.getSampleFloat(25ul, 0u16), 0.001);
+  assert_approx((double) mono.getSampleFloat(25ul, 0u16), (double) i24.getSampleFloat(25ul, 0u16), 0.0001);
+  assert_approx((double) mono.getSampleFloat(25ul, 0u16), (double) i32.getSampleFloat(25ul, 0u16), 0.0001);
+  assert_approx((double) mono.getSampleFloat(25ul, 0u16), (double) u8b.getSampleFloat(25ul, 0u16), 0.02);
+
+  // Silence check for newly allocated PCM_U8 buffer (all 0x80)
+  AudioBuffer silentU8 = new AudioBuffer(AudioFormat(8000u32, 1u16, AudioSampleFormat.PCM_U8), 4ul);
+  assert_equals(128u8, silentU8.data[0]);
+  assert_approx(0.0, (double) silentU8.getSampleFloat(0ul, 0u16), 1e-6);
+}
+
+void test_wav_codec_all_formats_streams_and_chunk_skipping() {
+  AudioCodec codec = WAV.codec();
+  assert_equals("wav", codec.formatName());
+
+  float[] samples = (float[]) { 0.0f, 0.5f, -0.5f, 1.0f, -1.0f, 0.25f };
+  AudioBuffer f32 = AudioBuffer.fromFloatSamples(48000u32, 2u16, samples);
+  AudioBuffer i16 = f32.convertTo(AudioSampleFormat.PCM_I16);
+  AudioBuffer i24 = f32.convertTo(AudioSampleFormat.PCM_I24);
+  AudioBuffer i32 = f32.convertTo(AudioSampleFormat.PCM_I32);
+  AudioBuffer u8b = f32.convertTo(AudioSampleFormat.PCM_U8);
+
+  // Round-trip all 5 sample formats through WAV.encode -> WAV.inspect -> WAV.decode
+  AudioBuffer[] allBufs = (AudioBuffer[]) { u8b, i16, i24, i32, f32 };
+  for (var buf : allBufs) {
+    ubyte[] encoded = WAV.encode(buf);
+    assert_true(codec.matchesMagic(encoded));
+    AudioInfo info = WAV.inspect(encoded);
+    assert_equals(buf.format, info.format);
+    assert_equals(buf.frameCount, info.frameCount);
+    AudioBuffer decoded = WAV.decode(encoded);
+    assert_equals(buf, decoded);
+  }
+
+  // Odd-byte PCM_U8 mono payload exercises RIFF 1-byte word-alignment padding
+  AudioBuffer oddMono = new AudioBuffer(AudioFormat(16000u32, 1u16, AudioSampleFormat.PCM_U8), 3ul);
+  oddMono.setSampleFloat(0ul, 0u16, -0.5f);
+  oddMono.setSampleFloat(1ul, 0u16, 0.0f);
+  oddMono.setSampleFloat(2ul, 0u16, 0.5f);
+  ubyte[] oddWav = WAV.encode(oddMono);
+  assert_equals(0ul, oddWav.length % 2ul);
+  assert_equals(oddMono, WAV.decode(oddWav));
+
+  // InputStream / OutputStream round-trip
+  try (ByteArrayOutputStream out = new ByteArrayOutputStream(128ul)) {
+    WAV.encode(i16, out);
+    try (ByteArrayInputStream in = new ByteArrayInputStream(out.toByteArray())) {
+      assert_equals(i16, WAV.decode(in));
+    }
+  }
+
+  // Build WAV with a JUNK chunk (odd length = 3 -> padded to 4) + WAVE_FORMAT_EXTENSIBLE (PCM 16-bit)
+  // Layout: 12 (RIFF) + 48 (fmt 40B) + 12 (JUNK 3B + 1 pad) + 12 (data 4B) = 84 bytes
+  ubyte[] extWav = new ubyte[84];
+  extWav[0] = (ubyte) 'R'; extWav[1] = (ubyte) 'I'; extWav[2] = (ubyte) 'F'; extWav[3] = (ubyte) 'F';
+  write_u32_le(extWav.buffer + 4ul, 76u32);
+  extWav[8] = (ubyte) 'W'; extWav[9] = (ubyte) 'A'; extWav[10] = (ubyte) 'V'; extWav[11] = (ubyte) 'E';
+  // fmt (40 bytes extensible)
+  extWav[12] = (ubyte) 'f'; extWav[13] = (ubyte) 'm'; extWav[14] = (ubyte) 't'; extWav[15] = (ubyte) ' ';
+  write_u32_le(extWav.buffer + 16ul, 40u32);
+  write_u16_le(extWav.buffer + 20ul, 0xFFFEu16); // WAVE_FORMAT_EXTENSIBLE
+  write_u16_le(extWav.buffer + 22ul, 1u16);      // mono
+  write_u32_le(extWav.buffer + 24ul, 44100u32);  // sampleRate
+  write_u32_le(extWav.buffer + 28ul, 88200u32);  // byteRate
+  write_u16_le(extWav.buffer + 32ul, 2u16);      // blockAlign
+  write_u16_le(extWav.buffer + 34ul, 16u16);     // bitsPerSample
+  write_u16_le(extWav.buffer + 36ul, 22u16);     // cbSize
+  write_u16_le(extWav.buffer + 38ul, 16u16);     // validBitsPerSample
+  write_u32_le(extWav.buffer + 40ul, 4u32);      // channelMask
+  // SubFormat GUID: KSDATAFORMAT_SUBTYPE_PCM
+  write_u32_le(extWav.buffer + 44ul, 1u32);
+  ubyte[12] tail = { 0x00u8, 0x00u8, 0x10u8, 0x00u8, 0x80u8, 0x00u8, 0x00u8, 0xAAu8, 0x00u8, 0x38u8, 0x9Bu8, 0x71u8 };
+  for (ulong k = 0ul; k < 12ul; k++) extWav[48ul + k] = tail[k];
+  // JUNK chunk (size 3 + 1 pad byte)
+  extWav[60] = (ubyte) 'J'; extWav[61] = (ubyte) 'U'; extWav[62] = (ubyte) 'N'; extWav[63] = (ubyte) 'K';
+  write_u32_le(extWav.buffer + 64ul, 3u32);
+  extWav[68] = 1u8; extWav[69] = 2u8; extWav[70] = 3u8; extWav[71] = 0u8;
+  // data chunk (2 mono 16-bit frames = 4 bytes)
+  extWav[72] = (ubyte) 'd'; extWav[73] = (ubyte) 'a'; extWav[74] = (ubyte) 't'; extWav[75] = (ubyte) 'a';
+  write_u32_le(extWav.buffer + 76ul, 4u32);
+  write_i16_le(extWav.buffer + 80ul, 16384i16);
+  write_i16_le(extWav.buffer + 82ul, -16384i16);
+
+  AudioBuffer extDecoded = WAV.decode(extWav);
+  assert_equals(AudioFormat.mono16(44100u32), extDecoded.format);
+  assert_equals(2ul, extDecoded.frameCount);
+  assert_approx(0.5, (double) extDecoded.getSampleFloat(0ul, 0u16), 1e-4);
+  assert_approx(-0.5, (double) extDecoded.getSampleFloat(1ul, 0u16), 1e-4);
+
+  // Error rejections: bad magic, truncated data, missing data chunk
+  assert_throws<AudioException>(() -> { WAV.decode((ubyte[]) { 0u8, 1u8, 2u8, 3u8 }); });
+  assert_throws<AudioException>(() -> { WAV.decode(extWav[0..60]); }); // missing data chunk
+}
+
+int main() {
+  test_audio_buffer_dsp_and_conversions();
+  test_wav_codec_all_formats_streams_and_chunk_skipping();
+  stdout.println("ALL audio & WAV tests passed!");
+  return 0;
+}

@@ -31,7 +31,7 @@ private struct String {
    * @throws IllegalArgumentException If `src == null` and `length > 0ul`.
    * @since 0.1.0
    */
-  public static string fromBytes(const ubyte* src, ulong length) {
+  static string fromBytes(const ubyte* src, ulong length) {
     if (length == 0ul) {
       return "";
     }
@@ -54,7 +54,7 @@ private struct String {
    * @throws IllegalArgumentException If `src == null` and `length > 0ul`.
    * @since 0.1.0
    */
-  public static string fromBytes(const byte* src, ulong length) {
+  static string fromBytes(const byte* src, ulong length) {
     return fromBytes((const ubyte*) src, length);
   }
 
@@ -65,7 +65,7 @@ private struct String {
    * @return A newly allocated, null-terminated `string`.
    * @since 0.1.0
    */
-  public static string fromBytes(ubyte[] bytes) {
+  static string fromBytes(ubyte[] bytes) {
     return fromBytes((const ubyte*) bytes.buffer, bytes.length);
   }
 
@@ -76,7 +76,7 @@ private struct String {
    * @return A newly allocated, null-terminated `string`.
    * @since 0.1.0
    */
-  public static string fromBytes(byte[] bytes) {
+  static string fromBytes(byte[] bytes) {
     return fromBytes((const ubyte*) bytes.buffer, bytes.length);
   }
 
@@ -87,7 +87,7 @@ private struct String {
    * @return A newly allocated, null-terminated `string`.
    * @since 0.1.0
    */
-  public static string fromBytes(Slice<ubyte> bytes) {
+  static string fromBytes(Slice<ubyte> bytes) {
     return fromBytes((const ubyte*) bytes.buffer, bytes.length);
   }
 
@@ -98,7 +98,7 @@ private struct String {
    * @return A newly allocated, null-terminated `string`.
    * @since 0.1.0
    */
-  public static string fromBytes(Slice<const ubyte> bytes) {
+  static string fromBytes(Slice<const ubyte> bytes) {
     return fromBytes(bytes.buffer, bytes.length);
   }
 
@@ -109,7 +109,7 @@ private struct String {
    * @return A newly allocated, null-terminated `string`.
    * @since 0.1.0
    */
-  public static string fromBytes(Slice<byte> bytes) {
+  static string fromBytes(Slice<byte> bytes) {
     return fromBytes((const ubyte*) bytes.buffer, bytes.length);
   }
 
@@ -120,7 +120,7 @@ private struct String {
    * @return A newly allocated, null-terminated `string`.
    * @since 0.1.0
    */
-  public static string fromBytes(Slice<const byte> bytes) {
+  static string fromBytes(Slice<const byte> bytes) {
     return fromBytes((const ubyte*) bytes.buffer, bytes.length);
   }
 
@@ -132,7 +132,7 @@ private struct String {
    * @return A newly allocated `string`, or `""` if `cstr == null`.
    * @since 0.1.0
    */
-  public static string fromCString(const byte* cstr) {
+  static string fromCString(const byte* cstr) {
     if (cstr == null) {
       return "";
     }
@@ -156,7 +156,7 @@ private struct String {
    * @since 0.1.0
    */
   @Inline(InlineMode.ALWAYS)
-  public byte* cString() {
+  byte* cString() {
     const ubyte* p = _value.buffer;
     if (p == null) {
       return c"";
@@ -173,7 +173,7 @@ private struct String {
    * @see cString
    * @since 0.1.0
    */
-  public boolean isNullTerminated() {
+  boolean isNullTerminated() {
     const ubyte* p = _value.buffer;
     if (p == null) {
       return false;
@@ -190,7 +190,7 @@ private struct String {
    * @see isNullTerminated
    * @since 0.1.0
    */
-  public string toCReady() {
+  string toCReady() {
     const ubyte* p = _value.buffer;
     if (p == null) {
       return "";
@@ -207,7 +207,7 @@ private struct String {
    * @return A newly allocated `ubyte[]` containing the string's UTF-8 bytes (without a trailing `'\0'`).
    * @since 0.1.0
    */
-  public ubyte[] toBytes() {
+  ubyte[] toBytes() {
     ulong len = _value.length;
     const ubyte* p = _value.buffer;
     if (len == 0ul || p == null) {
@@ -226,7 +226,7 @@ private struct String {
    * @since 0.1.0
    */
   @Inline(InlineMode.HINT)
-  public int intLength() {
+  int intLength() {
     ulong n = _value.length;
     if (n > (ulong) Int.MAX_VALUE) {
       throw new ArithmeticException("Length exceeds target integer range");
@@ -242,7 +242,7 @@ private struct String {
    * @since 0.1.0
    */
   @Inline(InlineMode.HINT)
-  public uint uintLength() {
+  uint uintLength() {
     ulong n = _value.length;
     if (n > (ulong) UInt.MAX_VALUE) {
       throw new ArithmeticException("Length exceeds target integer range");

@@ -38,7 +38,7 @@ private const short POSIX_POLLER_POLLNVAL = 32;
   tf.fd = threadFd; tf.events = POSIX_POLLER_POLLIN; tf.revents = 0;
   pfds[1] = tf;
 
-  for (ulong i = 0ul; i < n; i++) {
+  for (ulong i = 0; i < n; i++) {
     short evs = 0;
     if ((entries[i].interestMask & 1u8) != 0u8) evs |= POSIX_POLLER_POLLIN;
     if ((entries[i].interestMask & 2u8) != 0u8) evs |= POSIX_POLLER_POLLOUT;
@@ -70,7 +70,7 @@ private const short POSIX_POLLER_POLLNVAL = 32;
     woke = true;
   }
 
-  for (ulong i = 0ul; i < n; i++) {
+  for (ulong i = 0; i < n; i++) {
     short rev = pfds[i + 2ul].revents;
     if (rev != 0) {
       boolean isR = (rev & POSIX_POLLER_POLLIN) != 0;

@@ -83,7 +83,7 @@ enum DayOfWeek : ubyte {
    *
    * @throws IllegalArgumentException If `isoDay` is outside `1..7`.
    */
-  public static DayOfWeek of(int isoDay) {
+  static DayOfWeek of(int isoDay) {
     switch (isoDay) {
       case 1: return DayOfWeek.MONDAY;
       case 2: return DayOfWeek.TUESDAY;
@@ -97,7 +97,7 @@ enum DayOfWeek : ubyte {
   }
 
   /** Returns the day of the week that is `days` after this one (wrapping modulo 7). */
-  public DayOfWeek plusDays(long days) {
+  DayOfWeek plusDays(long days) {
     int cur = (int) this.value() - 1;
     int next = (int) floor_mod((long) cur + days, 7l) + 1;
     return DayOfWeek.of(next);
@@ -105,25 +105,25 @@ enum DayOfWeek : ubyte {
 
   /** Returns the day of the week that is `days` before this one (wrapping modulo 7). */
   @Inline
-  public DayOfWeek minusDays(long days) {
+  DayOfWeek minusDays(long days) {
     return plusDays(-(days % 7l));
   }
 
   /** Returns `true` for `SATURDAY` or `SUNDAY`. */
   @Inline(InlineMode.ALWAYS)
-  public boolean isWeekend() {
+  boolean isWeekend() {
     return this.value() >= 6u8;
   }
 
   /** Returns the 3-letter English abbreviation (`"Mon"`..`"Sun"`). */
-  public string shortName() {
+  string shortName() {
     switch (this.value()) {
-      case 1u8: return "Mon";
-      case 2u8: return "Tue";
-      case 3u8: return "Wed";
-      case 4u8: return "Thu";
-      case 5u8: return "Fri";
-      case 6u8: return "Sat";
+      case 1: return "Mon";
+      case 2: return "Tue";
+      case 3: return "Wed";
+      case 4: return "Thu";
+      case 5: return "Fri";
+      case 6: return "Sat";
       default:  return "Sun";
     }
   }
@@ -165,7 +165,7 @@ enum Month : ubyte {
    *
    * @throws IllegalArgumentException If `month` is outside `1..12`.
    */
-  public static Month of(int month) {
+  static Month of(int month) {
     switch (month) {
       case 1:  return Month.JANUARY;
       case 2:  return Month.FEBRUARY;
@@ -184,9 +184,9 @@ enum Month : ubyte {
   }
 
   /** Returns the length of this month in days (`29` for February in a leap year). */
-  public int length(boolean leapYear) {
+  int length(boolean leapYear) {
     switch (this.value()) {
-      case 2u8: return leapYear ? 29 : 28;
+      case 2: return leapYear ? 29 : 28;
       case 4u8, 6u8, 9u8, 11u8: return 30;
       default: return 31;
     }
@@ -194,18 +194,18 @@ enum Month : ubyte {
 
   /** Returns the minimum length of this month in days. */
   @Inline(InlineMode.ALWAYS)
-  public int minLength() {
+  int minLength() {
     return length(false);
   }
 
   /** Returns the maximum length of this month in days. */
   @Inline(InlineMode.ALWAYS)
-  public int maxLength() {
+  int maxLength() {
     return length(true);
   }
 
   /** Returns the month that is `months` after this one (wrapping modulo 12). */
-  public Month plusMonths(long months) {
+  Month plusMonths(long months) {
     int cur = (int) this.value() - 1;
     int next = (int) floor_mod((long) cur + months, 12l) + 1;
     return Month.of(next);
@@ -213,24 +213,24 @@ enum Month : ubyte {
 
   /** Returns the month that is `months` before this one (wrapping modulo 12). */
   @Inline
-  public Month minusMonths(long months) {
+  Month minusMonths(long months) {
     return plusMonths(-(months % 12l));
   }
 
   /** Returns the 3-letter English abbreviation (`"Jan"`..`"Dec"`). */
-  public string shortName() {
+  string shortName() {
     switch (this.value()) {
-      case 1u8:  return "Jan";
-      case 2u8:  return "Feb";
-      case 3u8:  return "Mar";
-      case 4u8:  return "Apr";
-      case 5u8:  return "May";
-      case 6u8:  return "Jun";
-      case 7u8:  return "Jul";
-      case 8u8:  return "Aug";
-      case 9u8:  return "Sep";
-      case 10u8: return "Oct";
-      case 11u8: return "Nov";
+      case 1:  return "Jan";
+      case 2:  return "Feb";
+      case 3:  return "Mar";
+      case 4:  return "Apr";
+      case 5:  return "May";
+      case 6:  return "Jun";
+      case 7:  return "Jul";
+      case 8:  return "Aug";
+      case 9:  return "Sep";
+      case 10: return "Oct";
+      case 11: return "Nov";
       default:   return "Dec";
     }
   }
@@ -250,7 +250,7 @@ struct Date implements Comparable<Date> {
   private ubyte d;
 
   /** Creates a `Date` representing `1970-01-01`. */
-  public Date() {
+  Date() {
     this.y = 1970;
     this.m = 1u8;
     this.d = 1u8;
@@ -267,7 +267,7 @@ struct Date implements Comparable<Date> {
    *
    * @throws IllegalArgumentException If `month` is outside `1..12` or `day` is invalid for `(year, month)`.
    */
-  public static Date of(int year, int month, int day) {
+  static Date of(int year, int month, int day) {
     int maxDay = days_in_month(year, month);
     if (day < 1 || day > maxDay) {
       throw new IllegalArgumentException("Invalid day \{day} for \{year}-\{month} (expected 1..\{maxDay})");
@@ -277,13 +277,13 @@ struct Date implements Comparable<Date> {
 
   /** Creates a validated `Date` from `(year, Month, day)`. */
   @Inline
-  public static Date of(int year, Month month, int day) {
+  static Date of(int year, Month month, int day) {
     return Date.of(year, (int) month.value(), day);
   }
 
   /** Creates a `Date` from days since `1970-01-01` (may be negative). */
   @Inline
-  public static Date ofEpochDay(long epochDay) {
+  static Date ofEpochDay(long epochDay) {
     return civil_from_days(epochDay);
   }
 
@@ -292,7 +292,7 @@ struct Date implements Comparable<Date> {
    *
    * @throws IllegalArgumentException If `dayOfYear` is out of range for `year`.
    */
-  public static Date ofYearDay(int year, int dayOfYear) {
+  static Date ofYearDay(int year, int dayOfYear) {
     int maxDoy = days_in_year(year);
     if (dayOfYear < 1 || dayOfYear > maxDoy) {
       throw new IllegalArgumentException("Invalid day of year \{dayOfYear} for year \{year}");
@@ -301,39 +301,39 @@ struct Date implements Comparable<Date> {
   }
 
   /** Returns today's date in UTC. */
-  public static Date todayUtc() {
+  static Date todayUtc() {
     return SystemTime.now().toUtcDateTime().date;
   }
 
   /** Returns today's date in the system's current local UTC offset. */
-  public static Date todayLocal() {
+  static Date todayLocal() {
     return SystemTime.now().toLocalDateTime().date;
   }
 
   /** Proleptic Gregorian year (e.g. `2026`). */
-  public int year => y;
+  int year => y;
   /** Numeric month (`1..12`). */
-  public int monthValue => (int) m;
+  int monthValue => (int) m;
   /** `Month` enum value (`JANUARY`..`DECEMBER`). */
-  public Month month => Month.of((int) m);
+  Month month => Month.of((int) m);
   /** Day of month (`1..31`). */
-  public int day => (int) d;
+  int day => (int) d;
   /** Whether this date falls in a leap year. */
-  public boolean isLeapYear => is_leap_year(y);
+  boolean isLeapYear => is_leap_year(y);
   /** Number of days in this date's month (`28..31`). */
-  public int lengthOfMonth => days_in_month(y, (int) m);
+  int lengthOfMonth => days_in_month(y, (int) m);
   /** Number of days in this date's year (`365` or `366`). */
-  public int lengthOfYear => days_in_year(y);
+  int lengthOfYear => days_in_year(y);
 
   /** 1-based ordinal day of the year (`1..366`). */
-  public int dayOfYear {
+  int dayOfYear {
     get {
       return (int) (toEpochDay() - days_from_civil(y, 1, 1) + 1l);
     }
   }
 
   /** ISO-8601 day of the week (`MONDAY`..`SUNDAY`). */
-  public DayOfWeek dayOfWeek {
+  DayOfWeek dayOfWeek {
     get {
       int iso = (int) floor_mod(toEpochDay() + 3l, 7l) + 1;
       return DayOfWeek.of(iso);
@@ -342,32 +342,32 @@ struct Date implements Comparable<Date> {
 
   /** Returns days elapsed since `1970-01-01` (negative for dates before 1970). */
   @Inline
-  public long toEpochDay() {
+  long toEpochDay() {
     return days_from_civil(y, (int) m, (int) d);
   }
 
   /** Returns a new `Date` shifted forward by `days`. */
-  public Date plusDays(long days) {
+  Date plusDays(long days) {
     if (days == 0l) return *this;
     return civil_from_days(add_exact(toEpochDay(), days));
   }
 
   /** Returns a new `Date` shifted backward by `days`. */
   @Inline
-  public Date minusDays(long days) {
+  Date minusDays(long days) {
     if (days == 0l) return *this;
     return civil_from_days(sub_exact(toEpochDay(), days));
   }
 
   /** Returns a new `Date` shifted forward by `weeks`. */
   @Inline
-  public Date plusWeeks(long weeks) {
+  Date plusWeeks(long weeks) {
     return plusDays(mul_exact(weeks, DAYS_PER_WEEK));
   }
 
   /** Returns a new `Date` shifted backward by `weeks`. */
   @Inline
-  public Date minusWeeks(long weeks) {
+  Date minusWeeks(long weeks) {
     return minusDays(mul_exact(weeks, DAYS_PER_WEEK));
   }
 
@@ -375,7 +375,7 @@ struct Date implements Comparable<Date> {
    * Returns a new `Date` shifted by `months`, clamping the day to the last valid
    * day of the target month (e.g. `2024-01-31 + 1 month == 2024-02-29`).
    */
-  public Date plusMonths(long months) {
+  Date plusMonths(long months) {
     if (months == 0l) return *this;
     long totalMonths = (long) y * 12l + (long) ((int) m - 1);
     long targetMonths = add_exact(totalMonths, months);
@@ -388,7 +388,7 @@ struct Date implements Comparable<Date> {
 
   /** Returns a new `Date` shifted backward by `months`, clamping the day if needed. */
   @Inline
-  public Date minusMonths(long months) {
+  Date minusMonths(long months) {
     return plusMonths(neg_exact(months));
   }
 
@@ -396,7 +396,7 @@ struct Date implements Comparable<Date> {
    * Returns a new `Date` shifted by `years`, clamping Feb 29 to Feb 28 in
    * non-leap target years.
    */
-  public Date plusYears(long years) {
+  Date plusYears(long years) {
     if (years == 0l) return *this;
     int newYear = to_int_exact(add_exact((long) y, years));
     int maxDay = days_in_month(newYear, (int) m);
@@ -406,49 +406,49 @@ struct Date implements Comparable<Date> {
 
   /** Returns a new `Date` shifted backward by `years`, clamping Feb 29 if needed. */
   @Inline
-  public Date minusYears(long years) {
+  Date minusYears(long years) {
     return plusYears(neg_exact(years));
   }
 
   /** Returns the signed number of days from `this` until `other` (`other - this`). */
   @Inline
-  public long daysUntil(Date other) {
+  long daysUntil(Date other) {
     return sub_exact(other.toEpochDay(), toEpochDay());
   }
 
   /** Combines this date with `time` to form a `DateTime`. */
   @Inline(InlineMode.ALWAYS)
-  public DateTime atTime(LocalTime time) {
+  DateTime atTime(LocalTime time) {
     return DateTime.of(*this, time);
   }
 
   /** Combines this date with `(hour, minute, second)` to form a `DateTime`. */
   @Inline
-  public DateTime atTime(int hour, int minute, int second) {
+  DateTime atTime(int hour, int minute, int second) {
     return DateTime.of(*this, LocalTime.of(hour, minute, second));
   }
 
   /** Combines this date with `00:00:00` (`LocalTime.MIDNIGHT`). */
   @Inline(InlineMode.ALWAYS)
-  public DateTime atStartOfDay() {
+  DateTime atStartOfDay() {
     return DateTime.of(*this, LocalTime.MIDNIGHT);
   }
 
   /** Returns `true` if `this` is earlier than `other`. */
   @Inline(InlineMode.ALWAYS)
-  public boolean isBefore(Date other) {
+  boolean isBefore(Date other) {
     return compareTo(other) < 0;
   }
 
   /** Returns `true` if `this` is later than `other`. */
   @Inline(InlineMode.ALWAYS)
-  public boolean isAfter(Date other) {
+  boolean isAfter(Date other) {
     return compareTo(other) > 0;
   }
 
   @Override
   @Inline(InlineMode.ALWAYS)
-  public int compareTo(Date other) {
+  int compareTo(Date other) {
     if (y != other.y) return y < other.y ? -1 : 1;
     if (m != other.m) return m < other.m ? -1 : 1;
     if (d != other.d) return d < other.d ? -1 : 1;
@@ -456,7 +456,7 @@ struct Date implements Comparable<Date> {
   }
 
   /** Formats this date in ISO-8601 format (`"YYYY-MM-DD"`). */
-  public string toISO8601String() {
+  string toISO8601String() {
     StringBuilder sb = new StringBuilder(12ul);
     append_iso_year(sb, y);
     sb.append('-');
@@ -467,7 +467,7 @@ struct Date implements Comparable<Date> {
   }
 
   @Override
-  public string toString() {
+  string toString() {
     return toISO8601String();
   }
 }
@@ -504,17 +504,17 @@ struct LocalTime implements Comparable<LocalTime> {
   private int n;
 
   /** Midnight (`00:00:00`). */
-  public static const LocalTime MIDNIGHT = LocalTime(0u8, 0u8, 0u8, 0);
+  static const LocalTime MIDNIGHT = LocalTime(0u8, 0u8, 0u8, 0);
   /** Noon (`12:00:00`). */
-  public static const LocalTime NOON     = LocalTime(12u8, 0u8, 0u8, 0);
+  static const LocalTime NOON     = LocalTime(12u8, 0u8, 0u8, 0);
   /** Earliest time of day (`00:00:00`). */
-  public static const LocalTime MIN      = LocalTime(0u8, 0u8, 0u8, 0);
+  static const LocalTime MIN      = LocalTime(0u8, 0u8, 0u8, 0);
   /** Latest time of day (`23:59:59.999999999`). */
-  public static const LocalTime MAX      = LocalTime(23u8, 59u8, 59u8, 999999999);
+  static const LocalTime MAX      = LocalTime(23u8, 59u8, 59u8, 999999999);
 
   /** Creates a `LocalTime` at midnight (`00:00:00`). */
   @Inline(InlineMode.ALWAYS)
-  public LocalTime() {
+  LocalTime() {
     this.h = 0u8;
     this.min = 0u8;
     this.sec = 0u8;
@@ -531,13 +531,13 @@ struct LocalTime implements Comparable<LocalTime> {
 
   /** Creates a validated `LocalTime` from `(hour, minute)`. */
   @Inline
-  public static LocalTime of(int hour, int minute) {
+  static LocalTime of(int hour, int minute) {
     return LocalTime.of(hour, minute, 0, 0);
   }
 
   /** Creates a validated `LocalTime` from `(hour, minute, second)`. */
   @Inline
-  public static LocalTime of(int hour, int minute, int second) {
+  static LocalTime of(int hour, int minute, int second) {
     return LocalTime.of(hour, minute, second, 0);
   }
 
@@ -546,7 +546,7 @@ struct LocalTime implements Comparable<LocalTime> {
    *
    * @throws IllegalArgumentException If any component is out of range.
    */
-  public static LocalTime of(int hour, int minute, int second, int nano) {
+  static LocalTime of(int hour, int minute, int second, int nano) {
     if (hour < 0 || hour > 23) {
       throw new IllegalArgumentException("Invalid hour: \{hour} (expected 0..23)");
     }
@@ -567,7 +567,7 @@ struct LocalTime implements Comparable<LocalTime> {
    *
    * @throws IllegalArgumentException If `secondOfDay` is outside `0..86399`.
    */
-  public static LocalTime ofSecondOfDay(long secondOfDay) {
+  static LocalTime ofSecondOfDay(long secondOfDay) {
     if (secondOfDay < 0l || secondOfDay >= SECONDS_PER_DAY) {
       throw new IllegalArgumentException("Invalid second of day: \{secondOfDay}");
     }
@@ -583,7 +583,7 @@ struct LocalTime implements Comparable<LocalTime> {
    *
    * @throws IllegalArgumentException If `nanoOfDay` is outside valid range.
    */
-  public static LocalTime ofNanoOfDay(long nanoOfDay) {
+  static LocalTime ofNanoOfDay(long nanoOfDay) {
     if (nanoOfDay < 0l || nanoOfDay >= NANOS_PER_DAY) {
       throw new IllegalArgumentException("Invalid nano of day: \{nanoOfDay}");
     }
@@ -597,35 +597,35 @@ struct LocalTime implements Comparable<LocalTime> {
   }
 
   /** Hour of day (`0..23`). */
-  public int hour => (int) h;
+  int hour => (int) h;
   /** Minute of hour (`0..59`). */
-  public int minute => (int) min;
+  int minute => (int) min;
   /** Second of minute (`0..59`). */
-  public int second => (int) sec;
+  int second => (int) sec;
   /** Nanosecond of second (`0..999_999_999`). */
-  public int nano => n;
+  int nano => n;
 
   /** Returns whole seconds since midnight (`0..86399`). */
   @Inline(InlineMode.ALWAYS)
-  public int toSecondOfDay() {
+  int toSecondOfDay() {
     return (int) h * 3600 + (int) min * 60 + (int) sec;
   }
 
   /** Returns nanoseconds since midnight (`0..86_399_999_999_999`). */
   @Inline(InlineMode.ALWAYS)
-  public long toNanoOfDay() {
+  long toNanoOfDay() {
     return (long) toSecondOfDay() * NANOS_PER_SECOND + (long) n;
   }
 
   /** Returns a `LocalTime` shifted by `hours`, wrapping around 24 hours. */
-  public LocalTime plusHours(long hours) {
+  LocalTime plusHours(long hours) {
     if (hours == 0l) return *this;
     int nh = (int) floor_mod((long) h + (hours % 24l), 24l);
     return LocalTime((ubyte) nh, min, sec, n);
   }
 
   /** Returns a `LocalTime` shifted by `minutes`, wrapping around midnight. */
-  public LocalTime plusMinutes(long minutes) {
+  LocalTime plusMinutes(long minutes) {
     if (minutes == 0l) return *this;
     long curMin = (long) h * 60l + (long) min;
     long nextMin = floor_mod(curMin + (minutes % 1440l), 1440l);
@@ -633,7 +633,7 @@ struct LocalTime implements Comparable<LocalTime> {
   }
 
   /** Returns a `LocalTime` shifted by `seconds`, wrapping around midnight. */
-  public LocalTime plusSeconds(long seconds) {
+  LocalTime plusSeconds(long seconds) {
     if (seconds == 0l) return *this;
     long nextSec = floor_mod((long) toSecondOfDay() + (seconds % SECONDS_PER_DAY), SECONDS_PER_DAY);
     LocalTime base = LocalTime.ofSecondOfDay(nextSec);
@@ -641,14 +641,14 @@ struct LocalTime implements Comparable<LocalTime> {
   }
 
   /** Returns a `LocalTime` shifted by `nanos`, wrapping around midnight. */
-  public LocalTime plusNanos(long nanos) {
+  LocalTime plusNanos(long nanos) {
     if (nanos == 0l) return *this;
     long nextNano = floor_mod(toNanoOfDay() + (nanos % NANOS_PER_DAY), NANOS_PER_DAY);
     return LocalTime.ofNanoOfDay(nextNano);
   }
 
   /** Returns a `LocalTime` shifted forward by `delta`, wrapping around midnight. */
-  public LocalTime plus(Duration delta) {
+  LocalTime plus(Duration delta) {
     long secMod = floor_mod(delta.seconds, SECONDS_PER_DAY);
     long deltaNanos = secMod * NANOS_PER_SECOND + (long) delta.subsecNanos;
     return LocalTime.ofNanoOfDay(floor_mod(toNanoOfDay() + deltaNanos, NANOS_PER_DAY));
@@ -656,31 +656,31 @@ struct LocalTime implements Comparable<LocalTime> {
 
   /** Returns a `LocalTime` shifted backward by `delta`, wrapping around midnight. */
   @Inline
-  public LocalTime minus(Duration delta) {
+  LocalTime minus(Duration delta) {
     return plus(delta.negated());
   }
 
   /** Returns the signed duration from `this` until `other` within the same day. */
   @Inline
-  public Duration durationUntil(LocalTime other) {
+  Duration durationUntil(LocalTime other) {
     return Duration.ofNanos(other.toNanoOfDay() - toNanoOfDay());
   }
 
   /** Returns `true` if `this` is earlier in the day than `other`. */
   @Inline(InlineMode.ALWAYS)
-  public boolean isBefore(LocalTime other) {
+  boolean isBefore(LocalTime other) {
     return compareTo(other) < 0;
   }
 
   /** Returns `true` if `this` is later in the day than `other`. */
   @Inline(InlineMode.ALWAYS)
-  public boolean isAfter(LocalTime other) {
+  boolean isAfter(LocalTime other) {
     return compareTo(other) > 0;
   }
 
   @Override
   @Inline(InlineMode.ALWAYS)
-  public int compareTo(LocalTime other) {
+  int compareTo(LocalTime other) {
     long a = toNanoOfDay();
     long b = other.toNanoOfDay();
     if (a < b) return -1;
@@ -689,7 +689,7 @@ struct LocalTime implements Comparable<LocalTime> {
   }
 
   /** Formats this time in ISO-8601 format (`"HH:MM:SS"` or `"HH:MM:SS.fffffffff"` with trimmed trailing zeros). */
-  public string toISO8601String() {
+  string toISO8601String() {
     StringBuilder sb = new StringBuilder(18ul);
     append_padded_int(sb, (int) h, 2);
     sb.append(':');
@@ -703,7 +703,7 @@ struct LocalTime implements Comparable<LocalTime> {
   }
 
   @Override
-  public string toString() {
+  string toString() {
     return toISO8601String();
   }
 }
@@ -721,11 +721,11 @@ struct UtcOffset implements Comparable<UtcOffset> {
   private int totalSecs;
 
   /** Coordinated Universal Time (`+00:00` / `Z`). */
-  public static const UtcOffset UTC = UtcOffset(0);
+  static const UtcOffset UTC = UtcOffset(0);
 
   /** Creates a `UtcOffset` of `0` seconds (`UTC`). */
   @Inline(InlineMode.ALWAYS)
-  public UtcOffset() {
+  UtcOffset() {
     this.totalSecs = 0;
   }
 
@@ -739,7 +739,7 @@ struct UtcOffset implements Comparable<UtcOffset> {
    *
    * @throws IllegalArgumentException If `totalSeconds` is outside `[-64800, 64800]`.
    */
-  public static UtcOffset ofTotalSeconds(int totalSeconds) {
+  static UtcOffset ofTotalSeconds(int totalSeconds) {
     if (totalSeconds < -64800 || totalSeconds > 64800) {
       throw new IllegalArgumentException("UTC offset out of range: \{totalSeconds}s (expected -64800..64800)");
     }
@@ -748,7 +748,7 @@ struct UtcOffset implements Comparable<UtcOffset> {
 
   /** Creates a `UtcOffset` from whole signed hours (`-18..+18`). */
   @Inline
-  public static UtcOffset ofHours(int hours) {
+  static UtcOffset ofHours(int hours) {
     return ofHoursMinutesSeconds(hours, 0, 0);
   }
 
@@ -757,7 +757,7 @@ struct UtcOffset implements Comparable<UtcOffset> {
    * Both non-zero components must have the same sign (e.g. `ofHoursMinutes(-3, -30)` or `ofHoursMinutes(5, 30)`).
    */
   @Inline
-  public static UtcOffset ofHoursMinutes(int hours, int minutes) {
+  static UtcOffset ofHoursMinutes(int hours, int minutes) {
     return ofHoursMinutesSeconds(hours, minutes, 0);
   }
 
@@ -766,7 +766,7 @@ struct UtcOffset implements Comparable<UtcOffset> {
    *
    * @throws IllegalArgumentException If components are out of range or have conflicting signs.
    */
-  public static UtcOffset ofHoursMinutesSeconds(int hours, int minutes, int seconds) {
+  static UtcOffset ofHoursMinutesSeconds(int hours, int minutes, int seconds) {
     if (hours < -18 || hours > 18) {
       throw new IllegalArgumentException("Invalid UTC offset hours: \{hours}");
     }
@@ -787,26 +787,26 @@ struct UtcOffset implements Comparable<UtcOffset> {
   }
 
   /** Queries the OS for the system's current local UTC offset. */
-  public static UtcOffset local() {
+  static UtcOffset local() {
     return ofTotalSeconds(native_local_utc_offset_seconds());
   }
 
   /** Signed total offset in seconds east of UTC (e.g. `-10800` for `-03:00`). */
-  public int totalSeconds => totalSecs;
+  int totalSeconds => totalSecs;
 
   /** Whether this offset is exactly UTC (`0` seconds). */
-  public boolean isUtc => totalSecs == 0;
+  boolean isUtc => totalSecs == 0;
 
   @Override
   @Inline(InlineMode.ALWAYS)
-  public int compareTo(UtcOffset other) {
+  int compareTo(UtcOffset other) {
     if (totalSecs < other.totalSecs) return -1;
     if (totalSecs > other.totalSecs) return 1;
     return 0;
   }
 
   /** Formats this offset in ISO-8601 format (`"Z"`, `"-03:00"`, `"+05:30"`, or `"+HH:MM:SS"` if seconds != 0). */
-  public string toISO8601String() {
+  string toISO8601String() {
     if (totalSecs == 0) {
       return "Z";
     }
@@ -828,7 +828,7 @@ struct UtcOffset implements Comparable<UtcOffset> {
   }
 
   @Override
-  public string toString() {
+  string toString() {
     return toISO8601String();
   }
 }
@@ -845,7 +845,7 @@ struct DateTime implements Comparable<DateTime> {
   private LocalTime t;
 
   /** Creates a `DateTime` at `1970-01-01T00:00:00`. */
-  public DateTime() {
+  DateTime() {
     this.d = Date();
     this.t = LocalTime.MIDNIGHT;
   }
@@ -857,24 +857,24 @@ struct DateTime implements Comparable<DateTime> {
 
   /** Creates a `DateTime` combining `date` and `time`. */
   @Inline(InlineMode.ALWAYS)
-  public static DateTime of(Date date, LocalTime time) {
+  static DateTime of(Date date, LocalTime time) {
     return DateTime(date, time);
   }
 
   /** Creates a validated `DateTime` from `(year, month, day, hour, minute, second)`. */
   @Inline
-  public static DateTime of(int year, int month, int day, int hour, int minute, int second) {
+  static DateTime of(int year, int month, int day, int hour, int minute, int second) {
     return DateTime(Date.of(year, month, day), LocalTime.of(hour, minute, second, 0));
   }
 
   /** Creates a validated `DateTime` from `(year, month, day, hour, minute, second, nano)`. */
   @Inline
-  public static DateTime of(int year, int month, int day, int hour, int minute, int second, int nano) {
+  static DateTime of(int year, int month, int day, int hour, int minute, int second, int nano) {
     return DateTime(Date.of(year, month, day), LocalTime.of(hour, minute, second, nano));
   }
 
   /** Converts Unix epoch seconds + nanoseconds shifted by `offset` into a civil `DateTime`. */
-  public static DateTime ofEpochSeconds(long epochSeconds, int nanos, UtcOffset offset) {
+  static DateTime ofEpochSeconds(long epochSeconds, int nanos, UtcOffset offset) {
     if (nanos < 0 || nanos > 999999999) {
       throw new IllegalArgumentException("Invalid nanos: \{nanos} (expected 0..999999999)");
     }
@@ -886,92 +886,92 @@ struct DateTime implements Comparable<DateTime> {
   }
 
   /** Returns the current UTC civil `DateTime`. */
-  public static DateTime nowUtc() {
+  static DateTime nowUtc() {
     return SystemTime.now().toUtcDateTime();
   }
 
   /** Returns the current local civil `DateTime` using the OS's current UTC offset. */
-  public static DateTime nowLocal() {
+  static DateTime nowLocal() {
     return SystemTime.now().toLocalDateTime().dateTime;
   }
 
   /** The `Date` component. */
-  public Date date => d;
+  Date date => d;
   /** The `LocalTime` component. */
-  public LocalTime time => t;
+  LocalTime time => t;
   /** Proleptic Gregorian year. */
-  public int year => d.year;
+  int year => d.year;
   /** Numeric month (`1..12`). */
-  public int monthValue => d.monthValue;
+  int monthValue => d.monthValue;
   /** `Month` enum value. */
-  public Month month => d.month;
+  Month month => d.month;
   /** Day of month (`1..31`). */
-  public int day => d.day;
+  int day => d.day;
   /** Hour of day (`0..23`). */
-  public int hour => t.hour;
+  int hour => t.hour;
   /** Minute of hour (`0..59`). */
-  public int minute => t.minute;
+  int minute => t.minute;
   /** Second of minute (`0..59`). */
-  public int second => t.second;
+  int second => t.second;
   /** Nanosecond of second (`0..999_999_999`). */
-  public int nano => t.nano;
+  int nano => t.nano;
   /** ISO-8601 day of the week. */
-  public DayOfWeek dayOfWeek => d.dayOfWeek;
+  DayOfWeek dayOfWeek => d.dayOfWeek;
   /** 1-based day of the year (`1..366`). */
-  public int dayOfYear => d.dayOfYear;
+  int dayOfYear => d.dayOfYear;
 
   /** Returns a new `DateTime` shifted by `days`. */
   @Inline
-  public DateTime plusDays(long days) {
+  DateTime plusDays(long days) {
     return DateTime(d.plusDays(days), t);
   }
 
   /** Returns a new `DateTime` shifted by `weeks`. */
   @Inline
-  public DateTime plusWeeks(long weeks) {
+  DateTime plusWeeks(long weeks) {
     return DateTime(d.plusWeeks(weeks), t);
   }
 
   /** Returns a new `DateTime` shifted by `months` (clamping day if needed). */
   @Inline
-  public DateTime plusMonths(long months) {
+  DateTime plusMonths(long months) {
     return DateTime(d.plusMonths(months), t);
   }
 
   /** Returns a new `DateTime` shifted by `years` (clamping Feb 29 if needed). */
   @Inline
-  public DateTime plusYears(long years) {
+  DateTime plusYears(long years) {
     return DateTime(d.plusYears(years), t);
   }
 
   /** Returns a new `DateTime` shifted forward by `hours` (carrying across day boundaries). */
   @Inline
-  public DateTime plusHours(long hours) {
+  DateTime plusHours(long hours) {
     return plus(Duration.ofHours(hours));
   }
 
   /** Returns a new `DateTime` shifted forward by `minutes` (carrying across day boundaries). */
   @Inline
-  public DateTime plusMinutes(long minutes) {
+  DateTime plusMinutes(long minutes) {
     return plus(Duration.ofMinutes(minutes));
   }
 
   /** Returns a new `DateTime` shifted forward by `seconds` (carrying across day boundaries). */
   @Inline
-  public DateTime plusSeconds(long seconds) {
+  DateTime plusSeconds(long seconds) {
     return plus(Duration.ofSeconds(seconds));
   }
 
   /** Returns a new `DateTime` shifted forward by `nanos` (carrying across day boundaries). */
   @Inline
-  public DateTime plusNanos(long nanos) {
+  DateTime plusNanos(long nanos) {
     return plus(Duration.ofNanos(nanos));
   }
 
   /** Returns a new `DateTime` shifted forward by `delta`. */
-  public DateTime plus(Duration delta) {
+  DateTime plus(Duration delta) {
     long totalNanos = (long) t.nano + (long) delta.subsecNanos;
-    long carrySec = 0l;
+    long carrySec = 0;
     if (totalNanos >= NANOS_PER_SECOND) {
       carrySec = 1l;
       totalNanos -= NANOS_PER_SECOND;
@@ -985,12 +985,12 @@ struct DateTime implements Comparable<DateTime> {
 
   /** Returns a new `DateTime` shifted backward by `delta`. */
   @Inline
-  public DateTime minus(Duration delta) {
+  DateTime minus(Duration delta) {
     return plus(delta.negated());
   }
 
   /** Returns the signed duration from `this` until `other` (`other - this`). */
-  public Duration durationUntil(DateTime other) {
+  Duration durationUntil(DateTime other) {
     long dayDiff = d.daysUntil(other.d);
     long secsDiff = sub_exact(
         add_exact(mul_exact(dayDiff, SECONDS_PER_DAY), (long) other.t.toSecondOfDay()),
@@ -1001,50 +1001,50 @@ struct DateTime implements Comparable<DateTime> {
   }
 
   /** Converts this `DateTime` to Unix epoch seconds assuming it is at `offset`. */
-  public long toEpochSeconds(UtcOffset offset) {
+  long toEpochSeconds(UtcOffset offset) {
     long localSecs = add_exact(mul_exact(d.toEpochDay(), SECONDS_PER_DAY), (long) t.toSecondOfDay());
     return sub_exact(localSecs, (long) offset.totalSeconds);
   }
 
   /** Converts this `DateTime` to a UTC `SystemTime` assuming it is at `offset`. */
   @Inline
-  public SystemTime toSystemTime(UtcOffset offset) {
+  SystemTime toSystemTime(UtcOffset offset) {
     return SystemTime.fromEpochSeconds(toEpochSeconds(offset), (long) t.nano);
   }
 
   /** Associates this `DateTime` with `offset` to produce an `OffsetDateTime`. */
   @Inline(InlineMode.ALWAYS)
-  public OffsetDateTime atOffset(UtcOffset offset) {
+  OffsetDateTime atOffset(UtcOffset offset) {
     return OffsetDateTime.of(*this, offset);
   }
 
   /** Associates this `DateTime` with `UtcOffset.UTC`. */
   @Inline(InlineMode.ALWAYS)
-  public OffsetDateTime atUtc() {
+  OffsetDateTime atUtc() {
     return OffsetDateTime.of(*this, UtcOffset.UTC);
   }
 
   /** Returns `true` if `this` is earlier than `other`. */
   @Inline(InlineMode.ALWAYS)
-  public boolean isBefore(DateTime other) {
+  boolean isBefore(DateTime other) {
     return compareTo(other) < 0;
   }
 
   /** Returns `true` if `this` is later than `other`. */
   @Inline(InlineMode.ALWAYS)
-  public boolean isAfter(DateTime other) {
+  boolean isAfter(DateTime other) {
     return compareTo(other) > 0;
   }
 
   @Override
   @Inline(InlineMode.ALWAYS)
-  public int compareTo(DateTime other) {
+  int compareTo(DateTime other) {
     int cmp = d.compareTo(other.d);
     return cmp != 0 ? cmp : t.compareTo(other.t);
   }
 
   /** Formats this date-time in ISO-8601 format (`"YYYY-MM-DDTHH:MM:SS"`). */
-  public string toISO8601String() {
+  string toISO8601String() {
     StringBuilder sb = new StringBuilder(28ul);
     sb.append(d.toISO8601String());
     sb.append('T');
@@ -1053,7 +1053,7 @@ struct DateTime implements Comparable<DateTime> {
   }
 
   @Override
-  public string toString() {
+  string toString() {
     return toISO8601String();
   }
 }

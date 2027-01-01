@@ -21,7 +21,7 @@ private extern void arc4random_buf(void* buf, ulong nbytes);
   if (buf == null) {
     return false;
   }
-  ulong offset = 0ul;
+  ulong offset = 0;
   while (offset < len) {
     long n = getrandom((void*) (buf + offset), len - offset, 0u32);
     if (n > 0l) {

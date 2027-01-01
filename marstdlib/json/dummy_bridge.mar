@@ -80,7 +80,7 @@ private void json_set_dummy_field(dummy dst, string key, JsonValue val) {
  *
  * @throws JsonException If `value` is `null` or not a JSON object.
  */
-public dummy json_to_dummy(JsonValue value) {
+dummy json_to_dummy(JsonValue value) {
   if (value == null || !value.isObject) {
     throw new JsonException("json_to_dummy requires a JSON object (use json_parse / JSON.parseTree for scalar or array roots)");
   }
@@ -226,7 +226,7 @@ private JsonValue json_from_dummy_guarded(dummy value, ValueHashSet<object> acti
  * Converts any dynamic or static `dummy` into a `JsonValue` object tree
  * (throwing `JsonException` on cyclic references).
  */
-public JsonValue json_from_dummy(dummy value) {
+JsonValue json_from_dummy(dummy value) {
   ValueHashSet<object> active = new ValueHashSet<object>(8ul);
   return json_from_dummy_guarded(value, active);
 }
@@ -239,40 +239,40 @@ public JsonValue json_from_dummy(dummy value) {
  *
  * @since 0.1.7
  */
-public class JsonCodec implements TreeCodec<JsonValue> {
+class JsonCodec implements TreeCodec<JsonValue> {
   private JsonParseOptions parseOpts;
   private ulong prettyIndent;
 
-  public JsonCodec() {
+  JsonCodec() {
     this(JsonParseOptions.strict(), 2ul);
   }
 
-  public JsonCodec(JsonParseOptions options) {
+  JsonCodec(JsonParseOptions options) {
     this(options, 2ul);
   }
 
-  public JsonCodec(JsonParseOptions options, ulong prettyIndent) {
+  JsonCodec(JsonParseOptions options, ulong prettyIndent) {
     this.parseOpts = options;
     this.prettyIndent = prettyIndent == 0ul ? 2ul : prettyIndent;
   }
 
   @Override
-  public string formatName() {
+  string formatName() {
     return "json";
   }
 
   @Override
-  public dummy parse(string text) {
+  dummy parse(string text) {
     return json_to_dummy(json_parse(text, parseOpts));
   }
 
   @Override
-  public JsonValue parseTree(string text) {
+  JsonValue parseTree(string text) {
     return json_parse(text, parseOpts);
   }
 
   @Override
-  public Maybe<JsonValue> tryParseTree(string text) {
+  Maybe<JsonValue> tryParseTree(string text) {
     try {
       return some(json_parse(text, parseOpts));
     } catch (JsonException ignored) {
@@ -281,17 +281,17 @@ public class JsonCodec implements TreeCodec<JsonValue> {
   }
 
   @Override
-  public dummy parse(TextSource source) {
+  dummy parse(TextSource source) {
     return json_to_dummy(json_parse(source, parseOpts));
   }
 
   @Override
-  public JsonValue parseTree(TextSource source) {
+  JsonValue parseTree(TextSource source) {
     return json_parse(source, parseOpts);
   }
 
   @Override
-  public Maybe<JsonValue> tryParseTree(TextSource source) {
+  Maybe<JsonValue> tryParseTree(TextSource source) {
     try {
       return some(json_parse(source, parseOpts));
     } catch (JsonException ignored) {
@@ -300,32 +300,32 @@ public class JsonCodec implements TreeCodec<JsonValue> {
   }
 
   @Override
-  public string stringify(dummy value) {
+  string stringify(dummy value) {
     return json_stringify(json_from_dummy(value));
   }
 
   @Override
-  public string stringifyTree(JsonValue tree) {
+  string stringifyTree(JsonValue tree) {
     return json_stringify(tree);
   }
 
   @Override
-  public string stringifyPretty(dummy value) {
+  string stringifyPretty(dummy value) {
     return json_stringify_pretty(json_from_dummy(value), prettyIndent);
   }
 
   @Override
-  public string stringifyTreePretty(JsonValue tree) {
+  string stringifyTreePretty(JsonValue tree) {
     return json_stringify_pretty(tree, prettyIndent);
   }
 
   @Override
-  public dummy toDummy(JsonValue tree) {
+  dummy toDummy(JsonValue tree) {
     return json_to_dummy(tree);
   }
 
   @Override
-  public JsonValue fromDummy(dummy value) {
+  JsonValue fromDummy(dummy value) {
     return json_from_dummy(value);
   }
 }
@@ -338,29 +338,29 @@ private const JsonCodec DEFAULT_JSON_CODEC = new JsonCodec();
  *
  * @since 0.1.7
  */
-public class JSON {
+class JSON {
   /** Returns the shared default strict RFC 8259 `JsonCodec` (`TreeCodec<JsonValue>`). */
-  public static JsonCodec codec() {
+  static JsonCodec codec() {
     return DEFAULT_JSON_CODEC;
   }
 
   /** Parses a JSON object string directly into a dynamic `dummy`. */
-  public static dummy parse(string text) {
+  static dummy parse(string text) {
     return DEFAULT_JSON_CODEC.parse(text);
   }
 
   /** Parses a JSON object string using custom `JsonParseOptions` into a dynamic `dummy`. */
-  public static dummy parse(string text, JsonParseOptions options) {
+  static dummy parse(string text, JsonParseOptions options) {
     return json_to_dummy(json_parse(text, options));
   }
 
   /** Parses a root JSON array of objects directly into `dummy[]`. */
-  public static dummy[] parseArray(string text) {
+  static dummy[] parseArray(string text) {
     return parseArray(text, JsonParseOptions.strict());
   }
 
   /** Parses a root JSON array of objects with custom options into `dummy[]`. */
-  public static dummy[] parseArray(string text, JsonParseOptions options) {
+  static dummy[] parseArray(string text, JsonParseOptions options) {
     JsonValue root = json_parse(text, options);
     if (!root.isArray) {
       throw new JsonException("JSON.parseArray requires a JSON array at the root");
@@ -374,33 +374,33 @@ public class JSON {
   }
 
   /** Parses any JSON value (scalar, array, or object) into a `JsonValue` tree. */
-  public static JsonValue parseTree(string text) {
+  static JsonValue parseTree(string text) {
     return json_parse(text);
   }
 
-  public static JsonValue parseTree(string text, JsonParseOptions options) {
+  static JsonValue parseTree(string text, JsonParseOptions options) {
     return json_parse(text, options);
   }
 
-  public static Maybe<JsonValue> tryParseTree(string text) {
+  static Maybe<JsonValue> tryParseTree(string text) {
     return json_try_parse(text);
   }
 
   /** Incrementally parses a JSON object from a `TextSource` (`mario.Reader`) into a dynamic `dummy`. */
-  public static dummy parse(TextSource source) {
+  static dummy parse(TextSource source) {
     return DEFAULT_JSON_CODEC.parse(source);
   }
 
-  public static dummy parse(TextSource source, JsonParseOptions options) {
+  static dummy parse(TextSource source, JsonParseOptions options) {
     return json_to_dummy(json_parse(source, options));
   }
 
   /** Incrementally parses a root JSON array of objects from a `TextSource` into `dummy[]`. */
-  public static dummy[] parseArray(TextSource source) {
+  static dummy[] parseArray(TextSource source) {
     return parseArray(source, JsonParseOptions.strict());
   }
 
-  public static dummy[] parseArray(TextSource source, JsonParseOptions options) {
+  static dummy[] parseArray(TextSource source, JsonParseOptions options) {
     JsonValue root = json_parse(source, options);
     if (!root.isArray) {
       throw new JsonException("JSON.parseArray requires a JSON array at the root");
@@ -414,53 +414,53 @@ public class JSON {
   }
 
   /** Incrementally parses any JSON value from a `TextSource` (`mario.Reader`) into a `JsonValue` tree. */
-  public static JsonValue parseTree(TextSource source) {
+  static JsonValue parseTree(TextSource source) {
     return json_parse(source);
   }
 
-  public static JsonValue parseTree(TextSource source, JsonParseOptions options) {
+  static JsonValue parseTree(TextSource source, JsonParseOptions options) {
     return json_parse(source, options);
   }
 
-  public static Maybe<JsonValue> tryParseTree(TextSource source) {
+  static Maybe<JsonValue> tryParseTree(TextSource source) {
     return json_try_parse(source);
   }
 
   /** Serializes a dynamic or static `dummy` into compact RFC 8259 JSON. */
-  public static string stringify(dummy value) {
+  static string stringify(dummy value) {
     return json_stringify(json_from_dummy(value));
   }
 
   /** Serializes a `JsonValue` tree into compact RFC 8259 JSON. */
-  public static string stringify(JsonValue value) {
+  static string stringify(JsonValue value) {
     return json_stringify(value);
   }
 
   /** Serializes a dynamic or static `dummy` into pretty-printed JSON (2 spaces). */
-  public static string stringifyPretty(dummy value) {
+  static string stringifyPretty(dummy value) {
     return json_stringify_pretty(json_from_dummy(value), 2ul);
   }
 
   /** Serializes a dynamic or static `dummy` into pretty-printed JSON (`indentSpaces`). */
-  public static string stringifyPretty(dummy value, ulong indentSpaces) {
+  static string stringifyPretty(dummy value, ulong indentSpaces) {
     return json_stringify_pretty(json_from_dummy(value), indentSpaces);
   }
 
   /** Serializes a `JsonValue` tree into pretty-printed JSON (2 spaces). */
-  public static string stringifyPretty(JsonValue value) {
+  static string stringifyPretty(JsonValue value) {
     return json_stringify_pretty(value, 2ul);
   }
 
   /** Serializes a `JsonValue` tree into pretty-printed JSON (`indentSpaces`). */
-  public static string stringifyPretty(JsonValue value, ulong indentSpaces) {
+  static string stringifyPretty(JsonValue value, ulong indentSpaces) {
     return json_stringify_pretty(value, indentSpaces);
   }
 
-  public static dummy toDummy(JsonValue value) {
+  static dummy toDummy(JsonValue value) {
     return json_to_dummy(value);
   }
 
-  public static JsonValue fromDummy(dummy value) {
+  static JsonValue fromDummy(dummy value) {
     return json_from_dummy(value);
   }
 }

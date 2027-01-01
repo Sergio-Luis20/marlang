@@ -22,19 +22,19 @@ internal class ArrayListIterator<T> implements Iterator<T> {
   }
 
   @Override
-  public boolean hasNext() {
+  boolean hasNext() {
     checkForComodification();
     return cursor < list.size();
   }
 
   @UnsafeCall
   @Override
-  public boolean hasNext() {
+  boolean hasNext() {
     return cursor < list.size();
   }
 
   @Override
-  public T next() {
+  T next() {
     checkForComodification();
     if (cursor >= list.size()) {
       throw new NoSuchElementException("ArrayList iterator exhausted");
@@ -48,7 +48,7 @@ internal class ArrayListIterator<T> implements Iterator<T> {
 
   @UnsafeCall
   @Override
-  public T next() {
+  T next() {
     if (cursor >= list.size()) {
       throw new NoSuchElementException("ArrayList iterator exhausted");
     }
@@ -60,7 +60,7 @@ internal class ArrayListIterator<T> implements Iterator<T> {
   }
 
   @Override
-  public void remove() {
+  void remove() {
     checkForComodification();
     if (!canRemove) {
       throw new IllegalStateException("Cannot call remove() before next() or twice for the same element");
@@ -73,7 +73,7 @@ internal class ArrayListIterator<T> implements Iterator<T> {
 
   @UnsafeCall
   @Override
-  public void remove() {
+  void remove() {
     if (!canRemove) {
       throw new IllegalStateException("Cannot call remove() before next() or twice for the same element");
     }
@@ -99,7 +99,7 @@ internal class ArrayListIterator<T> implements Iterator<T> {
  */
 class ArrayList<T> implements List<T>, Cloneable {
   /** Default initial capacity allocated on first growth. */
-  public static const ulong DEFAULT_INITIAL_CAPACITY = 10ul;
+  static const ulong DEFAULT_INITIAL_CAPACITY = 10;
 
   private T[] data;
   private ulong count;
@@ -107,13 +107,13 @@ class ArrayList<T> implements List<T>, Cloneable {
   internal ulong modCount;
 
   /** Number of elements currently in this list. */
-  public ulong length => count;
+  ulong length => count;
 
   /** Allocated capacity of the internal backing array. */
-  public ulong capacity => data.length;
+  ulong capacity => data.length;
 
   /** Creates an empty `ArrayList<T>` with lazy allocation (capacity 0 until first insertion). */
-  public ArrayList() {
+  ArrayList() {
     this.data = new T[0];
     this.count = 0;
     this.modCount = 0ul;
@@ -122,14 +122,14 @@ class ArrayList<T> implements List<T>, Cloneable {
   /**
    * Creates an empty `ArrayList<T>` with pre-allocated capacity `initialCapacity`.
    */
-  public ArrayList(ulong initialCapacity) {
+  ArrayList(ulong initialCapacity) {
     this.data = new T[initialCapacity];
     this.count = 0;
     this.modCount = 0ul;
   }
 
   /** Creates an `ArrayList<T>` initialized with a copy of all elements in `items`. */
-  public ArrayList(T[] items) {
+  ArrayList(T[] items) {
     this.data = new T[items.length];
     for (ulong i = 0; i < items.length; i++) {
       this.data[i] = items[i];
@@ -139,7 +139,7 @@ class ArrayList<T> implements List<T>, Cloneable {
   }
 
   /** Creates an `ArrayList<T>` initialized with a copy of all elements in `items`. */
-  public ArrayList(Slice<T> items) {
+  ArrayList(Slice<T> items) {
     this.data = new T[items.length];
     for (ulong i = 0; i < items.length; i++) {
       this.data[i] = items[i];
@@ -152,7 +152,7 @@ class ArrayList<T> implements List<T>, Cloneable {
    * Ensures the backing array can store at least `minCapacity` elements without reallocating.
    * Uses a 1.5x growth factor (`oldCap + (oldCap >> 1)`) for allocator-friendly memory reuse.
    */
-  public void ensureCapacity(ulong minCapacity) {
+  void ensureCapacity(ulong minCapacity) {
     if (minCapacity <= data.length) {
       return;
     }
@@ -175,7 +175,7 @@ class ArrayList<T> implements List<T>, Cloneable {
   }
 
   /** Shrinks the internal backing array to exactly `size()` elements. */
-  public void trimToSize() {
+  void trimToSize() {
     if (count == data.length) {
       return;
     }
@@ -185,12 +185,12 @@ class ArrayList<T> implements List<T>, Cloneable {
   }
 
   @Override
-  public ulong size() {
+  ulong size() {
     return count;
   }
 
   @Override
-  public boolean isEmpty() {
+  boolean isEmpty() {
     return count == 0;
   }
 
@@ -200,7 +200,7 @@ class ArrayList<T> implements List<T>, Cloneable {
    * @throws IndexOutOfBoundsException If `index >= size()`.
    */
   @Override
-  public T get(ulong index) {
+  T get(ulong index) {
     if (index >= count) {
       throw new IndexOutOfBoundsException("Index \{index} out of bounds for ArrayList of size \{count}");
     }
@@ -209,7 +209,7 @@ class ArrayList<T> implements List<T>, Cloneable {
 
   @UnsafeCall
   @Override
-  public T get(ulong index) {
+  T get(ulong index) {
     return data[index];
   }
 
@@ -219,7 +219,7 @@ class ArrayList<T> implements List<T>, Cloneable {
    * @throws IndexOutOfBoundsException If `index >= size()`.
    */
   @Override
-  public void set(ulong index, T value) {
+  void set(ulong index, T value) {
     if (index >= count) {
       throw new IndexOutOfBoundsException("Index \{index} out of bounds for ArrayList of size \{count}");
     }
@@ -228,12 +228,12 @@ class ArrayList<T> implements List<T>, Cloneable {
 
   @UnsafeCall
   @Override
-  public void set(ulong index, T value) {
+  void set(ulong index, T value) {
     data[index] = value;
   }
 
   /** Returns the first element, or throws `NoSuchElementException` if empty. */
-  public T first() {
+  T first() {
     if (count == 0) {
       throw new NoSuchElementException("ArrayList is empty");
     }
@@ -241,7 +241,7 @@ class ArrayList<T> implements List<T>, Cloneable {
   }
 
   /** Returns the last element, or throws `NoSuchElementException` if empty. */
-  public T last() {
+  T last() {
     if (count == 0) {
       throw new NoSuchElementException("ArrayList is empty");
     }
@@ -249,18 +249,18 @@ class ArrayList<T> implements List<T>, Cloneable {
   }
 
   /** Returns the first element wrapped in `Maybe<T>`, or `Maybe.none()` if empty. */
-  public Maybe<T> tryFirst() {
+  Maybe<T> tryFirst() {
     return count == 0 ? Maybe<T>() : Maybe<T>(data[0]);
   }
 
   /** Returns the last element wrapped in `Maybe<T>`, or `Maybe.none()` if empty. */
-  public Maybe<T> tryLast() {
+  Maybe<T> tryLast() {
     return count == 0 ? Maybe<T>() : Maybe<T>(data[count - 1]);
   }
 
   /** Appends `value` to the end of this list. */
   @Override
-  public boolean add(T value) {
+  boolean add(T value) {
     if (count == ulong.MAX_VALUE) {
       throw new AllocationException("ArrayList capacity overflow");
     }
@@ -272,7 +272,7 @@ class ArrayList<T> implements List<T>, Cloneable {
   }
 
   /** Appends all elements from `items` to the end of this list. */
-  public void addAll(T[] items) {
+  void addAll(T[] items) {
     if (items.length == 0) {
       return;
     }
@@ -288,7 +288,7 @@ class ArrayList<T> implements List<T>, Cloneable {
   }
 
   /** Appends all elements from a slice view to the end of this list. */
-  public void addAll(Slice<T> items) {
+  void addAll(Slice<T> items) {
     if (items.length == 0) {
       return;
     }
@@ -304,7 +304,7 @@ class ArrayList<T> implements List<T>, Cloneable {
   }
 
   /** Appends all elements yielded by `other` to the end of this list. */
-  public void addAll(ReadOnlyIterable<T> other) {
+  void addAll(ReadOnlyIterable<T> other) {
     if (other == null) {
       throw new NullPointerException("other must not be null.");
     }
@@ -320,7 +320,7 @@ class ArrayList<T> implements List<T>, Cloneable {
    * @throws IndexOutOfBoundsException If `index > size()`.
    */
   @Override
-  public void insert(ulong index, T value) {
+  void insert(ulong index, T value) {
     if (index > count) {
       throw new IndexOutOfBoundsException("Insert index \{index} out of bounds for ArrayList of size \{count}");
     }
@@ -340,7 +340,7 @@ class ArrayList<T> implements List<T>, Cloneable {
    * @throws IndexOutOfBoundsException If `index >= size()`.
    */
   @Override
-  public T removeAt(ulong index) {
+  T removeAt(ulong index) {
     if (index >= count) {
       throw new IndexOutOfBoundsException("Index \{index} out of bounds for ArrayList of size \{count}");
     }
@@ -357,7 +357,7 @@ class ArrayList<T> implements List<T>, Cloneable {
    *
    * @throws NoSuchElementException If the list is empty.
    */
-  public T removeLast() {
+  T removeLast() {
     if (count == 0) {
       throw new NoSuchElementException("ArrayList is empty");
     }
@@ -374,7 +374,7 @@ class ArrayList<T> implements List<T>, Cloneable {
    *
    * @throws IndexOutOfBoundsException If `index >= size()`.
    */
-  public T swapRemove(ulong index) {
+  T swapRemove(ulong index) {
     if (index >= count) {
       throw new IndexOutOfBoundsException("Index \{index} out of bounds for ArrayList of size \{count}");
     }
@@ -389,7 +389,7 @@ class ArrayList<T> implements List<T>, Cloneable {
   }
 
   @Override
-  public boolean remove(T value) {
+  boolean remove(T value) {
     ulong? idx = indexOf(value);
     if (idx == null) {
       return false;
@@ -404,7 +404,7 @@ class ArrayList<T> implements List<T>, Cloneable {
    * @return Number of elements removed.
    * @throws ConcurrentModificationException If `predicate` structurally modifies this list.
    */
-  public ulong removeIf(Predicate<T> predicate) {
+  ulong removeIf(Predicate<T> predicate) {
     if (predicate == null) {
       throw new NullPointerException("predicate must not be null.");
     }
@@ -435,7 +435,7 @@ class ArrayList<T> implements List<T>, Cloneable {
   }
 
   @Override
-  public ulong? indexOf(T value) {
+  ulong? indexOf(T value) {
     for (ulong i = 0; i < count; i++) {
       if (data[i] == value) {
         return i;
@@ -445,7 +445,7 @@ class ArrayList<T> implements List<T>, Cloneable {
   }
 
   @Override
-  public ulong? lastIndexOf(T value) {
+  ulong? lastIndexOf(T value) {
     ulong i = count;
     while (i > 0) {
       i--;
@@ -457,12 +457,12 @@ class ArrayList<T> implements List<T>, Cloneable {
   }
 
   @Override
-  public boolean contains(T value) {
+  boolean contains(T value) {
     return indexOf(value) != null;
   }
 
   /** Swaps the elements at indices `i` and `j`. */
-  public void swapAt(ulong i, ulong j) {
+  void swapAt(ulong i, ulong j) {
     if (i >= count || j >= count) {
       throw new IndexOutOfBoundsException("Swap indices (\{i}, \{j}) out of bounds for ArrayList of size \{count}");
     }
@@ -476,7 +476,7 @@ class ArrayList<T> implements List<T>, Cloneable {
   }
 
   /** Reverses all elements of this list in place. */
-  public void reverse() {
+  void reverse() {
     if (count <= 1) {
       return;
     }
@@ -498,7 +498,7 @@ class ArrayList<T> implements List<T>, Cloneable {
    * @throws IndexOutOfBoundsException If `start > end` or `end > size()`.
    */
   @Override
-  public ArrayList<T> slice(ulong start, ulong end) {
+  ArrayList<T> slice(ulong start, ulong end) {
     if (start > end || end > count) {
       throw new IndexOutOfBoundsException("Slice range [\{start}, \{end}) out of bounds for ArrayList of size \{count}");
     }
@@ -513,7 +513,7 @@ class ArrayList<T> implements List<T>, Cloneable {
 
   /** Removes all elements, clearing slots so ARC releases any managed references immediately. */
   @Override
-  public void clear() {
+  void clear() {
     for (ulong i = 0; i < count; i++) {
       data[i] = zeroSlot;
     }
@@ -522,13 +522,13 @@ class ArrayList<T> implements List<T>, Cloneable {
   }
 
   /** Returns a zero-copy `Slice<T>` view over the active elements (`0..size()`). */
-  public Slice<T> toSlice() {
+  Slice<T> toSlice() {
     return data[0..count];
   }
 
   /** Materializes all elements into a freshly allocated `T[]` array. */
   @Override
-  public T[] toArray() {
+  T[] toArray() {
     T[] out = new T[count];
     for (ulong i = 0; i < count; i++) {
       out[i] = data[i];
@@ -538,17 +538,17 @@ class ArrayList<T> implements List<T>, Cloneable {
 
   /** Returns a shallow copy of this `ArrayList<T>`. */
   @Override
-  public ArrayList<T> clone() {
+  ArrayList<T> clone() {
     return slice(0ul, count);
   }
 
   @Override
-  public Iterator<T> iterator() {
+  Iterator<T> iterator() {
     return new ArrayListIterator<T>(this);
   }
 
   @Override
-  public void forEach(Consumer<T> action) {
+  void forEach(Consumer<T> action) {
     if (action == null) {
       throw new NullPointerException("action must not be null.");
     }
@@ -567,7 +567,7 @@ class ArrayList<T> implements List<T>, Cloneable {
 
   @UnsafeCall
   @Override
-  public void forEach(Consumer<T> action) {
+  void forEach(Consumer<T> action) {
     if (action == null) {
       throw new NullPointerException("action must not be null.");
     }

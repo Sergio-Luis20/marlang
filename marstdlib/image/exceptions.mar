@@ -1,0 +1,12 @@
+import parent image;
+
+/**
+ * Thrown when image creation, pixel format validation, or codec encoding/decoding fails.
+ *
+ * @since 0.1.7
+ */
+class ImageException extends IOException {
+  ImageException(string message) {
+    super(message);
+  }
+}

@@ -40,17 +40,17 @@ internal class ThreadState implements ExecutionContext {
   }
 
   @Override
-  public ulong executionTaskId() {
+  ulong executionTaskId() {
     return taskId;
   }
 
   @Override
-  public string executionName() {
+  string executionName() {
     return nameVal;
   }
 
   @Override
-  public synchronized void addExitHook(Runnable hook) {
+  synchronized void addExitHook(Runnable hook) {
     exitHooks.add(hook);
   }
 
@@ -60,7 +60,7 @@ internal class ThreadState implements ExecutionContext {
       hooks = exitHooks.toArray();
       exitHooks.clear();
     }
-    for (ulong i = 0ul; i < hooks.length; i++) {
+    for (ulong i = 0; i < hooks.length; i++) {
       try {
         hooks[i].run();
       } catch (Throwable ignored) {
@@ -69,13 +69,13 @@ internal class ThreadState implements ExecutionContext {
   }
 
   @Override
-  public synchronized void registerAmbient(AmbientCarrier carrier) {
+  synchronized void registerAmbient(AmbientCarrier carrier) {
     activeAmbients.add(carrier);
   }
 
   @Override
-  public synchronized void unregisterAmbient(AmbientCarrier carrier) {
-    for (ulong i = 0ul; i < activeAmbients.size(); i++) {
+  synchronized void unregisterAmbient(AmbientCarrier carrier) {
+    for (ulong i = 0; i < activeAmbients.size(); i++) {
       if (activeAmbients[i] === carrier) {
         activeAmbients.removeAt(i);
         return;
@@ -84,7 +84,7 @@ internal class ThreadState implements ExecutionContext {
   }
 
   @Override
-  public AmbientSnapshot[] captureAmbientsForChild(ulong parentTid) {
+  AmbientSnapshot[] captureAmbientsForChild(ulong parentTid) {
     AmbientCarrier[] carriers;
     synchronized (this) {
       if (activeAmbients.isEmpty()) {
@@ -93,7 +93,7 @@ internal class ThreadState implements ExecutionContext {
       carriers = activeAmbients.toArray();
     }
     ArrayList<AmbientSnapshot> snaps = new ArrayList<AmbientSnapshot>(carriers.length);
-    for (ulong i = 0ul; i < carriers.length; i++) {
+    for (ulong i = 0; i < carriers.length; i++) {
       AmbientSnapshot snap = carriers[i].capture(parentTid);
       if (snap != null) {
         snaps.add(snap);
@@ -117,7 +117,7 @@ internal class ThreadState implements ExecutionContext {
   }
 
   internal void disposeWakeEvent() {
-    long h = 0l;
+    long h = 0;
     synchronized (this) {
       h = wakeEvent;
       wakeEvent = 0l;
@@ -198,7 +198,7 @@ internal ExecutionContext current_execution_ctx() {
  *
  * @return `true` if the operation succeeded or matched, `false` otherwise.
  */
-public boolean is_in_fiber() {
+boolean is_in_fiber() {
   return current_fiber_state() != null;
 }
 
@@ -207,7 +207,7 @@ public boolean is_in_fiber() {
  *
  * @return The resulting `ulong` value.
  */
-public ulong current_thread_id() {
+ulong current_thread_id() {
   return native_thread_current_id();
 }
 
@@ -218,7 +218,7 @@ public ulong current_thread_id() {
  *
  * @return The resulting `ulong` value.
  */
-public ulong current_task_id() {
+ulong current_task_id() {
   ThreadState ts = current_thread_state();
   if (ts.activeFiber != null) {
     return ts.activeFiber.taskId;
@@ -231,7 +231,7 @@ public ulong current_task_id() {
  *
  * @return The resulting `string` value.
  */
-public string current_thread_name() {
+string current_thread_name() {
   return current_execution_ctx().executionName();
 }
 
@@ -240,7 +240,7 @@ public string current_thread_name() {
  *
  * @return `true` if the operation succeeded or matched, `false` otherwise.
  */
-public boolean is_interrupted() {
+boolean is_interrupted() {
   FiberState f = current_fiber_state();
   if (f != null) {
     return f.interruptedFlag.load();
@@ -252,7 +252,7 @@ public boolean is_interrupted() {
  * Checks whether the calling fiber or OS thread has been interrupted; if so,
  * clears the interrupt status and **immediately throws `InterruptedException`**.
  */
-public void check_interrupted() {
+void check_interrupted() {
   FiberState f = current_fiber_state();
   if (f != null) {
     f.checkAndClearInterrupt();
@@ -262,7 +262,7 @@ public void check_interrupted() {
 }
 
 /** Cooperatively yields the current fiber (if inside a fiber) or yields the OS thread time slice. */
-public void yield_now() {
+void yield_now() {
   FiberState f = current_fiber_state();
   if (f != null) {
     f.yieldCooperative();
@@ -281,7 +281,7 @@ public void yield_now() {
  * @throws InterruptedException If the thread is interrupted before or during sleep.
  * @param duration Duration value.
  */
-public void sleep(Duration duration) {
+void sleep(Duration duration) {
   FiberState activeF = current_fiber_state();
   if (activeF != null) {
     activeF.sleepDuration(duration);
@@ -313,7 +313,7 @@ public void sleep(Duration duration) {
  *
  * @param millis Duration in milliseconds.
  */
-public void sleep_millis(long millis) {
+void sleep_millis(long millis) {
   sleep(Duration.ofMillis(millis));
 }
 
@@ -327,7 +327,7 @@ public void sleep_millis(long millis) {
  * @return The resulting `long` value.
  * @since 0.1.6
  */
-public long current_thread_wake_handle() {
+long current_thread_wake_handle() {
   return native_event_wait_handle(current_thread_state().wakeEvent);
 }
 
@@ -341,7 +341,7 @@ public long current_thread_wake_handle() {
  * @return `true` if the operation succeeded or matched, `false` otherwise.
  * @since 0.1.6
  */
-public boolean wait_interruptible_millis(long millis) {
+boolean wait_interruptible_millis(long millis) {
   ThreadState st = current_thread_state();
   st.checkAndClearInterrupt();
   if (millis <= 0l) {
@@ -391,7 +391,7 @@ internal void mar_thread_entry(ulong slotId) {
   register_thread_state(tid, slot.state);
   AmbientSnapshot[] inherited = slot.state.inheritedAmbients;
   ulong myTaskId = slot.state.taskId;
-  for (ulong i = 0ul; i < inherited.length; i++) {
+  for (ulong i = 0; i < inherited.length; i++) {
     inherited[i].installOn(myTaskId, slot.state);
   }
   try {
@@ -423,7 +423,7 @@ internal void mar_thread_entry(ulong slotId) {
  * @see ThreadScope
  * @since 0.1.6
  */
-public class JoinHandle<T> {
+class JoinHandle<T> {
   internal long osHandle;
   private ThreadState state;
   private boolean joinedOrDetached;
@@ -438,20 +438,20 @@ public class JoinHandle<T> {
   }
 
   /** Name assigned to this thread. */
-  public string name => state.nameVal;
+  string name => state.nameVal;
 
   /** OS thread identifier (`0` if the thread has not finished registering yet). */
-  public ulong threadId => state.osThreadId;
+  ulong threadId => state.osThreadId;
 
   /** Whether this thread has finished executing. */
-  public boolean isFinished => state.finishedFlag.load();
+  boolean isFinished => state.finishedFlag.load();
 
   /**
    * Interrupts this thread, waking it immediately from any `sleep`, `join`,
    * synchronization primitive, or interruptible I/O call so it throws
    * `InterruptedException`.
    */
-  public void interrupt() {
+  void interrupt() {
     state.interrupt();
   }
 
@@ -462,7 +462,7 @@ public class JoinHandle<T> {
    * @throws Throwable Re-throws any uncaught exception thrown by the child thread.
    * @return The resulting `T` value.
    */
-  public T join() {
+  T join() {
     state.doneSignal.wait();
     synchronized (this) {
       if (!joinedOrDetached && osHandle != 0l) {
@@ -484,7 +484,7 @@ public class JoinHandle<T> {
    * @param timeout Maximum duration to wait before timing out.
    * @return A `Maybe<T>` containing the result if present, or `Maybe.none()` otherwise.
    */
-  public Maybe<T> joinTimeout(Duration timeout) {
+  Maybe<T> joinTimeout(Duration timeout) {
     if (!state.doneSignal.waitTimeout(timeout)) {
       return Maybe<T>.none();
     }
@@ -492,7 +492,7 @@ public class JoinHandle<T> {
   }
 
   /** Detaches the underlying OS thread handle so its resources are reclaimed automatically on exit. */
-  public synchronized void detach() {
+  synchronized void detach() {
     if (!joinedOrDetached && osHandle != 0l) {
       native_thread_detach(osHandle);
       osHandle = 0l;
@@ -509,7 +509,7 @@ public class JoinHandle<T> {
  * @return The resulting `JoinHandle<T>` value.
  * @throws NullPointerException If task must not be null.
  */
-public <T> JoinHandle<T> spawn_named(string name, Supplier<T> task) {
+<T> JoinHandle<T> spawn_named(string name, Supplier<T> task) {
   if (task == null) throw new NullPointerException("task must not be null.");
   ExecutionContext parentCtx = current_execution_ctx();
   ThreadState st = new ThreadState(name);
@@ -542,7 +542,7 @@ public <T> JoinHandle<T> spawn_named(string name, Supplier<T> task) {
  * @param task Task to schedule or execute.
  * @return The resulting `JoinHandle<T>` value.
  */
-public <T> JoinHandle<T> spawn(Supplier<T> task) {
+<T> JoinHandle<T> spawn(Supplier<T> task) {
   return spawn_named("mar-worker", task);
 }
 
@@ -553,7 +553,7 @@ public <T> JoinHandle<T> spawn(Supplier<T> task) {
  * @return The resulting `JoinHandle<boolean>` value.
  * @throws NullPointerException If task must not be null.
  */
-public JoinHandle<boolean> spawn_run(Runnable task) {
+JoinHandle<boolean> spawn_run(Runnable task) {
   if (task == null) throw new NullPointerException("task must not be null.");
   return spawn_named<boolean>("mar-worker", () -> {
     task.run();
@@ -569,7 +569,7 @@ public JoinHandle<boolean> spawn_run(Runnable task) {
  * @return The resulting `JoinHandle<boolean>` value.
  * @throws NullPointerException If task must not be null.
  */
-public JoinHandle<boolean> spawn_run(string name, Runnable task) {
+JoinHandle<boolean> spawn_run(string name, Runnable task) {
   if (task == null) throw new NullPointerException("task must not be null.");
   return spawn_named<boolean>(name, () -> {
     task.run();

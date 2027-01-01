@@ -9,17 +9,17 @@ internal const int NET_ERR_RESET      = 5;
 internal const int NET_ERR_OTHER      = 6;
 
 internal struct NativeAcceptResult {
-  public long handle;
-  public SocketAddr peer;
-  public boolean hasResult;
+  long handle;
+  SocketAddr peer;
+  boolean hasResult;
 
-  public NativeAcceptResult() {
+  NativeAcceptResult() {
     this.handle = -1;
     this.peer = SocketAddr();
     this.hasResult = false;
   }
 
-  public NativeAcceptResult(long handle, SocketAddr peer, boolean hasResult) {
+  NativeAcceptResult(long handle, SocketAddr peer, boolean hasResult) {
     this.handle = handle;
     this.peer = peer;
     this.hasResult = hasResult;
@@ -27,32 +27,32 @@ internal struct NativeAcceptResult {
 }
 
 internal struct NativeUdpRecv {
-  public ulong bytesRead;
-  public SocketAddr sender;
+  ulong bytesRead;
+  SocketAddr sender;
 
-  public NativeUdpRecv() {
+  NativeUdpRecv() {
     this.bytesRead = 0;
     this.sender = SocketAddr();
   }
 
-  public NativeUdpRecv(ulong bytesRead, SocketAddr sender) {
+  NativeUdpRecv(ulong bytesRead, SocketAddr sender) {
     this.bytesRead = bytesRead;
     this.sender = sender;
   }
 }
 
 internal struct NativeTryUdpRecv {
-  public boolean hasResult;
-  public ulong bytesRead;
-  public SocketAddr sender;
+  boolean hasResult;
+  ulong bytesRead;
+  SocketAddr sender;
 
-  public NativeTryUdpRecv() {
+  NativeTryUdpRecv() {
     this.hasResult = false;
     this.bytesRead = 0;
     this.sender = SocketAddr();
   }
 
-  public NativeTryUdpRecv(boolean hasResult, ulong bytesRead, SocketAddr sender) {
+  NativeTryUdpRecv(boolean hasResult, ulong bytesRead, SocketAddr sender) {
     this.hasResult = hasResult;
     this.bytesRead = bytesRead;
     this.sender = sender;
@@ -60,15 +60,15 @@ internal struct NativeTryUdpRecv {
 }
 
 internal struct NativeTryBytes {
-  public boolean hasResult;
-  public ulong count;
+  boolean hasResult;
+  ulong count;
 
-  public NativeTryBytes() {
+  NativeTryBytes() {
     this.hasResult = false;
     this.count = 0ul;
   }
 
-  public NativeTryBytes(boolean hasResult, ulong count) {
+  NativeTryBytes(boolean hasResult, ulong count) {
     this.hasResult = hasResult;
     this.count = count;
   }

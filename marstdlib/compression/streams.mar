@@ -11,21 +11,21 @@ import parent compression;
  * @see deflate
  * @since 0.1.6
  */
-public class DeflateOutputStream extends OutputStream {
+class DeflateOutputStream extends OutputStream {
   private OutputStream target;
   private StreamingDeflater deflater;
   private boolean closeUnderlying;
   private boolean finished;
 
   /** Whether the compressed payload has already been finalized and written. */
-  public boolean isFinished => finished;
+  boolean isFinished => finished;
 
   /**
    * Creates a `DeflateOutputStream` using `CompressionLevel.DEFAULT` and closing `out` on `close()`.
    *
    * @param out Destination stream receiving raw DEFLATE bytes.
    */
-  public DeflateOutputStream(OutputStream out) {
+  DeflateOutputStream(OutputStream out) {
     this(out, CompressionLevel.DEFAULT, true);
   }
 
@@ -35,7 +35,7 @@ public class DeflateOutputStream extends OutputStream {
    * @param out Destination stream receiving raw DEFLATE bytes.
    * @param level Compression level.
    */
-  public DeflateOutputStream(OutputStream out, CompressionLevel level) {
+  DeflateOutputStream(OutputStream out, CompressionLevel level) {
     this(out, level, true);
   }
 
@@ -47,7 +47,7 @@ public class DeflateOutputStream extends OutputStream {
    * @param closeUnderlying Whether `close()` also closes `out`.
    * @throws IllegalArgumentException If `out` is `null`.
    */
-  public DeflateOutputStream(OutputStream out, CompressionLevel level, boolean closeUnderlying) {
+  DeflateOutputStream(OutputStream out, CompressionLevel level, boolean closeUnderlying) {
     super(-1);
     this.ownsFd = false;
     if (out == null) {
@@ -67,7 +67,7 @@ public class DeflateOutputStream extends OutputStream {
   }
 
   @Override
-  public synchronized ulong write(const byte* ptr, ulong offset, ulong length) {
+  synchronized ulong write(const byte* ptr, ulong offset, ulong length) {
     ensureOpen();
     if (finished) {
       throw new IOException("DeflateOutputStream has already been finished");
@@ -83,7 +83,7 @@ public class DeflateOutputStream extends OutputStream {
   }
 
   @Override
-  public synchronized void writeByte(ubyte value) {
+  synchronized void writeByte(ubyte value) {
     ensureOpen();
     if (finished) {
       throw new IOException("DeflateOutputStream has already been finished");
@@ -96,7 +96,7 @@ public class DeflateOutputStream extends OutputStream {
    * Finalizes the raw DEFLATE stream, writes any remaining blocks to the
    * underlying `OutputStream`, and flushes it without closing it. Idempotent.
    */
-  public synchronized void finish() {
+  synchronized void finish() {
     ensureOpen();
     if (finished) {
       return;
@@ -107,13 +107,13 @@ public class DeflateOutputStream extends OutputStream {
   }
 
   @Override
-  public synchronized void flush() {
+  synchronized void flush() {
     ensureOpen();
     target.flush();
   }
 
   @Override
-  public synchronized void close() {
+  synchronized void close() {
     if (closed) {
       return;
     }
@@ -138,7 +138,7 @@ public class DeflateOutputStream extends OutputStream {
  * @see inflate
  * @since 0.1.6
  */
-public class DeflateInputStream extends InputStream {
+class DeflateInputStream extends InputStream {
   private InputStream source;
   private StreamingInflater inflater;
   private boolean closeUnderlying;
@@ -148,7 +148,7 @@ public class DeflateInputStream extends InputStream {
    *
    * @param in Underlying compressed input stream.
    */
-  public DeflateInputStream(InputStream in) {
+  DeflateInputStream(InputStream in) {
     this(in, 0ul, true);
   }
 
@@ -158,7 +158,7 @@ public class DeflateInputStream extends InputStream {
    * @param in Underlying compressed input stream.
    * @param maxOutputBytes Maximum allowed decompressed output size (`0` = unlimited).
    */
-  public DeflateInputStream(InputStream in, ulong maxOutputBytes) {
+  DeflateInputStream(InputStream in, ulong maxOutputBytes) {
     this(in, maxOutputBytes, true);
   }
 
@@ -170,7 +170,7 @@ public class DeflateInputStream extends InputStream {
    * @param closeUnderlying Whether `close()` also closes `in`.
    * @throws IllegalArgumentException If `in` is `null`.
    */
-  public DeflateInputStream(InputStream in, ulong maxOutputBytes, boolean closeUnderlying) {
+  DeflateInputStream(InputStream in, ulong maxOutputBytes, boolean closeUnderlying) {
     super(-1);
     this.ownsFd = false;
     if (in == null) {
@@ -193,7 +193,7 @@ public class DeflateInputStream extends InputStream {
    * decompressed bytes may still be produced (non-blocking; never reads eagerly).
    */
   @Override
-  public ulong available {
+  ulong available {
     get {
       ensureOpen();
       return inflater.isDone ? 0ul : 1ul;
@@ -201,7 +201,7 @@ public class DeflateInputStream extends InputStream {
   }
 
   @Override
-  public synchronized ulong read(byte* ptr, ulong offset, ulong length) {
+  synchronized ulong read(byte* ptr, ulong offset, ulong length) {
     ensureOpen();
     if (length == 0ul) {
       return 0ul;
@@ -213,9 +213,9 @@ public class DeflateInputStream extends InputStream {
   }
 
   @Override
-  public synchronized ubyte? readByte() {
+  synchronized ubyte? readByte() {
     ensureOpen();
-    ubyte b = 0u8;
+    ubyte b = 0;
     ulong n = inflater.readInto(&b, 1ul);
     if (n == 0ul) {
       return null;
@@ -224,7 +224,7 @@ public class DeflateInputStream extends InputStream {
   }
 
   @Override
-  public synchronized void close() {
+  synchronized void close() {
     if (closed) {
       return;
     }
@@ -246,7 +246,7 @@ public class DeflateInputStream extends InputStream {
  * @see zlib_compress
  * @since 0.1.6
  */
-public class ZlibOutputStream extends OutputStream {
+class ZlibOutputStream extends OutputStream {
   private OutputStream target;
   private StreamingDeflater deflater;
   private Adler32 adler;
@@ -256,14 +256,14 @@ public class ZlibOutputStream extends OutputStream {
   private boolean finished;
 
   /** Whether the Zlib stream has already been finalized and written. */
-  public boolean isFinished => finished;
+  boolean isFinished => finished;
 
   /**
    * Creates a `ZlibOutputStream` with `CompressionLevel.DEFAULT` and closing `out` on `close()`.
    *
    * @param out Destination output stream.
    */
-  public ZlibOutputStream(OutputStream out) {
+  ZlibOutputStream(OutputStream out) {
     this(out, CompressionLevel.DEFAULT, true);
   }
 
@@ -273,7 +273,7 @@ public class ZlibOutputStream extends OutputStream {
    * @param out Destination output stream.
    * @param level Compression level.
    */
-  public ZlibOutputStream(OutputStream out, CompressionLevel level) {
+  ZlibOutputStream(OutputStream out, CompressionLevel level) {
     this(out, level, true);
   }
 
@@ -285,7 +285,7 @@ public class ZlibOutputStream extends OutputStream {
    * @param closeUnderlying Whether `close()` also closes `out`.
    * @throws IllegalArgumentException If `out` is `null`.
    */
-  public ZlibOutputStream(OutputStream out, CompressionLevel level, boolean closeUnderlying) {
+  ZlibOutputStream(OutputStream out, CompressionLevel level, boolean closeUnderlying) {
     super(-1);
     this.ownsFd = false;
     if (out == null) {
@@ -312,7 +312,7 @@ public class ZlibOutputStream extends OutputStream {
       return;
     }
     headerWritten = true;
-    uint cmf = 0x78u32;
+    uint cmf = 0x78;
     int lv = level.value();
     uint flevel = lv <= 1 ? 0u32 : (lv <= 3 ? 1u32 : (lv <= 6 ? 2u32 : 3u32));
     uint flg = flevel << 6u32;
@@ -326,7 +326,7 @@ public class ZlibOutputStream extends OutputStream {
   }
 
   @Override
-  public synchronized ulong write(const byte* ptr, ulong offset, ulong length) {
+  synchronized ulong write(const byte* ptr, ulong offset, ulong length) {
     ensureOpen();
     if (finished) {
       throw new IOException("ZlibOutputStream has already been finished");
@@ -345,7 +345,7 @@ public class ZlibOutputStream extends OutputStream {
   }
 
   @Override
-  public synchronized void writeByte(ubyte value) {
+  synchronized void writeByte(ubyte value) {
     ensureOpen();
     if (finished) {
       throw new IOException("ZlibOutputStream has already been finished");
@@ -357,7 +357,7 @@ public class ZlibOutputStream extends OutputStream {
   }
 
   /** Finalizes the RFC 1950 Zlib stream and writes its Adler-32 trailer. Idempotent. */
-  public synchronized void finish() {
+  synchronized void finish() {
     ensureOpen();
     if (finished) {
       return;
@@ -376,13 +376,13 @@ public class ZlibOutputStream extends OutputStream {
   }
 
   @Override
-  public synchronized void flush() {
+  synchronized void flush() {
     ensureOpen();
     target.flush();
   }
 
   @Override
-  public synchronized void close() {
+  synchronized void close() {
     if (closed) {
       return;
     }
@@ -408,7 +408,7 @@ public class ZlibOutputStream extends OutputStream {
  * @see zlib_decompress
  * @since 0.1.6
  */
-public class ZlibInputStream extends InputStream {
+class ZlibInputStream extends InputStream {
   private InputStream source;
   private StreamBitReader br;
   private StreamingInflater inflater;
@@ -422,7 +422,7 @@ public class ZlibInputStream extends InputStream {
    *
    * @param in Underlying Zlib input stream.
    */
-  public ZlibInputStream(InputStream in) {
+  ZlibInputStream(InputStream in) {
     this(in, 0ul, true);
   }
 
@@ -432,7 +432,7 @@ public class ZlibInputStream extends InputStream {
    * @param in Underlying Zlib input stream.
    * @param maxOutputBytes Maximum allowed decompressed output size (`0` = unlimited).
    */
-  public ZlibInputStream(InputStream in, ulong maxOutputBytes) {
+  ZlibInputStream(InputStream in, ulong maxOutputBytes) {
     this(in, maxOutputBytes, true);
   }
 
@@ -444,7 +444,7 @@ public class ZlibInputStream extends InputStream {
    * @param closeUnderlying Whether `close()` also closes `in`.
    * @throws IllegalArgumentException If `in` is `null`.
    */
-  public ZlibInputStream(InputStream in, ulong maxOutputBytes, boolean closeUnderlying) {
+  ZlibInputStream(InputStream in, ulong maxOutputBytes, boolean closeUnderlying) {
     super(-1);
     this.ownsFd = false;
     if (in == null) {
@@ -503,7 +503,7 @@ public class ZlibInputStream extends InputStream {
    * decompressed bytes may still be produced (non-blocking; never reads eagerly).
    */
   @Override
-  public ulong available {
+  ulong available {
     get {
       ensureOpen();
       return finished ? 0ul : 1ul;
@@ -511,7 +511,7 @@ public class ZlibInputStream extends InputStream {
   }
 
   @Override
-  public synchronized ulong read(byte* ptr, ulong offset, ulong length) {
+  synchronized ulong read(byte* ptr, ulong offset, ulong length) {
     ensureOpen();
     if (length == 0ul) {
       return 0ul;
@@ -535,12 +535,12 @@ public class ZlibInputStream extends InputStream {
   }
 
   @Override
-  public synchronized ubyte? readByte() {
+  synchronized ubyte? readByte() {
     ensureOpen();
     if (finished) {
       return null;
     }
-    ubyte b = 0u8;
+    ubyte b = 0;
     ulong n = read((byte*) &b, 0ul, 1ul);
     if (n == 0ul) {
       return null;
@@ -549,7 +549,7 @@ public class ZlibInputStream extends InputStream {
   }
 
   @Override
-  public synchronized void close() {
+  synchronized void close() {
     if (closed) {
       return;
     }
@@ -574,7 +574,7 @@ public class ZlibInputStream extends InputStream {
  * @see gzip_compress
  * @since 0.1.6
  */
-public class GzipOutputStream extends OutputStream {
+class GzipOutputStream extends OutputStream {
   private OutputStream target;
   private StreamingDeflater deflater;
   private Crc32 crc;
@@ -588,14 +588,14 @@ public class GzipOutputStream extends OutputStream {
   private boolean finished;
 
   /** Whether the Gzip member has already been finalized and written. */
-  public boolean isFinished => finished;
+  boolean isFinished => finished;
 
   /**
    * Creates a `GzipOutputStream` with `CompressionLevel.DEFAULT` and no extra metadata.
    *
    * @param out Destination output stream.
    */
-  public GzipOutputStream(OutputStream out) {
+  GzipOutputStream(OutputStream out) {
     this(out, CompressionLevel.DEFAULT, "", "", 0u32, true);
   }
 
@@ -605,7 +605,7 @@ public class GzipOutputStream extends OutputStream {
    * @param out Destination output stream.
    * @param level Compression level.
    */
-  public GzipOutputStream(OutputStream out, CompressionLevel level) {
+  GzipOutputStream(OutputStream out, CompressionLevel level) {
     this(out, level, "", "", 0u32, true);
   }
 
@@ -616,7 +616,7 @@ public class GzipOutputStream extends OutputStream {
    * @param level Compression level.
    * @param closeUnderlying Whether `close()` also closes `out`.
    */
-  public GzipOutputStream(OutputStream out, CompressionLevel level, boolean closeUnderlying) {
+  GzipOutputStream(OutputStream out, CompressionLevel level, boolean closeUnderlying) {
     this(out, level, "", "", 0u32, closeUnderlying);
   }
 
@@ -631,7 +631,7 @@ public class GzipOutputStream extends OutputStream {
    * @param closeUnderlying Whether `close()` also closes `out`.
    * @throws IllegalArgumentException If `out` is `null`.
    */
-  public GzipOutputStream(
+  GzipOutputStream(
     OutputStream out,
     CompressionLevel level,
     string filename,
@@ -670,7 +670,7 @@ public class GzipOutputStream extends OutputStream {
     }
     headerWritten = true;
 
-    ubyte flg = 0u8;
+    ubyte flg = 0;
     if (filename.length > 0ul) {
       flg |= 0x08u8; // FNAME
     }
@@ -704,7 +704,7 @@ public class GzipOutputStream extends OutputStream {
   }
 
   @Override
-  public synchronized ulong write(const byte* ptr, ulong offset, ulong length) {
+  synchronized ulong write(const byte* ptr, ulong offset, ulong length) {
     ensureOpen();
     if (finished) {
       throw new IOException("GzipOutputStream has already been finished");
@@ -724,7 +724,7 @@ public class GzipOutputStream extends OutputStream {
   }
 
   @Override
-  public synchronized void writeByte(ubyte value) {
+  synchronized void writeByte(ubyte value) {
     ensureOpen();
     if (finished) {
       throw new IOException("GzipOutputStream has already been finished");
@@ -737,7 +737,7 @@ public class GzipOutputStream extends OutputStream {
   }
 
   /** Finalizes and writes the remaining DEFLATE blocks and 8-byte CRC-32/ISIZE trailer. Idempotent. */
-  public synchronized void finish() {
+  synchronized void finish() {
     ensureOpen();
     if (finished) {
       return;
@@ -761,13 +761,13 @@ public class GzipOutputStream extends OutputStream {
   }
 
   @Override
-  public synchronized void flush() {
+  synchronized void flush() {
     ensureOpen();
     target.flush();
   }
 
   @Override
-  public synchronized void close() {
+  synchronized void close() {
     if (closed) {
       return;
     }
@@ -793,7 +793,7 @@ public class GzipOutputStream extends OutputStream {
  * @see gzip_decompress
  * @since 0.1.6
  */
-public class GzipInputStream extends InputStream {
+class GzipInputStream extends InputStream {
   private InputStream source;
   private StreamBitReader br;
   private StreamingInflater inflater;
@@ -812,7 +812,7 @@ public class GzipInputStream extends InputStream {
    *
    * @param in Underlying Gzip input stream.
    */
-  public GzipInputStream(InputStream in) {
+  GzipInputStream(InputStream in) {
     this(in, 0ul, true);
   }
 
@@ -822,7 +822,7 @@ public class GzipInputStream extends InputStream {
    * @param in Underlying Gzip input stream.
    * @param maxOutputBytes Maximum total allowed decompressed output size (`0` = unlimited).
    */
-  public GzipInputStream(InputStream in, ulong maxOutputBytes) {
+  GzipInputStream(InputStream in, ulong maxOutputBytes) {
     this(in, maxOutputBytes, true);
   }
 
@@ -834,7 +834,7 @@ public class GzipInputStream extends InputStream {
    * @param closeUnderlying Whether `close()` also closes `in`.
    * @throws IllegalArgumentException If `in` is `null`.
    */
-  public GzipInputStream(InputStream in, ulong maxOutputBytes, boolean closeUnderlying) {
+  GzipInputStream(InputStream in, ulong maxOutputBytes, boolean closeUnderlying) {
     super(-1);
     this.ownsFd = false;
     if (in == null) {
@@ -955,7 +955,7 @@ public class GzipInputStream extends InputStream {
       headerParsed = true;
     }
 
-    ulong remainingBudget = 0ul;
+    ulong remainingBudget = 0;
     if (maxOutputBytes > 0ul) {
       if (totalOutBytes > maxOutputBytes) {
         throw new CompressionException(
@@ -993,7 +993,7 @@ public class GzipInputStream extends InputStream {
    * Parsed RFC 1952 header of the first Gzip member in this stream.
    * Reads only the header bytes without eagerly decompressing the payload.
    */
-  public GzipHeader header {
+  GzipHeader header {
     get {
       ensureOpen();
       if (!headerParsed) {
@@ -1008,7 +1008,7 @@ public class GzipInputStream extends InputStream {
    * `1` while additional decompressed bytes may still be produced (non-blocking).
    */
   @Override
-  public ulong available {
+  ulong available {
     get {
       ensureOpen();
       return eofReached ? 0ul : 1ul;
@@ -1016,7 +1016,7 @@ public class GzipInputStream extends InputStream {
   }
 
   @Override
-  public synchronized ulong read(byte* ptr, ulong offset, ulong length) {
+  synchronized ulong read(byte* ptr, ulong offset, ulong length) {
     ensureOpen();
     if (length == 0ul) {
       return 0ul;
@@ -1057,12 +1057,12 @@ public class GzipInputStream extends InputStream {
   }
 
   @Override
-  public synchronized ubyte? readByte() {
+  synchronized ubyte? readByte() {
     ensureOpen();
     if (eofReached) {
       return null;
     }
-    ubyte b = 0u8;
+    ubyte b = 0;
     ulong n = read((byte*) &b, 0ul, 1ul);
     if (n == 0ul) {
       return null;
@@ -1071,7 +1071,7 @@ public class GzipInputStream extends InputStream {
   }
 
   @Override
-  public synchronized void close() {
+  synchronized void close() {
     if (closed) {
       return;
     }

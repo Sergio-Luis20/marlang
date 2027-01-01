@@ -6,7 +6,7 @@ import parent reactive;
  *
  * @since 0.1.6
  */
-public const ulong UNBOUNDED_DEMAND = ulong.MAX_VALUE;
+const ulong UNBOUNDED_DEMAND = ulong.MAX_VALUE;
 
 /** Overflow-safe saturating addition for Reactive Streams demand counters. */
 internal ulong add_demand(ulong current, ulong delta) {
@@ -26,11 +26,11 @@ internal ulong add_demand(ulong current, ulong delta) {
  * @see BackpressureStrategy
  * @since 0.1.6
  */
-public class BufferOverflowException extends Exception {
+class BufferOverflowException extends Exception {
   /**
    * Constructs a new `BufferOverflowException` instance.
    */
-  public BufferOverflowException() {
+  BufferOverflowException() {
     super("Reactive stream buffer overflow");
   }
 
@@ -39,7 +39,7 @@ public class BufferOverflowException extends Exception {
    *
    * @param message Human-readable error message.
    */
-  public BufferOverflowException(string message) {
+  BufferOverflowException(string message) {
     super(message);
   }
 }
@@ -52,7 +52,7 @@ public class BufferOverflowException extends Exception {
  * @see SubmissionPublisher
  * @since 0.1.6
  */
-public enum BackpressureStrategy {
+enum BackpressureStrategy {
   /** Buffers incoming items without an upper bound until downstream requests them. */
   BUFFER,
   /** Keeps a bounded buffer and evicts the oldest buffered item on overflow. */
@@ -73,7 +73,7 @@ public enum BackpressureStrategy {
  * @see Subscriber
  * @since 0.1.6
  */
-public interface Subscription {
+interface Subscription {
   /**
    * Signals demand for `n` additional items from the upstream `Publisher`.
    *
@@ -100,7 +100,7 @@ public interface Subscription {
  * @see Subscription
  * @since 0.1.6
  */
-public interface Subscriber<T> {
+interface Subscriber<T> {
   /**
    * Invoked once upon subscription with the `Subscription` used to request demand or cancel.
    *
@@ -135,7 +135,7 @@ public interface Subscriber<T> {
  * @see Flow
  * @since 0.1.6
  */
-public interface Publisher<T> {
+interface Publisher<T> {
   /**
    * Attaches `subscriber` to this publisher and invokes `subscriber.onSubscribe(...)`.
    *
@@ -152,7 +152,7 @@ public interface Publisher<T> {
  * @see Subscriber
  * @since 0.1.6
  */
-public interface Processor<T, R> extends Subscriber<T>, Publisher<R> {
+interface Processor<T, R> extends Subscriber<T>, Publisher<R> {
 }
 
 /**
@@ -161,7 +161,7 @@ public interface Processor<T, R> extends Subscriber<T>, Publisher<R> {
  *
  * @since 0.1.6
  */
-public class LambdaSubscriber<T> implements Subscriber<T> {
+class LambdaSubscriber<T> implements Subscriber<T> {
   private Consumer<T> onNextFn;
   private Consumer<Throwable> onErrorFn;
   private Runnable onCompleteFn;
@@ -177,7 +177,7 @@ public class LambdaSubscriber<T> implements Subscriber<T> {
    * @param onCompleteFn The on complete fn (`Runnable`).
    * @param initialRequest The initial request (`ulong`).
    */
-  public LambdaSubscriber(
+  LambdaSubscriber(
       Consumer<T> onNextFn,
       Consumer<Throwable> onErrorFn,
       Runnable onCompleteFn,
@@ -196,7 +196,7 @@ public class LambdaSubscriber<T> implements Subscriber<T> {
    *
    * @param onNextFn The on next fn (`Consumer<T>`).
    */
-  public LambdaSubscriber(Consumer<T> onNextFn) {
+  LambdaSubscriber(Consumer<T> onNextFn) {
     this(onNextFn, null, null, UNBOUNDED_DEMAND);
   }
 
@@ -205,7 +205,7 @@ public class LambdaSubscriber<T> implements Subscriber<T> {
    *
    * @param n Number of items, bytes, or iterations.
    */
-  public void requestMore(ulong n) {
+  void requestMore(ulong n) {
     Subscription s = null;
     synchronized (this) {
       s = activeSub;
@@ -218,7 +218,7 @@ public class LambdaSubscriber<T> implements Subscriber<T> {
   /**
    * Performs `cancel`.
    */
-  public void cancel() {
+  void cancel() {
     Subscription s = null;
     synchronized (this) {
       cancelledFlag.store(true);
@@ -231,7 +231,7 @@ public class LambdaSubscriber<T> implements Subscriber<T> {
   }
 
   @Override
-  public void onSubscribe(Subscription subscription) {
+  void onSubscribe(Subscription subscription) {
     if (subscription == null) {
       throw new NullPointerException("subscription must not be null.");
     }
@@ -253,7 +253,7 @@ public class LambdaSubscriber<T> implements Subscriber<T> {
   }
 
   @Override
-  public void onNext(T item) {
+  void onNext(T item) {
     if (cancelledFlag.load()) {
       return;
     }
@@ -268,7 +268,7 @@ public class LambdaSubscriber<T> implements Subscriber<T> {
   }
 
   @Override
-  public void onError(Throwable error) {
+  void onError(Throwable error) {
     synchronized (this) {
       activeSub = null;
     }
@@ -278,7 +278,7 @@ public class LambdaSubscriber<T> implements Subscriber<T> {
   }
 
   @Override
-  public void onComplete() {
+  void onComplete() {
     synchronized (this) {
       activeSub = null;
     }

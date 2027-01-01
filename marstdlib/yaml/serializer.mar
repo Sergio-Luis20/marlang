@@ -26,7 +26,7 @@ private boolean yaml_needs_quotes(string s) {
     if (!probe.isString) return true;
   }
 
-  for (ulong i = 0ul; i < len; i++) {
+  for (ulong i = 0; i < len; i++) {
     ubyte b = buf[i];
     if (b < 0x20u8 || b == 0x7Fu8) return true;
     if (b == (ubyte) ':' && (i + 1ul == len || buf[i + 1ul] == 32u8)) return true;
@@ -39,7 +39,7 @@ private void yaml_write_quoted(string s, StringBuilder sb) {
   sb.append('"');
   const ubyte* buf = (const ubyte*) s.buffer;
   ulong len = s.length;
-  for (ulong i = 0ul; i < len; i++) {
+  for (ulong i = 0; i < len; i++) {
     ubyte b = buf[i];
     if (b == (ubyte) '"') sb.append("\\\"");
     else if (b == (ubyte) '\\') sb.append("\\\\");
@@ -113,7 +113,7 @@ private void yaml_emit_node(YamlValue value, StringBuilder sb, ulong indent) {
     sb.append("{}");
     return;
   }
-  ulong idx = 0ul;
+  ulong idx = 0;
   for (var entry : map) {
     if (idx > 0ul) {
       sb.append('\n');
@@ -138,7 +138,7 @@ private void yaml_emit_node(YamlValue value, StringBuilder sb, ulong indent) {
 }
 
 /** Serializes `value` into clean block-style YAML 1.2 text. */
-public string yaml_stringify(YamlValue value) {
+string yaml_stringify(YamlValue value) {
   StringBuilder sb = new StringBuilder(128ul);
   yaml_emit_node(value, sb, 0ul);
   sb.append('\n');
@@ -146,7 +146,7 @@ public string yaml_stringify(YamlValue value) {
 }
 
 /** Writes YAML text for `value` directly to `sink`. */
-public void yaml_write(YamlValue value, TextSink sink) {
+void yaml_write(YamlValue value, TextSink sink) {
   if (sink == null) throw new NullPointerException("sink must not be null.");
   sink.print(yaml_stringify(value));
 }

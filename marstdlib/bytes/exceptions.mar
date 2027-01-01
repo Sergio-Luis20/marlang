@@ -6,11 +6,11 @@ import parent bytes;
  * @see ByteBuffer
  * @since 0.1.6
  */
-public class BufferUnderflowException extends Exception {
+class BufferUnderflowException extends Exception {
   /**
    * Constructs a new `BufferUnderflowException` instance.
    */
-  public BufferUnderflowException() {
+  BufferUnderflowException() {
     super("Buffer underflow");
   }
 
@@ -19,7 +19,7 @@ public class BufferUnderflowException extends Exception {
    *
    * @param message Human-readable error message.
    */
-  public BufferUnderflowException(string message) {
+  BufferUnderflowException(string message) {
     super(message);
   }
 
@@ -28,7 +28,7 @@ public class BufferUnderflowException extends Exception {
    *
    * @param cause Underlying cause of this error.
    */
-  public BufferUnderflowException(Throwable cause) {
+  BufferUnderflowException(Throwable cause) {
     super(cause);
   }
 
@@ -38,7 +38,7 @@ public class BufferUnderflowException extends Exception {
    * @param message Human-readable error message.
    * @param cause Underlying cause of this error.
    */
-  public BufferUnderflowException(string message, Throwable cause) {
+  BufferUnderflowException(string message, Throwable cause) {
     super(message, cause);
   }
 }
@@ -50,11 +50,11 @@ public class BufferUnderflowException extends Exception {
  * @see ByteBuffer
  * @since 0.1.6
  */
-public class BufferOverflowException extends Exception {
+class BufferOverflowException extends Exception {
   /**
    * Constructs a new `BufferOverflowException` instance.
    */
-  public BufferOverflowException() {
+  BufferOverflowException() {
     super("Buffer overflow");
   }
 
@@ -63,7 +63,7 @@ public class BufferOverflowException extends Exception {
    *
    * @param message Human-readable error message.
    */
-  public BufferOverflowException(string message) {
+  BufferOverflowException(string message) {
     super(message);
   }
 
@@ -72,7 +72,7 @@ public class BufferOverflowException extends Exception {
    *
    * @param cause Underlying cause of this error.
    */
-  public BufferOverflowException(Throwable cause) {
+  BufferOverflowException(Throwable cause) {
     super(cause);
   }
 
@@ -82,7 +82,7 @@ public class BufferOverflowException extends Exception {
    * @param message Human-readable error message.
    * @param cause Underlying cause of this error.
    */
-  public BufferOverflowException(string message, Throwable cause) {
+  BufferOverflowException(string message, Throwable cause) {
     super(message, cause);
   }
 }
@@ -94,7 +94,7 @@ public class BufferOverflowException extends Exception {
  * @see ByteBuffer
  * @since 0.1.6
  */
-public enum ByteOrder : ubyte {
+enum ByteOrder : ubyte {
   /** Most-significant byte first (network byte order). */
   BIG_ENDIAN = 0,
   /** Least-significant byte first (x86/x86_64, ARM64 default). */
@@ -108,7 +108,7 @@ public enum ByteOrder : ubyte {
  */
 @Inline(InlineMode.ALWAYS)
 ByteOrder native_byte_order() {
-  ushort probe = 0x0102u16;
+  ushort probe = 0x0102;
   const ubyte* p = (const ubyte*) &probe;
   return p[0] == 0x01u8 ? ByteOrder.BIG_ENDIAN : ByteOrder.LITTLE_ENDIAN;
 }

@@ -17,11 +17,11 @@ import strings;
 // ==================== Time Unit Conversion Constants ====================
 
 /** Number of nanoseconds in one microsecond (`1_000`). */
-const long NANOS_PER_MICRO   = 1_000l;
+const long NANOS_PER_MICRO   = 1_000;
 /** Number of nanoseconds in one millisecond (`1_000_000`). */
-const long NANOS_PER_MILLI   = 1_000_000l;
+const long NANOS_PER_MILLI   = 1_000_000;
 /** Number of nanoseconds in one second (`1_000_000_000`). */
-const long NANOS_PER_SECOND  = 1_000_000_000l;
+const long NANOS_PER_SECOND  = 1_000_000_000;
 /** Number of nanoseconds in one minute. */
 const long NANOS_PER_MINUTE  = 60_000_000_000l;
 /** Number of nanoseconds in one hour. */
@@ -30,24 +30,24 @@ const long NANOS_PER_HOUR    = 3_600_000_000_000l;
 const long NANOS_PER_DAY     = 86_400_000_000_000l;
 
 /** Number of microseconds in one millisecond (`1_000`). */
-const long MICROS_PER_MILLI  = 1_000l;
+const long MICROS_PER_MILLI  = 1_000;
 /** Number of microseconds in one second (`1_000_000`). */
-const long MICROS_PER_SECOND = 1_000_000l;
+const long MICROS_PER_SECOND = 1_000_000;
 /** Number of milliseconds in one second (`1_000`). */
-const long MILLIS_PER_SECOND = 1_000l;
+const long MILLIS_PER_SECOND = 1_000;
 
 /** Number of seconds in one minute (`60`). */
-const long SECONDS_PER_MINUTE = 60l;
+const long SECONDS_PER_MINUTE = 60;
 /** Number of seconds in one hour (`3_600`). */
-const long SECONDS_PER_HOUR   = 3_600l;
+const long SECONDS_PER_HOUR   = 3_600;
 /** Number of seconds in one 24-hour day (`86_400`). */
-const long SECONDS_PER_DAY    = 86_400l;
+const long SECONDS_PER_DAY    = 86_400;
 
 /** Number of minutes in one hour (`60`). */
-const long MINUTES_PER_HOUR  = 60l;
+const long MINUTES_PER_HOUR  = 60;
 /** Number of hours in one day (`24`). */
-const long HOURS_PER_DAY     = 24l;
+const long HOURS_PER_DAY     = 24;
 /** Number of days in one week (`7`). */
-const long DAYS_PER_WEEK     = 7l;
+const long DAYS_PER_WEEK     = 7;
 /** Number of months in one year (`12`). */
-const long MONTHS_PER_YEAR   = 12l;
+const long MONTHS_PER_YEAR   = 12;

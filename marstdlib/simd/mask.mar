@@ -10,25 +10,25 @@ import parent simd;
  */
 struct SimdMask {
   /** Raw bitmask where bit `i` is `1` iff lane `i` matched. */
-  public uint bits;
+  uint bits;
   /** Number of active lanes in this mask (`2..32`). */
-  public uint width;
+  uint width;
 
   @Inline(InlineMode.ALWAYS)
-  public SimdMask(uint bits, uint width) {
+  SimdMask(uint bits, uint width) {
     this.width = width;
     uint fullMask = width >= 32u32 ? 0xFFFF_FFFFu32 : ((1u32 << width) - 1u32);
     this.bits = bits & fullMask;
   }
 
   /** Returns `true` if at least one lane is set. */
-  public boolean any => bits != 0u32;
+  boolean any => bits != 0u32;
 
   /** Returns `true` if no lanes are set. */
-  public boolean none => bits == 0u32;
+  boolean none => bits == 0u32;
 
   /** Returns `true` if all `width` lanes are set. */
-  public boolean all {
+  boolean all {
     get {
       uint fullMask = width >= 32u32 ? 0xFFFF_FFFFu32 : ((1u32 << width) - 1u32);
       return bits == fullMask;
@@ -37,7 +37,7 @@ struct SimdMask {
 
   /** Returns the number of set lanes (backed by `@Intrinsic("llvm.ctpop")`). */
   @Inline(InlineMode.ALWAYS)
-  public uint count() {
+  uint count() {
     return popcount(bits);
   }
 
@@ -46,7 +46,7 @@ struct SimdMask {
    * `none` is true (backed by `@Intrinsic("llvm.cttz")`).
    */
   @Inline(InlineMode.ALWAYS)
-  public ulong? firstSet() {
+  ulong? firstSet() {
     if (bits == 0u32) {
       return null;
     }
@@ -58,7 +58,7 @@ struct SimdMask {
    * `none` is true (backed by `@Intrinsic("llvm.ctlz")`).
    */
   @Inline(InlineMode.ALWAYS)
-  public ulong? lastSet() {
+  ulong? lastSet() {
     if (bits == 0u32) {
       return null;
     }
@@ -67,7 +67,7 @@ struct SimdMask {
 
   /** Returns `true` if bit `lane` is set (`false` if `lane >= width`). */
   @Inline(InlineMode.ALWAYS)
-  public boolean test(ulong lane) {
+  boolean test(ulong lane) {
     if (lane >= (ulong) width) {
       return false;
     }
@@ -76,27 +76,27 @@ struct SimdMask {
 
   /** Returns a copy of this mask with the lowest set bit cleared (`bits & (bits - 1)`). */
   @Inline(InlineMode.ALWAYS)
-  public SimdMask clearLowest() {
+  SimdMask clearLowest() {
     return SimdMask(bits & (bits - 1u32), width);
   }
 
   @Inline(InlineMode.ALWAYS)
-  public SimdMask and(SimdMask other) {
+  SimdMask and(SimdMask other) {
     return SimdMask(bits & other.bits, width);
   }
 
   @Inline(InlineMode.ALWAYS)
-  public SimdMask or(SimdMask other) {
+  SimdMask or(SimdMask other) {
     return SimdMask(bits | other.bits, width);
   }
 
   @Inline(InlineMode.ALWAYS)
-  public SimdMask xor(SimdMask other) {
+  SimdMask xor(SimdMask other) {
     return SimdMask(bits ^ other.bits, width);
   }
 
   @Inline(InlineMode.ALWAYS)
-  public SimdMask not() {
+  SimdMask not() {
     return SimdMask(~bits, width);
   }
 }

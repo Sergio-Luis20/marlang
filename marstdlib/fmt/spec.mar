@@ -42,18 +42,18 @@ enum FormatSign : ubyte {
  * @since 0.1.7
  */
 struct FormatSpec {
-  public char fill;
-  public FormatAlign align;
-  public FormatSign sign;
-  public boolean alternate;
-  public boolean zeroPad;
-  public ulong width;
-  public boolean grouping;
-  public boolean hasPrecision;
-  public ulong precision;
-  public char typeChar;
+  char fill;
+  FormatAlign align;
+  FormatSign sign;
+  boolean alternate;
+  boolean zeroPad;
+  ulong width;
+  boolean grouping;
+  boolean hasPrecision;
+  ulong precision;
+  char typeChar;
 
-  public FormatSpec() {
+  FormatSpec() {
     this.fill = ' ';
     this.align = FormatAlign.NONE;
     this.sign = FormatSign.MINUS;
@@ -90,7 +90,7 @@ FormatSpec parse_format_spec(string spec) {
   }
   char[] chars = to_chars(spec);
   ulong n = chars.length;
-  ulong i = 0ul;
+  ulong i = 0;
 
   // 1. Optional [fill]align
   if (n >= 2ul && fmt_char_to_align(chars[1]) != FormatAlign.NONE) {
@@ -130,7 +130,7 @@ FormatSpec parse_format_spec(string spec) {
 
   // 5. Optional width (decimal digits)
   if (i < n && char.isDigit(chars[i])) {
-    ulong w = 0ul;
+    ulong w = 0;
     while (i < n && char.isDigit(chars[i])) {
       ulong d = (ulong) (chars[i] - '0');
       if (w > 1_000_000ul) {
@@ -154,7 +154,7 @@ FormatSpec parse_format_spec(string spec) {
     if (i >= n || !char.isDigit(chars[i])) {
       throw new FormatException("Expected precision digits after '.' in format spec '\{spec}'");
     }
-    ulong p = 0ul;
+    ulong p = 0;
     while (i < n && char.isDigit(chars[i])) {
       ulong d = (ulong) (chars[i] - '0');
       if (p > 1_000_000ul) {

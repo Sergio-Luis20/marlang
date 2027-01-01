@@ -6,16 +6,16 @@ private extern void* GetProcAddress(void* hModule, const byte* lpProcName);
 private extern void GetSystemTimeAsFileTime(WinFileTimeSec* lpSystemTimeAsFileTime);
 
 private struct WinFileTimeSec {
-  public uint dwLowDateTime;
-  public uint dwHighDateTime;
+  uint dwLowDateTime;
+  uint dwHighDateTime;
 }
 
 private struct WinCertContext {
-  public uint dwCertEncodingType;
-  public ubyte* pbCertEncoded;
-  public uint cbCertEncoded;
-  public void* pCertInfo;
-  public void* hCertStore;
+  uint dwCertEncodingType;
+  ubyte* pbCertEncoded;
+  uint cbCertEncoded;
+  void* pCertInfo;
+  void* hCertStore;
 }
 
 @Actual internal long native_security_utc_epoch_seconds() {

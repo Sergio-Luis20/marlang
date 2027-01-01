@@ -5,7 +5,7 @@ import parent json;
  *
  * @since 0.1.7
  */
-public enum JsonKind {
+enum JsonKind {
   NULL,
   BOOL,
   INT,
@@ -21,7 +21,7 @@ public enum JsonKind {
  *
  * @since 0.1.7
  */
-public class JsonValue {
+class JsonValue {
   private JsonKind kindVal;
   private boolean boolVal;
   private long intVal;
@@ -42,28 +42,28 @@ public class JsonValue {
 
   // -------------------- Static Factories --------------------
 
-  public static JsonValue nullValue() {
+  static JsonValue nullValue() {
     return new JsonValue(JsonKind.NULL);
   }
 
-  public static JsonValue ofBool(boolean value) {
+  static JsonValue ofBool(boolean value) {
     JsonValue v = new JsonValue(JsonKind.BOOL);
     v.boolVal = value;
     return v;
   }
 
-  public static JsonValue ofInt(long value) {
+  static JsonValue ofInt(long value) {
     JsonValue v = new JsonValue(JsonKind.INT);
     v.intVal = value;
     v.floatVal = (double) value;
     return v;
   }
 
-  public static JsonValue ofInt(int value) {
+  static JsonValue ofInt(int value) {
     return ofInt((long) value);
   }
 
-  public static JsonValue ofDouble(double value) {
+  static JsonValue ofDouble(double value) {
     if (!double.isFinite(value)) {
       throw new JsonException("RFC 8259 JSON does not allow NaN or Infinity numbers");
     }
@@ -72,19 +72,19 @@ public class JsonValue {
     return v;
   }
 
-  public static JsonValue ofString(string value) {
+  static JsonValue ofString(string value) {
     JsonValue v = new JsonValue(JsonKind.STRING);
     v.strVal = value;
     return v;
   }
 
-  public static JsonValue emptyArray() {
+  static JsonValue emptyArray() {
     JsonValue v = new JsonValue(JsonKind.ARRAY);
     v.arrVal = new ArrayList<JsonValue>(4ul);
     return v;
   }
 
-  public static JsonValue ofArray(ArrayList<JsonValue> items) {
+  static JsonValue ofArray(ArrayList<JsonValue> items) {
     if (items == null) {
       throw new NullPointerException("items must not be null.");
     }
@@ -93,13 +93,13 @@ public class JsonValue {
     return v;
   }
 
-  public static JsonValue emptyObject() {
+  static JsonValue emptyObject() {
     JsonValue v = new JsonValue(JsonKind.OBJECT);
     v.objVal = new LinkedHashMap<string, JsonValue>();
     return v;
   }
 
-  public static JsonValue ofObject(LinkedHashMap<string, JsonValue> entries) {
+  static JsonValue ofObject(LinkedHashMap<string, JsonValue> entries) {
     if (entries == null) {
       throw new NullPointerException("entries must not be null.");
     }
@@ -110,31 +110,31 @@ public class JsonValue {
 
   // -------------------- Kind Predicates --------------------
 
-  public JsonKind kind => kindVal;
-  public boolean isNull => kindVal == JsonKind.NULL;
-  public boolean isBool => kindVal == JsonKind.BOOL;
-  public boolean isInt => kindVal == JsonKind.INT;
-  public boolean isFloat => kindVal == JsonKind.FLOAT;
-  public boolean isNumber => kindVal == JsonKind.INT || kindVal == JsonKind.FLOAT;
-  public boolean isString => kindVal == JsonKind.STRING;
-  public boolean isArray => kindVal == JsonKind.ARRAY;
-  public boolean isObject => kindVal == JsonKind.OBJECT;
+  JsonKind kind => kindVal;
+  boolean isNull => kindVal == JsonKind.NULL;
+  boolean isBool => kindVal == JsonKind.BOOL;
+  boolean isInt => kindVal == JsonKind.INT;
+  boolean isFloat => kindVal == JsonKind.FLOAT;
+  boolean isNumber => kindVal == JsonKind.INT || kindVal == JsonKind.FLOAT;
+  boolean isString => kindVal == JsonKind.STRING;
+  boolean isArray => kindVal == JsonKind.ARRAY;
+  boolean isObject => kindVal == JsonKind.OBJECT;
 
   // -------------------- Scalar Getters --------------------
 
-  public boolean asBool() {
+  boolean asBool() {
     if (kindVal != JsonKind.BOOL) {
       throw new JsonException("Expected JSON boolean");
     }
     return boolVal;
   }
 
-  public boolean? tryBool() {
+  boolean? tryBool() {
     if (kindVal != JsonKind.BOOL) return null;
     return boolVal;
   }
 
-  public long asLong() {
+  long asLong() {
     if (kindVal == JsonKind.INT) return intVal;
     if (kindVal == JsonKind.FLOAT) {
       long truncated = (long) floatVal;
@@ -145,7 +145,7 @@ public class JsonValue {
     throw new JsonException("Expected JSON integer");
   }
 
-  public long? tryLong() {
+  long? tryLong() {
     if (kindVal == JsonKind.INT) return intVal;
     if (kindVal == JsonKind.FLOAT) {
       long truncated = (long) floatVal;
@@ -154,7 +154,7 @@ public class JsonValue {
     return null;
   }
 
-  public int asInt() {
+  int asInt() {
     long v = asLong();
     if (v < (long) int.MIN_VALUE || v > (long) int.MAX_VALUE) {
       throw new JsonException("JSON integer \{v} out of 32-bit int range");
@@ -162,45 +162,45 @@ public class JsonValue {
     return (int) v;
   }
 
-  public int? tryInt() {
+  int? tryInt() {
     long? v = tryLong();
     if (v == null) return null;
     if (v! < (long) int.MIN_VALUE || v! > (long) int.MAX_VALUE) return null;
     return (int) v!;
   }
 
-  public double asDouble() {
+  double asDouble() {
     if (kindVal == JsonKind.FLOAT) return floatVal;
     if (kindVal == JsonKind.INT) return (double) intVal;
     throw new JsonException("Expected JSON number");
   }
 
-  public double? tryDouble() {
+  double? tryDouble() {
     if (kindVal == JsonKind.FLOAT) return floatVal;
     if (kindVal == JsonKind.INT) return (double) intVal;
     return null;
   }
 
-  public string asString() {
+  string asString() {
     if (kindVal != JsonKind.STRING) {
       throw new JsonException("Expected JSON string");
     }
     return strVal;
   }
 
-  public string? tryString() {
+  string? tryString() {
     if (kindVal != JsonKind.STRING) return null;
     return strVal;
   }
 
-  public ArrayList<JsonValue> asArray() {
+  ArrayList<JsonValue> asArray() {
     if (kindVal != JsonKind.ARRAY) {
       throw new JsonException("Expected JSON array");
     }
     return arrVal;
   }
 
-  public LinkedHashMap<string, JsonValue> asObject() {
+  LinkedHashMap<string, JsonValue> asObject() {
     if (kindVal != JsonKind.OBJECT) {
       throw new JsonException("Expected JSON object");
     }
@@ -210,48 +210,48 @@ public class JsonValue {
   // -------------------- Container Access & Fluent Builders --------------------
 
   /** Number of elements in an array or key-value pairs in an object (`0` for scalars). */
-  public ulong size() {
+  ulong size() {
     if (kindVal == JsonKind.ARRAY) return arrVal.size();
     if (kindVal == JsonKind.OBJECT) return objVal.size();
     return 0ul;
   }
 
-  public boolean isEmpty() {
+  boolean isEmpty() {
     return size() == 0ul;
   }
 
   /** Returns the element at `index` in a JSON array. */
-  public JsonValue at(ulong index) {
+  JsonValue at(ulong index) {
     return asArray()[index];
   }
 
-  public JsonValue add(JsonValue value) {
+  JsonValue add(JsonValue value) {
     asArray().add(value != null ? value : nullValue());
     return this;
   }
 
-  public JsonValue add(string value) { return add(ofString(value)); }
-  public JsonValue add(long value) { return add(ofInt(value)); }
-  public JsonValue add(int value) { return add(ofInt(value)); }
-  public JsonValue add(double value) { return add(ofDouble(value)); }
-  public JsonValue add(boolean value) { return add(ofBool(value)); }
-  public JsonValue addNull() { return add(nullValue()); }
+  JsonValue add(string value) { return add(ofString(value)); }
+  JsonValue add(long value) { return add(ofInt(value)); }
+  JsonValue add(int value) { return add(ofInt(value)); }
+  JsonValue add(double value) { return add(ofDouble(value)); }
+  JsonValue add(boolean value) { return add(ofBool(value)); }
+  JsonValue addNull() { return add(nullValue()); }
 
   /** Returns `true` if this is a JSON object containing `key`. */
-  public boolean containsKey(string key) {
+  boolean containsKey(string key) {
     if (kindVal != JsonKind.OBJECT) return false;
     return objVal.containsKey(key);
   }
 
   /** Returns the value bound to `key` in a JSON object, or `null` if absent. */
-  public JsonValue get(string key) {
+  JsonValue get(string key) {
     Maybe<JsonValue> found = asObject().tryGet(key);
     if (found.isEmpty) return null;
     return found.unwrap();
   }
 
   /** Returns the value bound to `key`, throwing `JsonException` if absent. */
-  public JsonValue require(string key) {
+  JsonValue require(string key) {
     JsonValue found = get(key);
     if (found == null) {
       throw new JsonException("Missing required JSON key '\{key}'");
@@ -259,59 +259,59 @@ public class JsonValue {
     return found;
   }
 
-  public string? getString(string key) {
+  string? getString(string key) {
     JsonValue v = get(key);
     if (v == null || v.isNull) return null;
     return v.asString();
   }
 
-  public string getStringOr(string key, string fallback) {
+  string getStringOr(string key, string fallback) {
     string? v = getString(key);
     return v != null ? v! : fallback;
   }
 
-  public long? getLong(string key) {
+  long? getLong(string key) {
     JsonValue v = get(key);
     if (v == null || v.isNull) return null;
     return v.asLong();
   }
 
-  public double? getDouble(string key) {
+  double? getDouble(string key) {
     JsonValue v = get(key);
     if (v == null || v.isNull) return null;
     return v.asDouble();
   }
 
-  public boolean? getBool(string key) {
+  boolean? getBool(string key) {
     JsonValue v = get(key);
     if (v == null || v.isNull) return null;
     return v.asBool();
   }
 
-  public JsonValue put(string key, JsonValue value) {
+  JsonValue put(string key, JsonValue value) {
     asObject().put(key, value != null ? value : nullValue());
     return this;
   }
 
-  public JsonValue put(string key, string value) { return put(key, ofString(value)); }
-  public JsonValue put(string key, long value) { return put(key, ofInt(value)); }
-  public JsonValue put(string key, int value) { return put(key, ofInt(value)); }
-  public JsonValue put(string key, double value) { return put(key, ofDouble(value)); }
-  public JsonValue put(string key, boolean value) { return put(key, ofBool(value)); }
-  public JsonValue putNull(string key) { return put(key, nullValue()); }
+  JsonValue put(string key, string value) { return put(key, ofString(value)); }
+  JsonValue put(string key, long value) { return put(key, ofInt(value)); }
+  JsonValue put(string key, int value) { return put(key, ofInt(value)); }
+  JsonValue put(string key, double value) { return put(key, ofDouble(value)); }
+  JsonValue put(string key, boolean value) { return put(key, ofBool(value)); }
+  JsonValue putNull(string key) { return put(key, nullValue()); }
 
-  public boolean remove(string key) {
+  boolean remove(string key) {
     return asObject().remove(key).isPresent;
   }
 
-  public string[] keys() {
+  string[] keys() {
     return asObject().keys();
   }
 
   // -------------------- Structural Equality & Stringification --------------------
 
   @Override
-  public boolean equals(object other) {
+  boolean equals(object other) {
     if (this === other) return true;
     if (!(other is JsonValue o)) return false;
     if (kindVal != o.kindVal) {
@@ -328,7 +328,7 @@ public class JsonValue {
       case STRING: return strVal == o.strVal;
       case ARRAY: {
         if (arrVal.size() != o.arrVal.size()) return false;
-        for (ulong i = 0ul; i < arrVal.size(); i++) {
+        for (ulong i = 0; i < arrVal.size(); i++) {
           if (!arrVal[i].equals(o.arrVal[i])) return false;
         }
         return true;
@@ -342,21 +342,20 @@ public class JsonValue {
         return true;
       }
     }
-    return false;
   }
 
   /** Serializes this value as compact RFC 8259 JSON. */
-  public string toString() {
+  string toString() {
     return json_stringify(this);
   }
 
   /** Serializes this value as pretty-printed JSON with 2-space indentation. */
-  public string toPrettyString() {
+  string toPrettyString() {
     return json_stringify_pretty(this, 2ul);
   }
 
   /** Serializes this value as pretty-printed JSON with `indentSpaces` indentation. */
-  public string toPrettyString(ulong indentSpaces) {
+  string toPrettyString(ulong indentSpaces) {
     return json_stringify_pretty(this, indentSpaces);
   }
 }

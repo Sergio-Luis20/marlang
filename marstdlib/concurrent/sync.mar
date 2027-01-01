@@ -109,7 +109,7 @@ internal class DoneSignal {
         return;
       }
       signaled.store(true);
-      for (ulong i = 0ul; i < waiters.size(); i++) {
+      for (ulong i = 0; i < waiters.size(); i++) {
         waiters[i].wake();
       }
       waiters.clear();
@@ -185,7 +185,7 @@ internal class DoneSignal {
  * @see Mutex
  * @since 0.1.6
  */
-public class MutexGuard<T> implements Closeable {
+class MutexGuard<T> implements Closeable {
   private Mutex<T> owner;
   private boolean released;
 
@@ -200,7 +200,7 @@ public class MutexGuard<T> implements Closeable {
    * @return The resulting `T` value.
    * @throws IllegalStateException If mutexGuard already released.
    */
-  public T get() {
+  T get() {
     if (released) throw new IllegalStateException("MutexGuard already released");
     return owner.data;
   }
@@ -211,13 +211,13 @@ public class MutexGuard<T> implements Closeable {
    * @param value Value to process or store.
    * @throws IllegalStateException If mutexGuard already released.
    */
-  public void set(T value) {
+  void set(T value) {
     if (released) throw new IllegalStateException("MutexGuard already released");
     owner.data = value;
   }
 
   @Override
-  public void close() {
+  void close() {
     if (!released) {
       released = true;
       owner.unlockInternal();
@@ -235,7 +235,7 @@ public class MutexGuard<T> implements Closeable {
  * @see RwLock
  * @since 0.1.6
  */
-public class Mutex<T> {
+class Mutex<T> {
   internal T data;
   private boolean locked;
   private ArrayDeque<WaiterNode> waiters;
@@ -245,7 +245,7 @@ public class Mutex<T> {
    *
    * @param initialValue The initial value (`T`).
    */
-  public Mutex(T initialValue) {
+  Mutex(T initialValue) {
     this.data = initialValue;
     this.locked = false;
     this.waiters = new ArrayDeque<WaiterNode>();
@@ -256,7 +256,7 @@ public class Mutex<T> {
    *
    * @return A `Maybe<MutexGuard<T>>` containing the result if present, or `Maybe.none()` otherwise.
    */
-  public Maybe<MutexGuard<T>> tryLock() {
+  Maybe<MutexGuard<T>> tryLock() {
     synchronized (this) {
       if (!locked) {
         locked = true;
@@ -271,7 +271,7 @@ public class Mutex<T> {
    *
    * @return The resulting `MutexGuard<T>` value.
    */
-  public MutexGuard<T> lock() {
+  MutexGuard<T> lock() {
     check_interrupted();
     WaiterNode node = null;
     synchronized (this) {
@@ -313,7 +313,7 @@ public class Mutex<T> {
    * @param timeout Maximum duration to wait before timing out.
    * @return A `Maybe<MutexGuard<T>>` containing the result if present, or `Maybe.none()` otherwise.
    */
-  public Maybe<MutexGuard<T>> lockTimeout(Duration timeout) {
+  Maybe<MutexGuard<T>> lockTimeout(Duration timeout) {
     check_interrupted();
     Instant deadline = Instant.now().plus(timeout);
     WaiterNode node = null;
@@ -365,7 +365,7 @@ public class Mutex<T> {
    * @param fn Callback or transformation function.
    * @return The resulting `R` value.
    */
-  public <R> R withLock(Function<T, R> fn) {
+  <R> R withLock(Function<T, R> fn) {
     try (MutexGuard<T> g = lock()) {
       return fn.apply(g.get());
     }
@@ -376,7 +376,7 @@ public class Mutex<T> {
    *
    * @param action Action to execute.
    */
-  public void withLockVoid(Consumer<T> action) {
+  void withLockVoid(Consumer<T> action) {
     try (MutexGuard<T> g = lock()) {
       action.accept(g.get());
     }
@@ -401,7 +401,7 @@ public class Mutex<T> {
 // ==================== RwLock<T> (Multiple Readers / Single Writer) ====================
 
 /** Closeable read-only guard returned by `RwLock<T>.readLock()`. */
-public class ReadGuard<T> implements Closeable {
+class ReadGuard<T> implements Closeable {
   private RwLock<T> owner;
   private boolean released;
 
@@ -416,13 +416,13 @@ public class ReadGuard<T> implements Closeable {
    * @return The resulting `T` value.
    * @throws IllegalStateException If readGuard already released.
    */
-  public T get() {
+  T get() {
     if (released) throw new IllegalStateException("ReadGuard already released");
     return owner.data;
   }
 
   @Override
-  public void close() {
+  void close() {
     if (!released) {
       released = true;
       owner.releaseRead();
@@ -431,7 +431,7 @@ public class ReadGuard<T> implements Closeable {
 }
 
 /** Closeable exclusive write guard returned by `RwLock<T>.writeLock()`. */
-public class WriteGuard<T> implements Closeable {
+class WriteGuard<T> implements Closeable {
   private RwLock<T> owner;
   private boolean released;
 
@@ -446,7 +446,7 @@ public class WriteGuard<T> implements Closeable {
    * @return The resulting `T` value.
    * @throws IllegalStateException If writeGuard already released.
    */
-  public T get() {
+  T get() {
     if (released) throw new IllegalStateException("WriteGuard already released");
     return owner.data;
   }
@@ -457,13 +457,13 @@ public class WriteGuard<T> implements Closeable {
    * @param value Value to process or store.
    * @throws IllegalStateException If writeGuard already released.
    */
-  public void set(T value) {
+  void set(T value) {
     if (released) throw new IllegalStateException("WriteGuard already released");
     owner.data = value;
   }
 
   @Override
-  public void close() {
+  void close() {
     if (!released) {
       released = true;
       owner.releaseWrite();
@@ -478,7 +478,7 @@ public class WriteGuard<T> implements Closeable {
  *
  * @since 0.1.6
  */
-public class RwLock<T> {
+class RwLock<T> {
   internal T data;
   private ulong activeReaders;
   private boolean activeWriter;
@@ -490,7 +490,7 @@ public class RwLock<T> {
    *
    * @param initialValue The initial value (`T`).
    */
-  public RwLock(T initialValue) {
+  RwLock(T initialValue) {
     this.data = initialValue;
     this.activeReaders = 0ul;
     this.activeWriter = false;
@@ -510,7 +510,7 @@ public class RwLock<T> {
    *
    * @return The resulting `ReadGuard<T>` value.
    */
-  public ReadGuard<T> readLock() {
+  ReadGuard<T> readLock() {
     while (true) {
       check_interrupted();
       WaiterNode node = null;
@@ -538,7 +538,7 @@ public class RwLock<T> {
    *
    * @return The resulting `WriteGuard<T>` value.
    */
-  public WriteGuard<T> writeLock() {
+  WriteGuard<T> writeLock() {
     check_interrupted();
     synchronized (this) {
       waitingWriters++;
@@ -600,7 +600,7 @@ public class RwLock<T> {
  *
  * @since 0.1.6
  */
-public class Semaphore {
+class Semaphore {
   private ulong availPermits;
   private ArrayList<WaiterNode> waiters;
 
@@ -609,12 +609,12 @@ public class Semaphore {
    *
    * @param initialPermits The initial permits (`ulong`).
    */
-  public Semaphore(ulong initialPermits) {
+  Semaphore(ulong initialPermits) {
     this.availPermits = initialPermits;
     this.waiters = new ArrayList<WaiterNode>(8);
   }
 
-  public ulong availablePermits {
+  ulong availablePermits {
     get {
       synchronized (this) {
         return availPermits;
@@ -627,7 +627,7 @@ public class Semaphore {
    *
    * @return `true` if the operation succeeded or matched, `false` otherwise.
    */
-  public boolean tryAcquire() { return tryAcquire(1ul); }
+  boolean tryAcquire() { return tryAcquire(1ul); }
 
   /**
    * Attempts to acquire without failing on absence.
@@ -635,7 +635,7 @@ public class Semaphore {
    * @param count Number of items or bytes.
    * @return `true` if the operation succeeded or matched, `false` otherwise.
    */
-  public boolean tryAcquire(ulong count) {
+  boolean tryAcquire(ulong count) {
     synchronized (this) {
       if (availPermits >= count) {
         availPermits -= count;
@@ -648,14 +648,14 @@ public class Semaphore {
   /**
    * Performs `acquire`.
    */
-  public void acquire() { acquire(1ul); }
+  void acquire() { acquire(1ul); }
 
   /**
    * Acquires `count` availPermits, throwing `InterruptedException` immediately if interrupted.
    *
    * @param count Number of items or bytes.
    */
-  public void acquire(ulong count) {
+  void acquire(ulong count) {
     while (true) {
       check_interrupted();
       WaiterNode node = null;
@@ -685,7 +685,7 @@ public class Semaphore {
    * @param timeout Maximum duration to wait before timing out.
    * @return `true` if the operation succeeded or matched, `false` otherwise.
    */
-  public boolean acquireTimeout(ulong count, Duration timeout) {
+  boolean acquireTimeout(ulong count, Duration timeout) {
     check_interrupted();
     Instant deadline = Instant.now().plus(timeout);
     while (true) {
@@ -720,14 +720,14 @@ public class Semaphore {
   /**
    * Performs `release`.
    */
-  public void release() { release(1ul); }
+  void release() { release(1ul); }
 
   /**
    * Performs `release`.
    *
    * @param count Number of items or bytes.
    */
-  public void release(ulong count) {
+  void release(ulong count) {
     synchronized (this) {
       availPermits += count;
       for (ulong i = 0; i < waiters.size(); i++) {
@@ -746,7 +746,7 @@ public class Semaphore {
  *
  * @since 0.1.6
  */
-public class CountDownLatch {
+class CountDownLatch {
   private ulong remaining;
   private ArrayList<WaiterNode> waiters;
 
@@ -755,12 +755,12 @@ public class CountDownLatch {
    *
    * @param count Number of `countDown()` invocations required before waiters proceed.
    */
-  public CountDownLatch(ulong count) {
+  CountDownLatch(ulong count) {
     this.remaining = count;
     this.waiters = new ArrayList<WaiterNode>(4);
   }
 
-  public ulong count {
+  ulong count {
     get {
       synchronized (this) {
         return remaining;
@@ -769,12 +769,12 @@ public class CountDownLatch {
   }
 
   /** Decrements the latch count, releasing all waiting threads and fibers when it reaches zero. */
-  public void countDown() {
+  void countDown() {
     synchronized (this) {
       if (remaining > 0ul) {
         remaining--;
         if (remaining == 0ul) {
-          for (ulong i = 0ul; i < waiters.size(); i++) {
+          for (ulong i = 0; i < waiters.size(); i++) {
             waiters[i].wake();
           }
           waiters.clear();
@@ -784,7 +784,7 @@ public class CountDownLatch {
   }
 
   /** Waits (interruptibly and fiber-cooperatively) until the count reaches zero. */
-  public void wait() {
+  void wait() {
     while (true) {
       WaiterNode node = null;
       synchronized (this) {
@@ -812,7 +812,7 @@ public class CountDownLatch {
    * @param timeout Maximum duration to wait before timing out.
    * @return `true` if the count reached zero before `timeout` elapsed, `false` otherwise.
    */
-  public boolean waitTimeout(Duration timeout) {
+  boolean waitTimeout(Duration timeout) {
     check_interrupted();
     Instant deadline = Instant.now().plus(timeout);
     while (true) {
@@ -864,7 +864,7 @@ private class BarrierGeneration {
   }
 }
 
-public class CyclicBarrier {
+class CyclicBarrier {
   private ulong partyCount;
   private ulong waiting;
   private BarrierGeneration generation;
@@ -876,7 +876,7 @@ public class CyclicBarrier {
    * @param parties The number of participants required to trip each barrier generation (`> 0`).
    * @throws IllegalArgumentException If `parties == 0`.
    */
-  public CyclicBarrier(ulong parties) {
+  CyclicBarrier(ulong parties) {
     if (parties == 0ul) {
       throw new IllegalArgumentException("CyclicBarrier parties must be > 0");
     }
@@ -886,9 +886,9 @@ public class CyclicBarrier {
     this.waiters = new ArrayList<WaiterNode>(parties);
   }
 
-  public ulong parties => partyCount;
+  ulong parties => partyCount;
 
-  public ulong numberWaiting {
+  ulong numberWaiting {
     get {
       synchronized (this) {
         return waiting;
@@ -896,7 +896,7 @@ public class CyclicBarrier {
     }
   }
 
-  public boolean isBroken {
+  boolean isBroken {
     get {
       synchronized (this) {
         return generation.broken;
@@ -923,7 +923,7 @@ public class CyclicBarrier {
   }
 
   /** Resets the barrier to its initial state, breaking any currently waiting generation. */
-  public void reset() {
+  void reset() {
     synchronized (this) {
       breakBarrierLocked();
       generation = new BarrierGeneration();
@@ -937,11 +937,11 @@ public class CyclicBarrier {
    * @return The arrival index of the calling participant (`0` for the last to arrive).
    * @throws BrokenBarrierException If the barrier is broken or reset while waiting.
    */
-  public ulong wait() {
+  ulong wait() {
     check_interrupted();
     WaiterNode node = null;
     BarrierGeneration myGen = null;
-    ulong index = 0ul;
+    ulong index = 0;
 
     synchronized (this) {
       myGen = generation;
@@ -995,24 +995,24 @@ public class CyclicBarrier {
  *
  * @since 0.1.6
  */
-public class Once {
+class Once {
   private AtomicBool done;
 
   /**
    * Constructs a new `Once` instance.
    */
-  public Once() {
+  Once() {
     this.done = new AtomicBool(false);
   }
 
-  public boolean isCompleted => done.load();
+  boolean isCompleted => done.load();
 
   /**
    * Performs `callOnce`.
    *
    * @param action Action to execute.
    */
-  public void callOnce(Runnable action) {
+  void callOnce(Runnable action) {
     if (done.load()) {
       return;
     }
@@ -1034,21 +1034,21 @@ public class Once {
  * @see CancellationException
  * @since 0.1.6
  */
-public class CancelToken {
+class CancelToken {
   private AtomicBool flag;
 
   internal CancelToken(AtomicBool flag) {
     this.flag = flag;
   }
 
-  public boolean isCancelled => flag.load();
+  boolean isCancelled => flag.load();
 
   /**
    * Performs `throwIfCancelled`.
    *
    * @throws CancellationException If the task or operation was cancelled.
    */
-  public void throwIfCancelled() {
+  void throwIfCancelled() {
     if (flag.load()) {
       throw new CancellationException();
     }
@@ -1061,23 +1061,23 @@ public class CancelToken {
  * @see CancelToken
  * @since 0.1.6
  */
-public class CancelTokenSource {
+class CancelTokenSource {
   private AtomicBool flag;
 
   /**
    * Constructs a new `CancelTokenSource` instance.
    */
-  public CancelTokenSource() {
+  CancelTokenSource() {
     this.flag = new AtomicBool(false);
   }
 
-  public CancelToken token => new CancelToken(flag);
-  public boolean isCancelled => flag.load();
+  CancelToken token => new CancelToken(flag);
+  boolean isCancelled => flag.load();
 
   /**
    * Performs `cancel`.
    */
-  public void cancel() {
+  void cancel() {
     flag.store(true);
   }
 }
@@ -1093,7 +1093,7 @@ public class CancelTokenSource {
  *
  * @since 0.1.6
  */
-public class WaitEvent implements Closeable {
+class WaitEvent implements Closeable {
   private long handle;
   private ulong activeOps;
   private AtomicBool signaledFlag;
@@ -1103,7 +1103,7 @@ public class WaitEvent implements Closeable {
   /**
    * Constructs a new `WaitEvent` instance.
    */
-  public WaitEvent() {
+  WaitEvent() {
     this.handle = native_event_create();
     this.activeOps = 0ul;
     this.signaledFlag = new AtomicBool(false);
@@ -1111,7 +1111,7 @@ public class WaitEvent implements Closeable {
     this.fiberWaiters = new ArrayList<FiberState>(4);
   }
 
-  public boolean isSignaled => signaledFlag.load();
+  boolean isSignaled => signaledFlag.load();
 
   private synchronized long acquireHandle() {
     if (closedFlag.load() || handle == 0l) {
@@ -1122,7 +1122,7 @@ public class WaitEvent implements Closeable {
   }
 
   private void releaseHandle() {
-    long toDestroy = 0l;
+    long toDestroy = 0;
     synchronized (this) {
       if (activeOps > 0ul) {
         activeOps--;
@@ -1145,13 +1145,13 @@ public class WaitEvent implements Closeable {
         fiberWaiters.clear();
       }
     }
-    for (ulong i = 0ul; i < toWake.length; i++) {
+    for (ulong i = 0; i < toWake.length; i++) {
       toWake[i].unpark();
     }
   }
 
   /** Signals the event, waking any OS thread or Fiber blocked in `wait()` / `waitTimeout(...)`. */
-  public void signal() {
+  void signal() {
     long h = acquireHandle();
     if (h == 0l) {
       return;
@@ -1166,7 +1166,7 @@ public class WaitEvent implements Closeable {
   }
 
   /** Resets the event to the non-signaled state. */
-  public void reset() {
+  void reset() {
     long h = acquireHandle();
     if (h == 0l) {
       return;
@@ -1183,7 +1183,7 @@ public class WaitEvent implements Closeable {
   }
 
   /** Waits (interruptibly and fiber-cooperatively) until `signal()` is called. */
-  public void wait() {
+  void wait() {
     FiberState f = current_fiber_state();
     if (f != null) {
       while (!signaledFlag.load()) {
@@ -1230,7 +1230,7 @@ public class WaitEvent implements Closeable {
    * @param timeout Maximum duration to wait before timing out.
    * @return `true` if the operation succeeded or matched, `false` otherwise.
    */
-  public boolean waitTimeout(Duration timeout) {
+  boolean waitTimeout(Duration timeout) {
     check_interrupted();
     if (closedFlag.load()) {
       return false;
@@ -1294,12 +1294,12 @@ public class WaitEvent implements Closeable {
    * the underlying OS wait handle once no in-flight native operations remain (idempotent).
    */
   @Override
-  public void close() {
+  void close() {
     if (closedFlag.exchange(true)) {
       return;
     }
-    long hSignal = 0l;
-    long hDestroy = 0l;
+    long hSignal = 0;
+    long hDestroy = 0;
     synchronized (this) {
       hSignal = handle;
       if (activeOps == 0ul && handle != 0l) {
@@ -1326,7 +1326,7 @@ public class WaitEvent implements Closeable {
  * @see ReentrantLock
  * @since 0.1.6
  */
-public class ReentrantLockGuard implements Closeable {
+class ReentrantLockGuard implements Closeable {
   private ReentrantLock owner;
   private boolean released;
 
@@ -1336,7 +1336,7 @@ public class ReentrantLockGuard implements Closeable {
   }
 
   @Override
-  public void close() {
+  void close() {
     if (!released) {
       released = true;
       owner.unlockInternal();
@@ -1356,7 +1356,7 @@ public class ReentrantLockGuard implements Closeable {
  * @see Mutex
  * @since 0.1.6
  */
-public class ReentrantLock {
+class ReentrantLock {
   private ulong ownerTid;
   private ulong holdCountVal;
   private ArrayDeque<WaiterNode> waiters;
@@ -1364,14 +1364,14 @@ public class ReentrantLock {
   /**
    * Constructs a new `ReentrantLock` instance.
    */
-  public ReentrantLock() {
+  ReentrantLock() {
     this.ownerTid = 0ul;
     this.holdCountVal = 0ul;
     this.waiters = new ArrayDeque<WaiterNode>();
   }
 
   /** Whether any thread currently holds this lock. */
-  public boolean isLocked {
+  boolean isLocked {
     get {
       synchronized (this) {
         return holdCountVal > 0ul;
@@ -1380,7 +1380,7 @@ public class ReentrantLock {
   }
 
   /** Whether the calling thread currently owns this lock. */
-  public boolean isHeldByCurrentThread {
+  boolean isHeldByCurrentThread {
     get {
       ulong me = current_task_id();
       synchronized (this) {
@@ -1390,7 +1390,7 @@ public class ReentrantLock {
   }
 
   /** Reentrant hold count for the calling thread (`0` if not held by the caller). */
-  public ulong holdCount {
+  ulong holdCount {
     get {
       ulong me = current_task_id();
       synchronized (this) {
@@ -1404,7 +1404,7 @@ public class ReentrantLock {
    *
    * @return A `Maybe<ReentrantLockGuard>` containing the result if present, or `Maybe.none()` otherwise.
    */
-  public Maybe<ReentrantLockGuard> tryLock() {
+  Maybe<ReentrantLockGuard> tryLock() {
     ulong me = current_task_id();
     synchronized (this) {
       if (holdCountVal == 0ul) {
@@ -1426,7 +1426,7 @@ public class ReentrantLock {
    *
    * @return The resulting `ReentrantLockGuard` value.
    */
-  public ReentrantLockGuard lock() {
+  ReentrantLockGuard lock() {
     ulong me = current_task_id();
     check_interrupted();
     WaiterNode node = null;
@@ -1476,7 +1476,7 @@ public class ReentrantLock {
    * @param timeout Maximum duration to wait before timing out.
    * @return A `Maybe<ReentrantLockGuard>` containing the result if present, or `Maybe.none()` otherwise.
    */
-  public Maybe<ReentrantLockGuard> lockTimeout(Duration timeout) {
+  Maybe<ReentrantLockGuard> lockTimeout(Duration timeout) {
     ulong me = current_task_id();
     check_interrupted();
     Instant deadline = Instant.now().plus(timeout);
@@ -1537,7 +1537,7 @@ public class ReentrantLock {
    * @param supplier Supplier providing a value on demand.
    * @return The resulting `R` value.
    */
-  public <R> R withLock(Supplier<R> supplier) {
+  <R> R withLock(Supplier<R> supplier) {
     try (ReentrantLockGuard g = lock()) {
       return supplier.get();
     }
@@ -1548,7 +1548,7 @@ public class ReentrantLock {
    *
    * @param action Action to execute.
    */
-  public void withLockVoid(Runnable action) {
+  void withLockVoid(Runnable action) {
     try (ReentrantLockGuard g = lock()) {
       action.run();
     }

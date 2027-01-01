@@ -66,6 +66,7 @@ public final class BuiltinTypes {
     private static final Map<PrimitiveType, CompositeSemanticType> PRIMITIVE_COMPANIONS;
     private static final Set<CompositeSemanticType> COMPANION_TYPE_SET;
 
+    public static final CompositeSemanticType EMBEDDED_ENTRY;
     public static final CompositeSemanticType UNIT;
     public static final CompositeSemanticType WAKER;
     public static final FunctionSymbol WAKER_WAKE;
@@ -213,6 +214,7 @@ public final class BuiltinTypes {
         HASHABLE = requireType(coreModel, "Hashable", CompositeSemanticType.Kind.INTERFACE);
         EXECUTOR_EXECUTE = requireMethod(EXECUTOR, "execute", List.of(RUNNABLE));
 
+        EMBEDDED_ENTRY = requireType(coreModel, "EmbeddedEntry", CompositeSemanticType.Kind.STRUCT);
         UNIT = requireType(coreModel, "Unit", CompositeSemanticType.Kind.STRUCT);
         WAKER = requireType(coreModel, "Waker", CompositeSemanticType.Kind.INTERFACE);
         WAKER_WAKE = requireMethod(WAKER, "wake", List.of());

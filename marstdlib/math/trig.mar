@@ -3,22 +3,22 @@ import parent math;
 /** Simultaneous sine and cosine result returned by `sincos(x)`. */
 struct SinCosResult<T extends FloatingPoint> {
   /** Sine of the angle (`sin(x)`). */
-  public T sin;
+  T sin;
   /** Cosine of the angle (`cos(x)`). */
-  public T cos;
+  T cos;
 
   /** Creates a zero-initialized `SinCosResult<T>`. */
-  public SinCosResult() {
+  SinCosResult() {
   }
 
   /** Creates a `SinCosResult<T>` with the given `sin` and `cos` values. */
-  public SinCosResult(T sin, T cos) {
+  SinCosResult(T sin, T cos) {
     this.sin = sin;
     this.cos = cos;
   }
 
   @Override
-  public string toString() {
+  string toString() {
     return "(sin=\{sin}, cos=\{cos})";
   }
 }

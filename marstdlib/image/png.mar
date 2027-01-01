@@ -1,0 +1,797 @@
+import parent image;
+
+private const ubyte[8] PNG_SIGNATURE = {
+  0x89u8, 0x50u8, 0x4Eu8, 0x47u8, 0x0Du8, 0x0Au8, 0x1Au8, 0x0Au8
+};
+
+private const Slice<const ubyte> PNG_CRC32_TABLE_BIN = embed_bytes("compression/crc32_ieee.bin");
+
+@Inline(InlineMode.ALWAYS)
+private uint png_crc32_entry(uint idx) {
+  const ubyte* p = PNG_CRC32_TABLE_BIN.buffer;
+  ulong off = (ulong) idx << 2;
+  return (uint) p[off]
+      | ((uint) p[off + 1] << 8u32)
+      | ((uint) p[off + 2] << 16u32)
+      | ((uint) p[off + 3] << 24u32);
+}
+
+private uint png_crc32_update(uint crc, const ubyte* ptr, ulong len) {
+  uint c = crc;
+  for (ulong i = 0; i < len; i++) {
+    c = png_crc32_entry((c ^ (uint) ptr[i]) & 0xFFu32) ^ (c >> 8u32);
+  }
+  return c;
+}
+
+private uint png_crc32_chunk(const ubyte* typePtr, const ubyte* dataPtr, ulong dataLen) {
+  uint c = 0xFFFF_FFFFu32;
+  c = png_crc32_update(c, typePtr, 4ul);
+  if (dataLen > 0ul) {
+    c = png_crc32_update(c, dataPtr, dataLen);
+  }
+  return c ^ 0xFFFF_FFFFu32;
+}
+
+private ubyte png_paeth_predictor(ubyte a, ubyte b, ubyte c) {
+  int ia = (int) a;
+  int ib = (int) b;
+  int ic = (int) c;
+  int p = ia + ib - ic;
+  int pa = p - ia;
+  if (pa < 0) pa = -pa;
+  int pb = p - ib;
+  if (pb < 0) pb = -pb;
+  int pc = p - ic;
+  if (pc < 0) pc = -pc;
+  if (pa <= pb && pa <= pc) return a;
+  if (pb <= pc) return b;
+  return c;
+}
+
+private boolean png_has_signature(Slice<const ubyte> data) {
+  if (data.length < 8ul) return false;
+  for (ulong i = 0; i < 8ul; i++) {
+    if (data[i] != PNG_SIGNATURE[i]) return false;
+  }
+  return true;
+}
+
+private uint png_tag(ubyte a, ubyte b, ubyte c, ubyte d) {
+  return ((uint) a << 24u32) | ((uint) b << 16u32) | ((uint) c << 8u32) | (uint) d;
+}
+
+private boolean png_valid_color_and_depth(ubyte colorType, ubyte bitDepth) {
+  switch (colorType) {
+    case 0: return bitDepth == 1u8 || bitDepth == 2u8 || bitDepth == 4u8 || bitDepth == 8u8 || bitDepth == 16u8;
+    case 2: return bitDepth == 8u8 || bitDepth == 16u8;
+    case 3: return bitDepth == 1u8 || bitDepth == 2u8 || bitDepth == 4u8 || bitDepth == 8u8;
+    case 4: return bitDepth == 8u8 || bitDepth == 16u8;
+    case 6: return bitDepth == 8u8 || bitDepth == 16u8;
+    default:  return false;
+  }
+}
+
+private ulong png_samples_per_pixel(ubyte colorType) {
+  switch (colorType) {
+    case 0: return 1ul;
+    case 2: return 3ul;
+    case 3: return 1ul;
+    case 4: return 2ul;
+    case 6: return 4ul;
+    default:  return 1ul;
+  }
+}
+
+private ulong png_scanline_bytes(ulong width, ubyte colorType, ubyte bitDepth) {
+  ulong bitsPerPixel = png_samples_per_pixel(colorType) * (ulong) bitDepth;
+  return (width * bitsPerPixel + 7ul) / 8ul;
+}
+
+private ubyte png_scale_subbyte(uint sample, ubyte bitDepth) {
+  switch (bitDepth) {
+    case 1: return sample != 0u32 ? 255u8 : 0u8;
+    case 2: return (ubyte) (sample * 85u32);
+    case 4: return (ubyte) (sample * 17u32);
+    default:  return (ubyte) sample;
+  }
+}
+
+private ubyte png_extract_subbyte(const ubyte* row, ulong x, ubyte bitDepth) {
+  switch (bitDepth) {
+    case 1: {
+      ubyte byteVal = row[x >> 3ul];
+      ulong shift = 7ul - (x & 7ul);
+      return (ubyte) ((byteVal >> (ubyte) shift) & 1u8);
+    }
+    case 2: {
+      ubyte byteVal = row[x >> 2ul];
+      ulong shift = 6ul - ((x & 3ul) << 1ul);
+      return (ubyte) ((byteVal >> (ubyte) shift) & 3u8);
+    }
+    case 4: {
+      ubyte byteVal = row[x >> 1ul];
+      ulong shift = (x & 1ul) == 0ul ? 4ul : 0ul;
+      return (ubyte) ((byteVal >> (ubyte) shift) & 15u8);
+    }
+    default:
+      return row[x];
+  }
+}
+
+private void png_unfilter_row(
+    ubyte filterType,
+    ubyte* cur,
+    const ubyte* prev,
+    boolean hasPrev,
+    ulong rowBytes,
+    ulong filterBpp
+) {
+  switch (filterType) {
+    case 0:
+      break;
+    case 1: // Sub
+      for (ulong i = filterBpp; i < rowBytes; i++) {
+        cur[i] = (ubyte) ((uint) cur[i] + (uint) cur[i - filterBpp]);
+      }
+      break;
+    case 2: // Up
+      if (hasPrev) {
+        for (ulong i = 0; i < rowBytes; i++) {
+          cur[i] = (ubyte) ((uint) cur[i] + (uint) prev[i]);
+        }
+      }
+      break;
+    case 3: // Average
+      for (ulong i = 0; i < rowBytes; i++) {
+        uint a = i >= filterBpp ? (uint) cur[i - filterBpp] : 0u32;
+        uint b = hasPrev ? (uint) prev[i] : 0u32;
+        cur[i] = (ubyte) ((uint) cur[i] + ((a + b) >> 1u32));
+      }
+      break;
+    case 4: // Paeth
+      for (ulong i = 0; i < rowBytes; i++) {
+        ubyte a = i >= filterBpp ? cur[i - filterBpp] : 0u8;
+        ubyte b = hasPrev ? prev[i] : 0u8;
+        ubyte c = (hasPrev && i >= filterBpp) ? prev[i - filterBpp] : 0u8;
+        cur[i] = (ubyte) ((uint) cur[i] + (uint) png_paeth_predictor(a, b, c));
+      }
+      break;
+    default:
+      throw new ImageException("Unsupported PNG scanline filter type: \{filterType}");
+  }
+}
+
+/**
+ * Configuration options for `PngCodec` encoding and safe decoding.
+ *
+ * @since 0.1.7
+ */
+struct PngOptions {
+  /** Maximum decoded image width allowed (anti-DoS guard, default `16384`). */
+  ulong maxWidth;
+  /** Maximum decoded image height allowed (anti-DoS guard, default `16384`). */
+  ulong maxHeight;
+  /** Maximum decompressed raw scanline byte size (anti-zip-bomb guard, default `128 MiB`). */
+  ulong maxDecodedBytes;
+  /** Whether to verify CRC-32 checksums on every PNG chunk during decode (default `true`). */
+  boolean verifyCrc;
+  /** Whether to run RFC 2083 adaptive per-row filter selection on encode (default `true`). */
+  boolean adaptiveFilter;
+
+  PngOptions() {
+    this.maxWidth = 16384ul;
+    this.maxHeight = 16384ul;
+    this.maxDecodedBytes = 128ul * 1024ul * 1024ul;
+    this.verifyCrc = true;
+    this.adaptiveFilter = true;
+  }
+
+  PngOptions(
+      ulong maxWidth,
+      ulong maxHeight,
+      ulong maxDecodedBytes,
+      boolean verifyCrc,
+      boolean adaptiveFilter
+  ) {
+    this.maxWidth = maxWidth;
+    this.maxHeight = maxHeight;
+    this.maxDecodedBytes = maxDecodedBytes;
+    this.verifyCrc = verifyCrc;
+    this.adaptiveFilter = adaptiveFilter;
+  }
+}
+
+/**
+ * Pure-Mar RFC 2083 / ISO 15948 PNG `ImageCodec` built on `compression.zlib`.
+ *
+ * Supports:
+ * - All standard PNG color types (Grayscale 0, RGB 2, Indexed PLTE+tRNS 3,
+ *   Grayscale+Alpha 4, RGBA 6) and bit depths `1`/`2`/`4`/`8`/`16`;
+ * - Both sequential (`interlace = 0`) and Adam7 interlaced (`interlace = 1`) streams;
+ * - All 5 scanline filters (None, Sub, Up, Average, Paeth) + adaptive encoding;
+ * - Full CRC-32 chunk verification and anti-decompression-bomb size guards.
+ *
+ * @since 0.1.7
+ */
+class PngCodec implements ImageCodec {
+  private static const ulong[7] ADAM7_X_START = { 0ul, 4ul, 0ul, 2ul, 0ul, 1ul, 0ul };
+  private static const ulong[7] ADAM7_Y_START = { 0ul, 0ul, 4ul, 0ul, 2ul, 0ul, 1ul };
+  private static const ulong[7] ADAM7_X_STEP  = { 8ul, 8ul, 4ul, 4ul, 2ul, 2ul, 1ul };
+  private static const ulong[7] ADAM7_Y_STEP  = { 8ul, 8ul, 8ul, 4ul, 4ul, 2ul, 2ul };
+
+  private PngOptions opts;
+
+  PngCodec() {
+    this(PngOptions());
+  }
+
+  PngCodec(PngOptions options) {
+    this.opts = options;
+  }
+
+  @Override
+  string formatName() {
+    return "png";
+  }
+
+  @Override
+  string[] extensions() {
+    return (string[]) { "png" };
+  }
+
+  @Override
+  boolean matchesMagic(Slice<const ubyte> header) {
+    return png_has_signature(header);
+  }
+
+  @Override
+  ImageInfo inspect(Slice<const ubyte> data) {
+    if (!png_has_signature(data)) {
+      throw new ImageException("Invalid PNG signature");
+    }
+    if (data.length < 33ul) {
+      throw new ImageException("Truncated PNG header");
+    }
+    uint len = read_u32_be(data.buffer + 8ul);
+    uint tag = read_u32_be(data.buffer + 12ul);
+    if (tag != png_tag((ubyte) 'I', (ubyte) 'H', (ubyte) 'D', (ubyte) 'R') || len != 13u32) {
+      throw new ImageException("PNG must begin with a 13-byte IHDR chunk");
+    }
+    if (opts.verifyCrc) {
+      uint expectedCrc = read_u32_be(data.buffer + 29ul);
+      uint actualCrc = png_crc32_chunk(data.buffer + 12ul, data.buffer + 16ul, 13ul);
+      if (expectedCrc != actualCrc) {
+        throw new ImageException("PNG IHDR chunk CRC-32 mismatch");
+      }
+    }
+    ulong w = (ulong) read_u32_be(data.buffer + 16ul);
+    ulong h = (ulong) read_u32_be(data.buffer + 20ul);
+    ubyte bitDepth = data[24];
+    ubyte colorType = data[25];
+    if (w == 0ul || h == 0ul || !png_valid_color_and_depth(colorType, bitDepth)) {
+      throw new ImageException("Invalid PNG IHDR parameters (\{w}x\{h}, depth=\{bitDepth}, colorType=\{colorType})");
+    }
+    PixelFormat fmt;
+    switch (colorType) {
+      case 0: fmt = PixelFormat.GRAY8; break;
+      case 2: fmt = PixelFormat.RGB8; break;
+      case 3: fmt = PixelFormat.RGBA8; break;
+      case 4: fmt = PixelFormat.GRAYA8; break;
+      case 6: fmt = PixelFormat.RGBA8; break;
+      default:  fmt = PixelFormat.RGBA8; break;
+    }
+    return ImageInfo(w, h, fmt, "png");
+  }
+
+  private void decodeRowIntoImage(
+      Image dst,
+      const ubyte* row,
+      ulong passWidth,
+      ulong y,
+      ulong xStart,
+      ulong xStep,
+      ubyte colorType,
+      ubyte bitDepth,
+      ubyte[] palette,
+      ubyte[] trns
+  ) {
+    for (ulong px = 0; px < passWidth; px++) {
+      ulong dstX = xStart + px * xStep;
+      Color col = Color.TRANSPARENT;
+
+      switch (colorType) {
+        case 0: { // Grayscale
+          ubyte g;
+          ushort raw16 = 0;
+          if (bitDepth < 8u8) {
+            uint raw = (uint) png_extract_subbyte(row, px, bitDepth);
+            raw16 = (ushort) raw;
+            g = png_scale_subbyte(raw, bitDepth);
+          } else if (bitDepth == 8u8) {
+            g = row[px];
+            raw16 = (ushort) g;
+          } else {
+            raw16 = read_u16_be(row + px * 2ul);
+            g = row[px * 2ul];
+          }
+          ubyte a = 255;
+          if (trns.length >= 2ul && read_u16_be(trns.buffer) == raw16) {
+            a = 0u8;
+          }
+          col = Color.grayAlpha(g, a);
+          break;
+        }
+        case 2: { // Truecolor RGB
+          ubyte r;
+          ubyte g;
+          ubyte b;
+          ushort r16;
+          ushort g16;
+          ushort b16;
+          if (bitDepth == 8u8) {
+            ulong off = px * 3ul;
+            r = row[off];
+            g = row[off + 1ul];
+            b = row[off + 2ul];
+            r16 = (ushort) r;
+            g16 = (ushort) g;
+            b16 = (ushort) b;
+          } else {
+            ulong off = px * 6ul;
+            r16 = read_u16_be(row + off);
+            g16 = read_u16_be(row + off + 2ul);
+            b16 = read_u16_be(row + off + 4ul);
+            r = row[off];
+            g = row[off + 2ul];
+            b = row[off + 4ul];
+          }
+          ubyte a = 255;
+          if (trns.length >= 6ul
+              && read_u16_be(trns.buffer) == r16
+              && read_u16_be(trns.buffer + 2ul) == g16
+              && read_u16_be(trns.buffer + 4ul) == b16) {
+            a = 0u8;
+          }
+          col = Color(r, g, b, a);
+          break;
+        }
+        case 3: { // Indexed palette
+          ulong idx = (ulong) (bitDepth < 8u8 ? png_extract_subbyte(row, px, bitDepth) : row[px]);
+          if (idx * 3ul + 2ul >= palette.length) {
+            throw new ImageException("PNG palette index \{idx} out of range");
+          }
+          ubyte r = palette[idx * 3ul];
+          ubyte g = palette[idx * 3ul + 1ul];
+          ubyte b = palette[idx * 3ul + 2ul];
+          ubyte a = idx < trns.length ? trns[idx] : 255u8;
+          col = Color(r, g, b, a);
+          break;
+        }
+        case 4: { // Grayscale + Alpha
+          if (bitDepth == 8u8) {
+            ulong off = px * 2ul;
+            col = Color.grayAlpha(row[off], row[off + 1ul]);
+          } else {
+            ulong off = px * 4ul;
+            col = Color.grayAlpha(row[off], row[off + 2ul]);
+          }
+          break;
+        }
+        case 6: { // RGBA
+          if (bitDepth == 8u8) {
+            ulong off = px * 4ul;
+            col = Color(row[off], row[off + 1ul], row[off + 2ul], row[off + 3ul]);
+          } else {
+            ulong off = px * 8ul;
+            col = Color(row[off], row[off + 2ul], row[off + 4ul], row[off + 6ul]);
+          }
+          break;
+        }
+        default:
+          break;
+      }
+      dst.setPixel(dstX, y, col);
+    }
+  }
+
+  @Override
+  Image decode(Slice<const ubyte> data) {
+    if (!png_has_signature(data)) {
+      throw new ImageException("Invalid PNG signature");
+    }
+
+    boolean seenIhdr = false;
+    boolean seenIend = false;
+    ulong width = 0;
+    ulong height = 0;
+    ubyte bitDepth = 0;
+    ubyte colorType = 0;
+    ubyte interlace = 0;
+
+    ubyte[] palette = new ubyte[0];
+    ubyte[] trns = new ubyte[0];
+
+    // Accumulate concatenated IDAT chunk payloads
+    ulong idatCap = 1024;
+    ubyte[] idatBuf = new ubyte[idatCap];
+    ulong idatLen = 0;
+
+    uint tagIhdr = png_tag((ubyte) 'I', (ubyte) 'H', (ubyte) 'D', (ubyte) 'R');
+    uint tagPlte = png_tag((ubyte) 'P', (ubyte) 'L', (ubyte) 'T', (ubyte) 'E');
+    uint tagTrns = png_tag((ubyte) 't', (ubyte) 'R', (ubyte) 'N', (ubyte) 'S');
+    uint tagIdat = png_tag((ubyte) 'I', (ubyte) 'D', (ubyte) 'A', (ubyte) 'T');
+    uint tagIend = png_tag((ubyte) 'I', (ubyte) 'E', (ubyte) 'N', (ubyte) 'D');
+
+    ulong pos = 8;
+    while (pos < data.length) {
+      if (pos + 12ul > data.length) {
+        throw new ImageException("Truncated PNG chunk header at offset \{pos}");
+      }
+      ulong chunkLen = (ulong) read_u32_be(data.buffer + pos);
+      uint chunkTag = read_u32_be(data.buffer + pos + 4ul);
+      if (chunkLen > 0x7FFF_FFFFul || pos + 12ul + chunkLen > data.length) {
+        throw new ImageException("Truncated PNG chunk body at offset \{pos}");
+      }
+
+      const ubyte* typePtr = data.buffer + pos + 4ul;
+      const ubyte* bodyPtr = data.buffer + pos + 8ul;
+      uint chunkCrc = read_u32_be(data.buffer + pos + 8ul + chunkLen);
+
+      if (opts.verifyCrc) {
+        uint computed = png_crc32_chunk(typePtr, bodyPtr, chunkLen);
+        if (computed != chunkCrc) {
+          throw new ImageException("PNG chunk CRC-32 mismatch at offset \{pos}");
+        }
+      }
+
+      if (!seenIhdr) {
+        if (chunkTag != tagIhdr || chunkLen != 13ul) {
+          throw new ImageException("PNG must start with a 13-byte IHDR chunk");
+        }
+        width = (ulong) read_u32_be(bodyPtr);
+        height = (ulong) read_u32_be(bodyPtr + 4ul);
+        bitDepth = bodyPtr[8];
+        colorType = bodyPtr[9];
+        ubyte compressionMethod = bodyPtr[10];
+        ubyte filterMethod = bodyPtr[11];
+        interlace = bodyPtr[12];
+
+        if (width == 0ul || height == 0ul) {
+          throw new ImageException("PNG dimensions must be positive");
+        }
+        if (width > opts.maxWidth || height > opts.maxHeight) {
+          throw new ImageException("PNG dimensions \{width}x\{height} exceed limit \{opts.maxWidth}x\{opts.maxHeight}");
+        }
+        if (!png_valid_color_and_depth(colorType, bitDepth)) {
+          throw new ImageException("Invalid PNG colorType=\{colorType} / bitDepth=\{bitDepth}");
+        }
+        if (compressionMethod != 0u8 || filterMethod != 0u8) {
+          throw new ImageException("Unsupported PNG compression/filter method");
+        }
+        if (interlace != 0u8 && interlace != 1u8) {
+          throw new ImageException("Unsupported PNG interlace method: \{interlace}");
+        }
+        seenIhdr = true;
+      } else if (chunkTag == tagIhdr) {
+        throw new ImageException("Duplicate PNG IHDR chunk");
+      } else if (chunkTag == tagPlte) {
+        if (chunkLen == 0ul || (chunkLen % 3ul) != 0ul || chunkLen > 768ul) {
+          throw new ImageException("Invalid PNG PLTE chunk length: \{chunkLen}");
+        }
+        palette = new ubyte[chunkLen];
+        mem.copy((void*) palette.buffer, (const void*) bodyPtr, chunkLen);
+      } else if (chunkTag == tagTrns) {
+        trns = new ubyte[chunkLen];
+        if (chunkLen > 0ul) {
+          mem.copy((void*) trns.buffer, (const void*) bodyPtr, chunkLen);
+        }
+      } else if (chunkTag == tagIdat) {
+        if (chunkLen > 0ul) {
+          if (idatLen + chunkLen > opts.maxDecodedBytes) {
+            throw new ImageException("PNG compressed IDAT stream exceeds safety limit");
+          }
+          if (idatLen + chunkLen > idatCap) {
+            ulong newCap = idatCap;
+            while (newCap < idatLen + chunkLen) {
+              newCap = newCap * 2ul;
+            }
+            ubyte[] grown = new ubyte[newCap];
+            if (idatLen > 0ul) {
+              mem.copy((void*) grown.buffer, (const void*) idatBuf.buffer, idatLen);
+            }
+            idatBuf = grown;
+            idatCap = newCap;
+          }
+          mem.copy((void*) (idatBuf.buffer + idatLen), (const void*) bodyPtr, chunkLen);
+          idatLen += chunkLen;
+        }
+      } else if (chunkTag == tagIend) {
+        seenIend = true;
+        break;
+      } else {
+        // Reject unknown critical chunks (bit 5 of first byte == 0)
+        if ((typePtr[0] & 0x20u8) == 0u8) {
+          throw new ImageException("Unsupported critical PNG chunk");
+        }
+      }
+
+      pos += 12ul + chunkLen;
+    }
+
+    if (!seenIhdr || !seenIend) {
+      throw new ImageException("Incomplete PNG stream (missing IHDR or IEND)");
+    }
+    if (colorType == 3u8 && palette.length == 0ul) {
+      throw new ImageException("Indexed PNG (color type 3) requires a PLTE chunk");
+    }
+    if (idatLen == 0ul) {
+      throw new ImageException("PNG contains no IDAT image data");
+    }
+
+    // Compute exact expected decompressed byte size
+    ulong expectedRawBytes = 0;
+    if (interlace == 0u8) {
+      ulong rowBytes = png_scanline_bytes(width, colorType, bitDepth);
+      expectedRawBytes = height * (1ul + rowBytes);
+    } else {
+      for (ulong pass = 0; pass < 7ul; pass++) {
+        ulong xs = ADAM7_X_START[pass];
+        ulong ys = ADAM7_Y_START[pass];
+        if (xs >= width || ys >= height) continue;
+        ulong pw = (width - xs + ADAM7_X_STEP[pass] - 1ul) / ADAM7_X_STEP[pass];
+        ulong ph = (height - ys + ADAM7_Y_STEP[pass] - 1ul) / ADAM7_Y_STEP[pass];
+        expectedRawBytes += ph * (1ul + png_scanline_bytes(pw, colorType, bitDepth));
+      }
+    }
+    if (expectedRawBytes > opts.maxDecodedBytes) {
+      throw new ImageException("PNG decoded scanline size (\{expectedRawBytes}) exceeds maxDecodedBytes (\{opts.maxDecodedBytes})");
+    }
+
+    ubyte[] idatSlice = new ubyte[idatLen];
+    mem.copy((void*) idatSlice.buffer, (const void*) idatBuf.buffer, idatLen);
+    ubyte[] raw;
+    try {
+      raw = zlib_decompress(idatSlice, opts.maxDecodedBytes);
+    } catch (Throwable ex) {
+      throw new ImageException("Failed to decompress PNG IDAT stream: \{ex.message}");
+    }
+    if (raw.length < expectedRawBytes) {
+      throw new ImageException("Decompressed PNG IDAT data truncated (expected \{expectedRawBytes}, got \{raw.length})");
+    }
+
+    // Choose lossless native PixelFormat matching the PNG color type + tRNS
+    PixelFormat outFmt;
+    switch (colorType) {
+      case 0: outFmt = trns.length >= 2ul ? PixelFormat.GRAYA8 : PixelFormat.GRAY8; break;
+      case 2: outFmt = trns.length >= 6ul ? PixelFormat.RGBA8 : PixelFormat.RGB8; break;
+      case 3: outFmt = trns.length > 0ul ? PixelFormat.RGBA8 : PixelFormat.RGB8; break;
+      case 4: outFmt = PixelFormat.GRAYA8; break;
+      case 6: outFmt = PixelFormat.RGBA8; break;
+      default:  outFmt = PixelFormat.RGBA8; break;
+    }
+
+    Image img = new Image(width, height, outFmt);
+    ulong bitsPerPixel = png_samples_per_pixel(colorType) * (ulong) bitDepth;
+    ulong filterBpp = (bitsPerPixel + 7ul) / 8ul;
+    if (filterBpp == 0ul) filterBpp = 1ul;
+
+    ulong rawPos = 0;
+    if (interlace == 0u8) {
+      ulong rowBytes = png_scanline_bytes(width, colorType, bitDepth);
+      ubyte[] curRow = new ubyte[rowBytes];
+      ubyte[] prevRow = new ubyte[rowBytes];
+      for (ulong y = 0; y < height; y++) {
+        ubyte fType = raw[rawPos];
+        rawPos++;
+        mem.copy((void*) curRow.buffer, (const void*) (raw.buffer + rawPos), rowBytes);
+        rawPos += rowBytes;
+        png_unfilter_row(fType, curRow.buffer, prevRow.buffer, y > 0ul, rowBytes, filterBpp);
+        decodeRowIntoImage(img, curRow.buffer, width, y, 0ul, 1ul, colorType, bitDepth, palette, trns);
+        mem.copy((void*) prevRow.buffer, (const void*) curRow.buffer, rowBytes);
+      }
+    } else {
+      for (ulong pass = 0; pass < 7ul; pass++) {
+        ulong xs = ADAM7_X_START[pass];
+        ulong ys = ADAM7_Y_START[pass];
+        ulong dx = ADAM7_X_STEP[pass];
+        ulong dy = ADAM7_Y_STEP[pass];
+        if (xs >= width || ys >= height) continue;
+        ulong pw = (width - xs + dx - 1ul) / dx;
+        ulong ph = (height - ys + dy - 1ul) / dy;
+        ulong rowBytes = png_scanline_bytes(pw, colorType, bitDepth);
+        ubyte[] curRow = new ubyte[rowBytes];
+        ubyte[] prevRow = new ubyte[rowBytes];
+        for (ulong py = 0; py < ph; py++) {
+          ubyte fType = raw[rawPos];
+          rawPos++;
+          mem.copy((void*) curRow.buffer, (const void*) (raw.buffer + rawPos), rowBytes);
+          rawPos += rowBytes;
+          png_unfilter_row(fType, curRow.buffer, prevRow.buffer, py > 0ul, rowBytes, filterBpp);
+          decodeRowIntoImage(img, curRow.buffer, pw, ys + py * dy, xs, dx, colorType, bitDepth, palette, trns);
+          mem.copy((void*) prevRow.buffer, (const void*) curRow.buffer, rowBytes);
+        }
+      }
+    }
+
+    return img;
+  }
+
+  private static ulong scoreFilteredRow(const ubyte* buf, ulong len) {
+    ulong score = 0;
+    for (ulong i = 0; i < len; i++) {
+      int signed = (int) (byte) buf[i];
+      score += (ulong) (signed < 0 ? -signed : signed);
+    }
+    return score;
+  }
+
+  private static void writeChunk(ubyte[] dst, ulong* pos, ubyte t0, ubyte t1, ubyte t2, ubyte t3, const ubyte* body, ulong bodyLen) {
+    ulong p = *pos;
+    write_u32_be(dst.buffer + p, (uint) bodyLen);
+    dst[p + 4ul] = t0;
+    dst[p + 5ul] = t1;
+    dst[p + 6ul] = t2;
+    dst[p + 7ul] = t3;
+    if (bodyLen > 0ul) {
+      mem.copy((void*) (dst.buffer + p + 8ul), (const void*) body, bodyLen);
+    }
+    uint crc = png_crc32_chunk(dst.buffer + p + 4ul, dst.buffer + p + 8ul, bodyLen);
+    write_u32_be(dst.buffer + p + 8ul + bodyLen, crc);
+    *pos = p + 12ul + bodyLen;
+  }
+
+  @Override
+  ubyte[] encode(Image img) {
+    if (img == null) {
+      throw new NullPointerException("Image must not be null.");
+    }
+    ulong w = img.width;
+    ulong h = img.height;
+    if (w == 0ul || h == 0ul || w > 0x7FFF_FFFFul || h > 0x7FFF_FFFFul) {
+      throw new ImageException("Invalid image dimensions for PNG encoding: \{w}x\{h}");
+    }
+
+    // PNG color types natively support GRAY8 (0), RGB8 (2), GRAYA8 (4), RGBA8 (6);
+    // ARGB8 is swizzled losslessly to RGBA8 scanlines on the fly.
+    ubyte colorType;
+    ulong bpp;
+    boolean swizzleArgb = false;
+    switch (img.pixelFormat) {
+      case GRAY8:  colorType = 0u8; bpp = 1ul; break;
+      case RGB8:   colorType = 2u8; bpp = 3ul; break;
+      case GRAYA8: colorType = 4u8; bpp = 2ul; break;
+      case RGBA8:  colorType = 6u8; bpp = 4ul; break;
+      case ARGB8:  colorType = 6u8; bpp = 4ul; swizzleArgb = true; break;
+      default:     colorType = 6u8; bpp = 4ul; break;
+    }
+
+    ulong rowBytes = w * bpp;
+    ubyte[] rawScanlines = new ubyte[h * (1ul + rowBytes)];
+    ubyte[] curRow = new ubyte[rowBytes];
+    ubyte[] prevRow = new ubyte[rowBytes];
+    ubyte[] candSub = new ubyte[rowBytes];
+    ubyte[] candUp = new ubyte[rowBytes];
+    ubyte[] candAvg = new ubyte[rowBytes];
+    ubyte[] candPaeth = new ubyte[rowBytes];
+
+    ubyte[] srcPixels = img.pixels;
+
+    for (ulong y = 0; y < h; y++) {
+      ulong srcOff = y * rowBytes;
+      if (!swizzleArgb) {
+        mem.copy((void*) curRow.buffer, (const void*) (srcPixels.buffer + srcOff), rowBytes);
+      } else {
+        for (ulong x = 0; x < w; x++) {
+          ulong p = x * 4ul;
+          curRow[p]       = srcPixels[srcOff + p + 1ul]; // R
+          curRow[p + 1ul] = srcPixels[srcOff + p + 2ul]; // G
+          curRow[p + 2ul] = srcPixels[srcOff + p + 3ul]; // B
+          curRow[p + 3ul] = srcPixels[srcOff + p];       // A
+        }
+      }
+
+      ulong dstOff = y * (1ul + rowBytes);
+      if (!opts.adaptiveFilter) {
+        rawScanlines[dstOff] = 0u8;
+        mem.copy((void*) (rawScanlines.buffer + dstOff + 1ul), (const void*) curRow.buffer, rowBytes);
+      } else {
+        // Evaluate all 5 RFC 2083 scanline filters and pick minimum sum of absolute deltas
+        ubyte bestFilter = 0;
+        ulong bestScore = scoreFilteredRow(curRow.buffer, rowBytes);
+
+        // 1: Sub
+        for (ulong i = 0; i < rowBytes; i++) {
+          ubyte a = i >= bpp ? curRow[i - bpp] : 0u8;
+          candSub[i] = (ubyte) ((uint) curRow[i] - (uint) a);
+        }
+        ulong sSub = scoreFilteredRow(candSub.buffer, rowBytes);
+        if (sSub < bestScore) { bestScore = sSub; bestFilter = 1u8; }
+
+        // 2: Up
+        for (ulong i = 0; i < rowBytes; i++) {
+          ubyte b = y > 0ul ? prevRow[i] : 0u8;
+          candUp[i] = (ubyte) ((uint) curRow[i] - (uint) b);
+        }
+        ulong sUp = scoreFilteredRow(candUp.buffer, rowBytes);
+        if (sUp < bestScore) { bestScore = sUp; bestFilter = 2u8; }
+
+        // 3: Average
+        for (ulong i = 0; i < rowBytes; i++) {
+          uint a = i >= bpp ? (uint) curRow[i - bpp] : 0u32;
+          uint b = y > 0ul ? (uint) prevRow[i] : 0u32;
+          candAvg[i] = (ubyte) ((uint) curRow[i] - ((a + b) >> 1u32));
+        }
+        ulong sAvg = scoreFilteredRow(candAvg.buffer, rowBytes);
+        if (sAvg < bestScore) { bestScore = sAvg; bestFilter = 3u8; }
+
+        // 4: Paeth
+        for (ulong i = 0; i < rowBytes; i++) {
+          ubyte a = i >= bpp ? curRow[i - bpp] : 0u8;
+          ubyte b = y > 0ul ? prevRow[i] : 0u8;
+          ubyte c = (y > 0ul && i >= bpp) ? prevRow[i - bpp] : 0u8;
+          candPaeth[i] = (ubyte) ((uint) curRow[i] - (uint) png_paeth_predictor(a, b, c));
+        }
+        ulong sPaeth = scoreFilteredRow(candPaeth.buffer, rowBytes);
+        if (sPaeth < bestScore) { bestFilter = 4u8; }
+
+        rawScanlines[dstOff] = bestFilter;
+        const ubyte* chosenPtr = curRow.buffer;
+        if (bestFilter == 1u8) chosenPtr = candSub.buffer;
+        else if (bestFilter == 2u8) chosenPtr = candUp.buffer;
+        else if (bestFilter == 3u8) chosenPtr = candAvg.buffer;
+        else if (bestFilter == 4u8) chosenPtr = candPaeth.buffer;
+        mem.copy((void*) (rawScanlines.buffer + dstOff + 1ul), (const void*) chosenPtr, rowBytes);
+      }
+
+      mem.copy((void*) prevRow.buffer, (const void*) curRow.buffer, rowBytes);
+    }
+
+    ubyte[] compressed = zlib_compress(rawScanlines);
+
+    // Total output: 8 (sig) + 25 (IHDR) + (12 + compressed.length) (IDAT) + 12 (IEND)
+    ulong totalLen = 8ul + 25ul + 12ul + compressed.length + 12ul;
+    ubyte[] out = new ubyte[totalLen];
+    for (ulong i = 0; i < 8ul; i++) {
+      out[i] = PNG_SIGNATURE[i];
+    }
+
+    ubyte[13] ihdrBody;
+    write_u32_be(&ihdrBody[0], (uint) w);
+    write_u32_be(&ihdrBody[4], (uint) h);
+    ihdrBody[8] = 8u8;        // bit depth 8
+    ihdrBody[9] = colorType;  // color type
+    ihdrBody[10] = 0u8;       // deflate compression
+    ihdrBody[11] = 0u8;       // adaptive filtering
+    ihdrBody[12] = 0u8;       // no interlace
+
+    ulong cursor = 8;
+    writeChunk(out, &cursor, (ubyte) 'I', (ubyte) 'H', (ubyte) 'D', (ubyte) 'R', &ihdrBody[0], 13ul);
+    writeChunk(out, &cursor, (ubyte) 'I', (ubyte) 'D', (ubyte) 'A', (ubyte) 'T', compressed.buffer, compressed.length);
+    writeChunk(out, &cursor, (ubyte) 'I', (ubyte) 'E', (ubyte) 'N', (ubyte) 'D', null, 0ul);
+    return out;
+  }
+}
+
+private const PngCodec DEFAULT_PNG_CODEC = new PngCodec();
+
+/** Convenience functions and static `PNG` facade. */
+ImageInfo png_inspect(Slice<const ubyte> data) { return DEFAULT_PNG_CODEC.inspect(data); }
+Image png_decode(Slice<const ubyte> data) { return DEFAULT_PNG_CODEC.decode(data); }
+Image png_decode(InputStream in) { return DEFAULT_PNG_CODEC.decode(in); }
+ubyte[] png_encode(Image img) { return DEFAULT_PNG_CODEC.encode(img); }
+void png_encode(Image img, OutputStream out) { DEFAULT_PNG_CODEC.encode(img, out); }
+
+/**
+ * Static convenience facade for PNG inspection, decoding, and encoding.
+ *
+ * @since 0.1.7
+ */
+class PNG {
+  static PngCodec codec() { return DEFAULT_PNG_CODEC; }
+  static ImageInfo inspect(Slice<const ubyte> data) { return DEFAULT_PNG_CODEC.inspect(data); }
+  static Image decode(Slice<const ubyte> data) { return DEFAULT_PNG_CODEC.decode(data); }
+  static Image decode(InputStream in) { return DEFAULT_PNG_CODEC.decode(in); }
+  static ubyte[] encode(Image img) { return DEFAULT_PNG_CODEC.encode(img); }
+  static void encode(Image img, OutputStream out) { DEFAULT_PNG_CODEC.encode(img, out); }
+}

@@ -8,18 +8,18 @@ import parent net;
  *
  * @since 0.1.6
  */
-public class NetException extends IOException {
+class NetException extends IOException {
   private int code;
 
   /** Underlying platform socket error code (Winsock WSA error or POSIX `errno`, `0` if none). */
-  public int errorCode => code;
+  int errorCode => code;
 
   /**
    * Constructs a new `NetException` instance.
    *
    * @param message Human-readable error message.
    */
-  public NetException(string message) {
+  NetException(string message) {
     super(message);
     this.code = 0;
   }
@@ -30,7 +30,7 @@ public class NetException extends IOException {
    * @param message Human-readable error message.
    * @param errorCode The error code (`int`).
    */
-  public NetException(string message, int errorCode) {
+  NetException(string message, int errorCode) {
     super(message);
     this.code = errorCode;
   }
@@ -41,7 +41,7 @@ public class NetException extends IOException {
    * @param message Human-readable error message.
    * @param cause Underlying cause of this error.
    */
-  public NetException(string message, Throwable cause) {
+  NetException(string message, Throwable cause) {
     super(message, cause);
     this.code = 0;
   }
@@ -52,13 +52,13 @@ public class NetException extends IOException {
  *
  * @since 0.1.6
  */
-public class UnknownHostException extends NetException {
+class UnknownHostException extends NetException {
   /**
    * Constructs a new `UnknownHostException` instance.
    *
    * @param message Human-readable error message.
    */
-  public UnknownHostException(string message) {
+  UnknownHostException(string message) {
     super(message);
   }
 
@@ -68,7 +68,7 @@ public class UnknownHostException extends NetException {
    * @param message Human-readable error message.
    * @param errorCode The error code (`int`).
    */
-  public UnknownHostException(string message, int errorCode) {
+  UnknownHostException(string message, int errorCode) {
     super(message, errorCode);
   }
 }
@@ -79,13 +79,13 @@ public class UnknownHostException extends NetException {
  *
  * @since 0.1.6
  */
-public class ConnectException extends NetException {
+class ConnectException extends NetException {
   /**
    * Constructs a new `ConnectException` instance.
    *
    * @param message Human-readable error message.
    */
-  public ConnectException(string message) {
+  ConnectException(string message) {
     super(message);
   }
 
@@ -95,7 +95,7 @@ public class ConnectException extends NetException {
    * @param message Human-readable error message.
    * @param errorCode The error code (`int`).
    */
-  public ConnectException(string message, int errorCode) {
+  ConnectException(string message, int errorCode) {
     super(message, errorCode);
   }
 }
@@ -106,13 +106,13 @@ public class ConnectException extends NetException {
  *
  * @since 0.1.6
  */
-public class BindException extends NetException {
+class BindException extends NetException {
   /**
    * Constructs a new `BindException` instance.
    *
    * @param message Human-readable error message.
    */
-  public BindException(string message) {
+  BindException(string message) {
     super(message);
   }
 
@@ -122,7 +122,7 @@ public class BindException extends NetException {
    * @param message Human-readable error message.
    * @param errorCode The error code (`int`).
    */
-  public BindException(string message, int errorCode) {
+  BindException(string message, int errorCode) {
     super(message, errorCode);
   }
 }
@@ -133,13 +133,13 @@ public class BindException extends NetException {
  *
  * @since 0.1.6
  */
-public class SocketTimeoutException extends NetException {
+class SocketTimeoutException extends NetException {
   /**
    * Constructs a new `SocketTimeoutException` instance.
    *
    * @param message Human-readable error message.
    */
-  public SocketTimeoutException(string message) {
+  SocketTimeoutException(string message) {
     super(message);
   }
 
@@ -149,7 +149,7 @@ public class SocketTimeoutException extends NetException {
    * @param message Human-readable error message.
    * @param errorCode The error code (`int`).
    */
-  public SocketTimeoutException(string message, int errorCode) {
+  SocketTimeoutException(string message, int errorCode) {
     super(message, errorCode);
   }
 }
@@ -159,7 +159,7 @@ public class SocketTimeoutException extends NetException {
  *
  * @since 0.1.6
  */
-public enum ShutdownMode : int {
+enum ShutdownMode : int {
   /** Disables further receives on the socket (`SHUT_RD` / `SD_RECEIVE`). */
   READ = 0,
   /** Disables further sends and transmits TCP FIN (`SHUT_WR` / `SD_SEND`). */
@@ -174,18 +174,18 @@ public enum ShutdownMode : int {
  *
  * @since 0.1.6
  */
-public class TlsException extends NetException {
+class TlsException extends NetException {
   private int alertVal;
 
   /** RFC 8446 TLS AlertDescription code (`-1` if not associated with a wire alert). */
-  public int alertCode => alertVal;
+  int alertCode => alertVal;
 
   /**
    * Constructs a new `TlsException` instance.
    *
    * @param message Human-readable error message.
    */
-  public TlsException(string message) {
+  TlsException(string message) {
     super(message);
     this.alertVal = -1;
   }
@@ -196,7 +196,7 @@ public class TlsException extends NetException {
    * @param message Human-readable error message.
    * @param alertCode The alert code (`int`).
    */
-  public TlsException(string message, int alertCode) {
+  TlsException(string message, int alertCode) {
     super(message, alertCode);
     this.alertVal = alertCode;
   }
@@ -207,7 +207,7 @@ public class TlsException extends NetException {
    * @param message Human-readable error message.
    * @param cause Underlying cause of this error.
    */
-  public TlsException(string message, Throwable cause) {
+  TlsException(string message, Throwable cause) {
     super(message, cause);
     this.alertVal = -1;
   }
@@ -218,18 +218,18 @@ public class TlsException extends NetException {
  *
  * @since 0.1.6
  */
-public class ProxyException extends NetException {
+class ProxyException extends NetException {
   private int statusVal;
 
   /** SOCKS5 reply code (`0x01..0x08`) or HTTP status code (e.g. `407`), or `0` if none. */
-  public int statusCode => statusVal;
+  int statusCode => statusVal;
 
   /**
    * Constructs a new `ProxyException` instance.
    *
    * @param message Human-readable error message.
    */
-  public ProxyException(string message) {
+  ProxyException(string message) {
     super(message);
     this.statusVal = 0;
   }
@@ -240,7 +240,7 @@ public class ProxyException extends NetException {
    * @param message Human-readable error message.
    * @param statusCode The status code (`int`).
    */
-  public ProxyException(string message, int statusCode) {
+  ProxyException(string message, int statusCode) {
     super(message, statusCode);
     this.statusVal = statusCode;
   }
@@ -250,9 +250,9 @@ public class ProxyException extends NetException {
  *
  * @since 0.1.7
  */
-public class UrlException extends NetException {
+class UrlException extends NetException {
   /** Constructs a new `UrlException` with a diagnostic message. */
-  public UrlException(string message) {
+  UrlException(string message) {
     super(message);
   }
 }
@@ -263,26 +263,26 @@ public class UrlException extends NetException {
  *
  * @since 0.1.7
  */
-public class HttpException extends NetException {
+class HttpException extends NetException {
   private int statusVal;
 
   /** Associated HTTP status code (e.g. `400`, `413`, `502`), or `0` if none. */
-  public int statusCode => statusVal;
+  int statusCode => statusVal;
 
   /** Constructs a new `HttpException` with a diagnostic message. */
-  public HttpException(string message) {
+  HttpException(string message) {
     super(message);
     this.statusVal = 0;
   }
 
   /** Constructs a new `HttpException` with a message and HTTP status code. */
-  public HttpException(string message, int statusCode) {
+  HttpException(string message, int statusCode) {
     super(message, statusCode);
     this.statusVal = statusCode;
   }
 
   /** Constructs a new `HttpException` wrapping an underlying cause. */
-  public HttpException(string message, Throwable cause) {
+  HttpException(string message, Throwable cause) {
     super(message, cause);
     this.statusVal = 0;
   }
@@ -294,20 +294,20 @@ public class HttpException extends NetException {
  *
  * @since 0.1.7
  */
-public class WebSocketException extends NetException {
+class WebSocketException extends NetException {
   private ushort closeVal;
 
   /** Associated RFC 6455 close status code (e.g. `1002`), or `0` if none. */
-  public ushort closeCode => closeVal;
+  ushort closeCode => closeVal;
 
   /** Constructs a new `WebSocketException` with a diagnostic message. */
-  public WebSocketException(string message) {
+  WebSocketException(string message) {
     super(message);
     this.closeVal = 0u16;
   }
 
   /** Constructs a new `WebSocketException` with a message and RFC 6455 close code. */
-  public WebSocketException(string message, ushort closeCode) {
+  WebSocketException(string message, ushort closeCode) {
     super(message, (int) closeCode);
     this.closeVal = closeCode;
   }
@@ -318,9 +318,9 @@ public class WebSocketException extends NetException {
  *
  * @since 0.1.7
  */
-public class HpackException extends HttpException {
+class HpackException extends HttpException {
   /** Constructs a new `HpackException` with a diagnostic message. */
-  public HpackException(string message) {
+  HpackException(string message) {
     super(message, 400);
   }
 }
@@ -331,25 +331,25 @@ public class HpackException extends HttpException {
  *
  * @since 0.1.7
  */
-public class Http2Exception extends HttpException {
+class Http2Exception extends HttpException {
   private uint h2CodeVal;
   private uint streamIdVal;
 
   /** RFC 9113 32-bit HTTP/2 error code (e.g. `0x1` PROTOCOL_ERROR, `0x8` CANCEL). */
-  public uint h2ErrorCode => h2CodeVal;
+  uint h2ErrorCode => h2CodeVal;
 
   /** Associated HTTP/2 stream identifier (`0` for connection-level errors). */
-  public uint streamId => streamIdVal;
+  uint streamId => streamIdVal;
 
   /** Constructs a connection-level `Http2Exception`. */
-  public Http2Exception(string message, uint h2ErrorCode) {
+  Http2Exception(string message, uint h2ErrorCode) {
     super(message, (int) h2ErrorCode);
     this.h2CodeVal = h2ErrorCode;
     this.streamIdVal = 0u32;
   }
 
   /** Constructs a stream- or connection-level `Http2Exception`. */
-  public Http2Exception(string message, uint h2ErrorCode, uint streamId) {
+  Http2Exception(string message, uint h2ErrorCode, uint streamId) {
     super(message, (int) h2ErrorCode);
     this.h2CodeVal = h2ErrorCode;
     this.streamIdVal = streamId;
@@ -362,26 +362,26 @@ public class Http2Exception extends HttpException {
  *
  * @since 0.1.7
  */
-public class FtpException extends NetException {
+class FtpException extends NetException {
   private int replyVal;
 
   /** Three-digit RFC 959 FTP reply code (e.g. `530`, `550`, `425`), or `0` if none. */
-  public int replyCode => replyVal;
+  int replyCode => replyVal;
 
   /** Constructs a new `FtpException` with a diagnostic message. */
-  public FtpException(string message) {
+  FtpException(string message) {
     super(message);
     this.replyVal = 0;
   }
 
   /** Constructs a new `FtpException` with a message and FTP reply code. */
-  public FtpException(string message, int replyCode) {
+  FtpException(string message, int replyCode) {
     super(message, replyCode);
     this.replyVal = replyCode;
   }
 
   /** Constructs a new `FtpException` wrapping an underlying cause. */
-  public FtpException(string message, Throwable cause) {
+  FtpException(string message, Throwable cause) {
     super(message, cause);
     this.replyVal = 0;
   }
@@ -392,29 +392,29 @@ public class FtpException extends NetException {
  *
  * @since 0.1.7
  */
-public class QuicException extends NetException {
+class QuicException extends NetException {
   private ulong qCodeVal;
   private boolean appErrVal;
 
   /** RFC 9000 62-bit QUIC transport or application error code. */
-  public ulong quicErrorCode => qCodeVal;
+  ulong quicErrorCode => qCodeVal;
 
   /** `true` if this error originated from the application layer (e.g. HTTP/3). */
-  public boolean isApplicationError => appErrVal;
+  boolean isApplicationError => appErrVal;
 
-  public QuicException(string message) {
+  QuicException(string message) {
     super(message);
     this.qCodeVal = 0ul;
     this.appErrVal = false;
   }
 
-  public QuicException(string message, ulong errorCode) {
+  QuicException(string message, ulong errorCode) {
     super(message, (int) errorCode);
     this.qCodeVal = errorCode;
     this.appErrVal = false;
   }
 
-  public QuicException(string message, ulong errorCode, boolean isApplicationError) {
+  QuicException(string message, ulong errorCode, boolean isApplicationError) {
     super(message, (int) errorCode);
     this.qCodeVal = errorCode;
     this.appErrVal = isApplicationError;
@@ -426,23 +426,23 @@ public class QuicException extends NetException {
  *
  * @since 0.1.7
  */
-public class Http3Exception extends HttpException {
+class Http3Exception extends HttpException {
   private ulong h3CodeVal;
   private ulong streamIdVal;
 
   /** RFC 9114 HTTP/3 error code (e.g. `0x0100` H3_NO_ERROR, `0x0106` H3_FRAME_ERROR). */
-  public ulong h3ErrorCode => h3CodeVal;
+  ulong h3ErrorCode => h3CodeVal;
 
   /** Associated QUIC stream ID (`0` for connection-level errors). */
-  public ulong streamId => streamIdVal;
+  ulong streamId => streamIdVal;
 
-  public Http3Exception(string message, ulong h3ErrorCode) {
+  Http3Exception(string message, ulong h3ErrorCode) {
     super(message, (int) h3ErrorCode);
     this.h3CodeVal = h3ErrorCode;
     this.streamIdVal = 0ul;
   }
 
-  public Http3Exception(string message, ulong h3ErrorCode, ulong streamId) {
+  Http3Exception(string message, ulong h3ErrorCode, ulong streamId) {
     super(message, (int) h3ErrorCode);
     this.h3CodeVal = h3ErrorCode;
     this.streamIdVal = streamId;
