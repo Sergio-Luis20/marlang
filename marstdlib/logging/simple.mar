@@ -1,0 +1,275 @@
+import parent logging;
+
+/**
+ * Default human-readable log formatter producing lines like:
+ * `2026-12-31T23:00:00Z [INFO ] myapp.http - Server started`
+ * followed by the formatted stack trace when `record.error != null`.
+ *
+ * @since 0.1.7
+ */
+public class DefaultLogFormatter implements LogFormatter {
+  private boolean includeTimestamp;
+  private boolean includeThreadId;
+
+  public DefaultLogFormatter() {
+    this(true, false);
+  }
+
+  public DefaultLogFormatter(boolean includeTimestamp, boolean includeThreadId) {
+    this.includeTimestamp = includeTimestamp;
+    this.includeThreadId = includeThreadId;
+  }
+
+  @Override
+  public string format(LogRecord rec) {
+    StringBuilder sb = new StringBuilder(128ul);
+    if (includeTimestamp) {
+      sb.append(rec.timestamp.toISO8601String());
+      sb.append(' ');
+    }
+    sb.append('[');
+    sb.append(rec.level.paddedLabel);
+    sb.append("] ");
+    if (includeThreadId) {
+      sb.append("[tid=");
+      sb.append("\{rec.threadId}");
+      sb.append("] ");
+    }
+    if (rec.loggerName.length > 0ul) {
+      sb.append(rec.loggerName);
+      sb.append(" - ");
+    }
+    sb.append(rec.message);
+    sb.append('\n');
+    if (rec.error != null) {
+      rec.error.printStackTrace(sb);
+    }
+    return sb.toString();
+  }
+}
+
+/**
+ * Thread-safe `LogHandler` that formats records and writes them to any `TextSink`
+ * (`stderr`, `stdout`, `Writer`, `StringBuilder`, etc.).
+ *
+ * @since 0.1.7
+ */
+public class TextSinkLogHandler implements LogHandler {
+  private TextSink sink;
+  private LogFormatter formatter;
+  private LogLevel minLevel;
+
+  public TextSinkLogHandler(TextSink sink) {
+    this(sink, new DefaultLogFormatter(), LogLevel.TRACE);
+  }
+
+  public TextSinkLogHandler(TextSink sink, LogFormatter formatter, LogLevel minLevel) {
+    if (sink == null) {
+      throw new NullPointerException("sink must not be null.");
+    }
+    this.sink = sink;
+    this.formatter = formatter != null ? formatter : new DefaultLogFormatter();
+    this.minLevel = minLevel;
+  }
+
+  public synchronized void setMinLevel(LogLevel level) {
+    this.minLevel = level;
+  }
+
+  public synchronized void setFormatter(LogFormatter formatter) {
+    if (formatter == null) {
+      throw new NullPointerException("formatter must not be null.");
+    }
+    this.formatter = formatter;
+  }
+
+  @Override
+  public synchronized void handle(LogRecord rec) {
+    if (rec.level == LogLevel.OFF || rec.level.severity < minLevel.severity) {
+      return;
+    }
+    sink.print(formatter.format(rec));
+  }
+}
+
+/**
+ * Basic built-in `Logger` backed by a `SimpleLoggerProvider`.
+ *
+ * @since 0.1.7
+ */
+public class SimpleLogger implements Logger {
+  private string loggerNameVal;
+  private SimpleLoggerProvider owner;
+
+  internal SimpleLogger(string name, SimpleLoggerProvider owner) {
+    this.loggerNameVal = name;
+    this.owner = owner;
+  }
+
+  @Override
+  public string name() {
+    return loggerNameVal;
+  }
+
+  @Override
+  public boolean isEnabled(LogLevel level) {
+    if (level == LogLevel.OFF) {
+      return false;
+    }
+    LogLevel threshold = owner.effectiveLevel(loggerNameVal);
+    return threshold != LogLevel.OFF && level.severity >= threshold.severity;
+  }
+
+  @Override
+  public void emit(LogLevel level, string message, Throwable error) {
+    if (!isEnabled(level)) {
+      return;
+    }
+    LogRecord rec = new LogRecord(
+      SystemTime.now(),
+      level,
+      loggerNameVal,
+      message,
+      error,
+      current_thread_id()
+    );
+    owner.dispatch(rec);
+  }
+}
+
+/**
+ * Thread-safe built-in `LoggerProvider` supporting a root `LogLevel`,
+ * dot-separated hierarchical level overrides (e.g. `"myapp.net"` applies to
+ * `"myapp.net.http"`), and pluggable `LogHandler`s (defaulting to `mario.stderr`).
+ *
+ * @since 0.1.7
+ */
+public class SimpleLoggerProvider implements LoggerProvider {
+  private LogLevel rootLevelVal;
+  private HashMap<string, LogLevel> levelOverrides;
+  private ArrayList<LogHandler> handlers;
+  private HashMap<string, SimpleLogger> cache;
+
+  public SimpleLoggerProvider() {
+    this(LogLevel.INFO, new TextSinkLogHandler(stderr));
+  }
+
+  public SimpleLoggerProvider(LogLevel rootLevel, LogHandler initialHandler) {
+    this.rootLevelVal = rootLevel;
+    this.levelOverrides = new HashMap<string, LogLevel>();
+    this.handlers = new ArrayList<LogHandler>(2ul);
+    if (initialHandler != null) {
+      this.handlers.add(initialHandler);
+    }
+    this.cache = new HashMap<string, SimpleLogger>();
+  }
+
+  public synchronized LogLevel rootLevel => rootLevelVal;
+
+  public synchronized void setRootLevel(LogLevel level) {
+    this.rootLevelVal = level;
+  }
+
+  /** Sets a level override for logger `prefix` and all dot-separated children under it. */
+  public synchronized void setLevel(string prefix, LogLevel level) {
+    levelOverrides.put(prefix, level);
+  }
+
+  /** Removes a previously registered level override for `prefix`. */
+  public synchronized void clearLevel(string prefix) {
+    levelOverrides.remove(prefix);
+  }
+
+  public synchronized void clearLevelOverrides() {
+    levelOverrides.clear();
+  }
+
+  public synchronized void addHandler(LogHandler handler) {
+    if (handler == null) {
+      throw new NullPointerException("handler must not be null.");
+    }
+    handlers.add(handler);
+  }
+
+  public synchronized void clearHandlers() {
+    handlers.clear();
+  }
+
+  public synchronized void setHandler(LogHandler handler) {
+    handlers.clear();
+    if (handler != null) {
+      handlers.add(handler);
+    }
+  }
+
+  /** Resolves the most specific configured `LogLevel` for `loggerName` along dot boundaries. */
+  public synchronized LogLevel effectiveLevel(string loggerName) {
+    Maybe<LogLevel> exact = levelOverrides.tryGet(loggerName);
+    if (exact.isPresent) {
+      return exact.unwrap();
+    }
+    string cur = loggerName;
+    while (true) {
+      ulong? dot = last_index_of(cur, '.');
+      if (dot == null) {
+        break;
+      }
+      cur = slice_bytes(cur, 0ul, dot!);
+      Maybe<LogLevel> parentLvl = levelOverrides.tryGet(cur);
+      if (parentLvl.isPresent) {
+        return parentLvl.unwrap();
+      }
+    }
+    return rootLevelVal;
+  }
+
+  internal void dispatch(LogRecord rec) {
+    LogHandler[] snapshot;
+    synchronized (this) {
+      snapshot = handlers.toArray();
+    }
+    for (var h : snapshot) {
+      h.handle(rec);
+    }
+  }
+
+  @Override
+  public synchronized Logger getLogger(string name) {
+    Maybe<SimpleLogger> existing = cache.tryGet(name);
+    if (existing.isPresent) {
+      return existing.unwrap();
+    }
+    SimpleLogger fresh = new SimpleLogger(name, this);
+    cache.put(name, fresh);
+    return fresh;
+  }
+}
+
+/**
+ * Silent no-op `Logger` implementation that discards all log messages.
+ *
+ * @since 0.1.7
+ */
+public class NoOpLogger implements Logger {
+  private string nameVal;
+
+  public NoOpLogger(string name) {
+    this.nameVal = name;
+  }
+
+  @Override public string name() { return nameVal; }
+  @Override public boolean isEnabled(LogLevel level) { return false; }
+  @Override public void emit(LogLevel level, string message, Throwable error) {}
+}
+
+/**
+ * `LoggerProvider` that returns `NoOpLogger` instances (disables logging completely).
+ *
+ * @since 0.1.7
+ */
+public class NoOpLoggerProvider implements LoggerProvider {
+  @Override
+  public Logger getLogger(string name) {
+    return new NoOpLogger(name);
+  }
+}

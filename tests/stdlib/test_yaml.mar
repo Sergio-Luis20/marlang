@@ -1,0 +1,256 @@
+import collections;
+import mario;
+import strings;
+import testing;
+import yaml;
+
+void test_yaml_mar_manifest_and_core_schema() {
+  string manifest = """
+---
+# Mar project manifest (mar.yml)
+package:
+  name: my-http-service
+  version: 0.1.7
+  country: NO          # YAML 1.2 Core Schema: NO is a string, NOT false!
+  enabled: true
+  debug: False
+  empty_field:
+  explicit_null: ~
+  hex_mask: 0xFF
+  file_mode: 0o755
+  threshold: 0.75
+
+platforms: [linux, windows, macos]
+
+dependencies:
+  - name: sqlite-mar
+    version: "1.4.2"
+    optional: false
+  - name: webp-codec
+    path: ../libs/webp
+    features: { simd: true, threads: 4 }
+
+description: |-
+  Line one of description.
+  Line two with # literal hash.
+
+summary: >-
+  Folded paragraph
+  joined with spaces.
+
+  Second paragraph.
+...
+""";
+
+  YamlValue doc = yaml_parse(manifest);
+  assert_true(doc.isMapping);
+  assert_true(doc.containsKey("package"));
+
+  YamlValue pkg = doc.require("package");
+  assert_equals("my-http-service", pkg.getString("name")!);
+  assert_equals("0.1.7", pkg.getString("version")!);
+  // Verify NO Norway problem!
+  assert_true(pkg.require("country").isString);
+  assert_equals("NO", pkg.getString("country")!);
+  assert_true(pkg.getBool("enabled")!);
+  assert_false(pkg.getBool("debug")!);
+  assert_true(pkg.require("empty_field").isNull);
+  assert_true(pkg.require("explicit_null").isNull);
+  assert_equals(255l, pkg.getLong("hex_mask")!);
+  assert_equals(493l, pkg.getLong("file_mode")!);
+  assert_approx(0.75, pkg.getDouble("threshold")!, 1e-9);
+
+  // Flow sequence
+  YamlValue plats = doc.require("platforms");
+  assert_equals(3ul, plats.size());
+  assert_equals("linux", plats.at(0ul).asString());
+  assert_equals("windows", plats.at(1ul).asString());
+  assert_equals("macos", plats.at(2ul).asString());
+
+  // Sequence of mappings + nested flow mapping
+  YamlValue deps = doc.require("dependencies");
+  assert_equals(2ul, deps.size());
+  assert_equals("sqlite-mar", deps.at(0ul).getString("name")!);
+  assert_equals("1.4.2", deps.at(0ul).getString("version")!);
+  assert_false(deps.at(0ul).getBool("optional")!);
+
+  YamlValue dep2 = deps.at(1ul);
+  assert_equals("webp-codec", dep2.getString("name")!);
+  assert_equals("../libs/webp", dep2.getString("path")!);
+  YamlValue feats = dep2.require("features");
+  assert_true(feats.getBool("simd")!);
+  assert_equals(4l, feats.getLong("threads")!);
+
+  // Literal (|-) and folded (>-) block scalars
+  assert_equals("Line one of description.\nLine two with # literal hash.", doc.getString("description")!);
+  assert_equals("Folded paragraph joined with spaces.\nSecond paragraph.", doc.getString("summary")!);
+}
+
+void test_yaml_quoting_zero_indent_seq_and_roundtrip() {
+  string raw = """
+url: https://marlang.dev:8443/docs
+single: 'it''s escaped'
+double: "line1\\nline2\\u0021"
+yes_word: yes
+off_word: off
+items:
+- alpha
+- beta
+""";
+  YamlValue v = yaml_parse(raw);
+  assert_equals("https://marlang.dev:8443/docs", v.getString("url")!);
+  assert_equals("it's escaped", v.getString("single")!);
+  assert_equals("line1\nline2!", v.getString("double")!);
+  assert_equals("yes", v.getString("yes_word")!);
+  assert_equals("off", v.getString("off_word")!);
+  assert_equals(2ul, v.require("items").size());
+  assert_equals("beta", v.require("items").at(1ul).asString());
+
+  // Serialize -> parse round-trip preserves structure and types
+  YamlValue built = YamlValue.emptyMapping()
+    .put("name", "demo")
+    .put("boolStr", "true")
+    .put("numStr", "42")
+    .put("count", 42l)
+    .put("active", true)
+    .put("list", YamlValue.emptySequence().add("a: b").add("plain").add(99));
+  string emitted = yaml_stringify(built);
+  YamlValue reparsed = yaml_parse(emitted);
+  assert_equals(built, reparsed);
+  assert_true(reparsed.require("boolStr").isString);
+  assert_true(reparsed.require("numStr").isString);
+  assert_true(reparsed.require("count").isInt);
+}
+
+void test_yaml_security_rejections() {
+  assert_throws<YamlException>(() -> { yaml_parse("a: &anchor 1\nb: *anchor"); });
+  assert_throws<YamlException>(() -> { yaml_parse("a: *alias"); });
+  assert_throws<YamlException>(() -> { yaml_parse("a: !!python/object/apply:os.system [ls]"); });
+  assert_throws<YamlException>(() -> { yaml_parse("root:\n\tchild: 1"); });
+  assert_throws<YamlException>(() -> { yaml_parse("a:\n  b:\n    c:\n      d: 1", YamlParseOptions(2ul)); });
+  assert_true(yaml_try_parse("bad: [1, 2").isEmpty);
+}
+
+
+dummy ProjectCfg {
+  string name;
+  string version;
+  boolean release;
+}
+
+<T> string yaml_codec_roundtrip(TreeCodec<T> codec, string raw) {
+  return codec.stringify(codec.parse(raw));
+}
+
+void test_yaml_static_facade_dummy_js_like_and_tree_codec() {
+  string manifest = """
+package:
+  name: mar-build
+  version: 0.1.7
+  enabled: true
+platforms: [linux, windows]
+dependencies:
+  - name: sqlite
+    port: 5432
+""";
+
+  // JS-like YAML.parse without explicit casts!
+  dummy m = YAML.parse(manifest);
+  dummy pkg = m.package;
+  string pkgName = pkg.name;
+  string pkgVer = pkg.version;
+  boolean enabled = pkg.enabled;
+  string[] plats = m.platforms;
+  dummy[] deps = m.dependencies;
+  string depName = deps[0].name;
+  long depPort = deps[0].port;
+
+  assert_equals("mar-build", pkgName);
+  assert_equals("0.1.7", pkgVer);
+  assert_true(enabled);
+  assert_equals(2ul, plats.length);
+  assert_equals("windows", plats[1]);
+  assert_equals("sqlite", depName);
+  assert_equals(5432l, depPort);
+
+  // Polymorphic TreeCodec<YamlValue> round-trip
+  assert_equals("yaml", YAML.codec().formatName());
+  string rt = yaml_codec_roundtrip<YamlValue>(YAML.codec(), manifest);
+  assert_equals(YAML.parseTree(manifest), YAML.parseTree(rt));
+
+  // Static dummy -> YAML.stringify -> YAML.parse
+  ProjectCfg cfg = { name: "demo", version: "1.0.0", release: false }
+  string y = YAML.stringify(cfg);
+  dummy parsedCfg = YAML.parse(y);
+  string cName = parsedCfg.name;
+  boolean cRel = parsedCfg.release;
+  assert_equals("demo", cName);
+  assert_false(cRel);
+
+  // Cycle protection
+  dummy cyc = {};
+  cyc.forceSet("loop", cyc);
+  assert_throws<YamlException>(() -> { YAML.stringify(cyc); });
+}
+
+
+void test_yaml_streaming_from_reader() {
+  string raw = """
+---
+# Streamed mar.yml
+package:
+  name: streamed-app
+  version: 0.2.0
+  country: NO
+  enabled: true
+notes: |-
+  First line
+  Second line
+
+dependencies:
+  - name: pg-driver
+    port: 5432
+...
+""";
+
+  // 1. Direct StringReader -> YAML.parse (dynamic dummy)
+  try (StringReader sr = new StringReader(raw)) {
+    dummy doc = YAML.parse(sr);
+    dummy pkg = doc.package;
+    string pName = pkg.name;
+    string country = pkg.country;
+    boolean enabled = pkg.enabled;
+    string notes = doc.notes;
+    dummy[] deps = doc.dependencies;
+    string depName = deps[0].name;
+    long depPort = deps[0].port;
+    assert_equals("streamed-app", pName);
+    assert_equals("NO", country);
+    assert_true(enabled);
+    assert_equals("First line\nSecond line", notes);
+    assert_equals("pg-driver", depName);
+    assert_equals(5432l, depPort);
+  }
+
+  // 2. BufferedReader over ByteArrayInputStream -> TreeCodec<YamlValue>.parseTree(TextSource)
+  try (BufferedReader br = new BufferedReader(new ByteArrayInputStream(raw.toBytes()), 16ul)) {
+    TreeCodec<YamlValue> codec = YAML.codec();
+    YamlValue tree = codec.parseTree(br);
+    assert_equals(yaml_parse(raw), tree);
+  }
+
+  // 3. Streaming security rejection (anchors/aliases/tabs)
+  try (StringReader bad = new StringReader("a: &x 1\nb: *x")) {
+    assert_throws<YamlException>(() -> { yaml_parse(bad); });
+  }
+}
+
+int main() {
+  test_yaml_mar_manifest_and_core_schema();
+  test_yaml_quoting_zero_indent_seq_and_roundtrip();
+  test_yaml_security_rejections();
+  test_yaml_static_facade_dummy_js_like_and_tree_codec();
+  test_yaml_streaming_from_reader();
+  stdout.println("ALL yaml tests passed!");
+  return 0;
+}

@@ -1,0 +1,533 @@
+import parent xml;
+
+// ==================== XmlNode / XmlDocument <-> dummy Bridge ====================
+
+private boolean xml_is_simple_text_leaf(XmlNode node) {
+  if (!node.isElement) return false;
+  if (!node.attributes.isEmpty()) return false;
+  for (var ch : node.children) {
+    if (ch.isElement) return false;
+  }
+  return true;
+}
+
+/**
+ * Converts an `XmlNode` element into a dynamic `dummy` using the conventions:
+ * - `_tag`: element tag name;
+ * - `_attrs`: nested `dummy` containing XML attributes (when attributes exist);
+ * - `_text`: concatenated direct text/CDATA payload (when present);
+ * - Child elements keyed by tag name: simple text-only leaves simplify directly
+ *   to `string`, structured children become `dummy`, and repeated sibling tags
+ *   become `string[]` (when all are simple leaves) or `dummy[]`.
+ */
+public dummy xml_node_to_dummy(XmlNode node) {
+  if (node == null || !node.isElement) {
+    throw new XmlException("xml_node_to_dummy requires an ELEMENT node");
+  }
+  dummy d = {};
+  d.forceSet("_tag", node.name);
+
+  if (!node.attributes.isEmpty()) {
+    dummy attrDummy = {};
+    for (var entry : node.attributes) {
+      attrDummy.forceSet(entry.key, entry.value);
+    }
+    d.forceSet("_attrs", attrDummy);
+  }
+
+  // Collect direct text/CDATA and group direct child elements by tag name
+  StringBuilder directText = new StringBuilder(16ul);
+  LinkedHashMap<string, ArrayList<XmlNode>> groups = new LinkedHashMap<string, ArrayList<XmlNode>>();
+
+  for (var ch : node.children) {
+    if (ch.isText || ch.isCdata) {
+      directText.append(ch.value);
+    } else if (ch.isElement) {
+      Maybe<ArrayList<XmlNode>> existing = groups.tryGet(ch.name);
+      if (existing.isPresent) {
+        existing.unwrap().add(ch);
+      } else {
+        ArrayList<XmlNode> list = new ArrayList<XmlNode>(2ul);
+        list.add(ch);
+        groups.put(ch.name, list);
+      }
+    }
+  }
+
+  if (!directText.isEmpty) {
+    d.forceSet("_text", directText.toString());
+  }
+
+  for (var entry : groups) {
+    string tag = entry.key;
+    ArrayList<XmlNode> list = entry.value;
+    if (list.size() == 1ul) {
+      XmlNode only = list[0];
+      if (xml_is_simple_text_leaf(only)) {
+        d.forceSet(tag, only.textContent());
+      } else {
+        d.forceSet(tag, xml_node_to_dummy(only));
+      }
+    } else {
+      boolean allSimple = true;
+      for (var item : list) {
+        if (!xml_is_simple_text_leaf(item)) {
+          allSimple = false;
+          break;
+        }
+      }
+      if (allSimple) {
+        string[] texts = new string[list.size()];
+        for (var i, var item : list) {
+          texts[i] = item.textContent();
+        }
+        d.forceSet(tag, texts);
+      } else {
+        dummy[] subs = new dummy[list.size()];
+        for (var i, var item : list) {
+          subs[i] = xml_node_to_dummy(item);
+        }
+        d.forceSet(tag, subs);
+      }
+    }
+  }
+  return d;
+}
+
+/** Converts an `XmlDocument` into a dynamic `dummy` representing its root element. */
+public dummy xml_to_dummy(XmlDocument doc) {
+  if (doc == null) {
+    throw new XmlException("XmlDocument cannot be null");
+  }
+  return xml_node_to_dummy(doc.root);
+}
+
+private string xml_scalar_field_to_string(dummy d, string key) {
+  string t = d.typeOf(key);
+  if (t == "null") return "";
+  if (t == "string") return (string) d.get(key);
+  if (t == "boolean") return ((boolean) d.get(key)) ? "true" : "false";
+  if (t == "byte" || t == "short" || t == "int" || t == "long"
+      || t == "ubyte" || t == "ushort" || t == "uint" || t == "ulong") {
+    long v = (long) d.get(key);
+    return "\{v}";
+  }
+  if (t == "half" || t == "float" || t == "double" || t == "decimal") {
+    double v = (double) d.get(key);
+    return "\{v}";
+  }
+  if (t == "char") {
+    char c = (char) d.get(key);
+    return "\{c}";
+  }
+  if (t == "string?") {
+    string? v = (string?) d.get(key);
+    return v != null ? v! : "";
+  }
+  if (t == "int?") {
+    int? v = (int?) d.get(key);
+    return v != null ? "\{v!}" : "";
+  }
+  if (t == "long?") {
+    long? v = (long?) d.get(key);
+    return v != null ? "\{v!}" : "";
+  }
+  if (t == "double?") {
+    double? v = (double?) d.get(key);
+    return v != null ? "\{v!}" : "";
+  }
+  if (t == "boolean?") {
+    boolean? v = (boolean?) d.get(key);
+    return v != null ? (v! ? "true" : "false") : "";
+  }
+  try {
+    object o = (object) d.get(key);
+    return o != null ? o.toString() : "";
+  } catch (CastException ignored) {
+    throw new XmlException("Unsupported scalar type '\{t}' for XML field '\{key}'");
+  }
+}
+
+private void xml_append_dummy_field(XmlNode parent, dummy d, string key, ValueHashSet<object> active) {
+  string t = d.typeOf(key);
+  if (t == "null") {
+    parent.addChild(XmlNode.element(key));
+    return;
+  }
+  if (t == "string[]") {
+    string[] arr = (string[]) d.get(key);
+    for (var s : arr) {
+      parent.addChild(XmlNode.element(key).addText(s));
+    }
+    return;
+  }
+  if (t == "long[]") {
+    long[] arr = (long[]) d.get(key);
+    for (var n : arr) {
+      parent.addChild(XmlNode.element(key).addText("\{n}"));
+    }
+    return;
+  }
+  if (t == "int[]") {
+    int[] arr = (int[]) d.get(key);
+    for (var n : arr) {
+      parent.addChild(XmlNode.element(key).addText("\{n}"));
+    }
+    return;
+  }
+  if (t == "double[]") {
+    double[] arr = (double[]) d.get(key);
+    for (var x : arr) {
+      parent.addChild(XmlNode.element(key).addText("\{x}"));
+    }
+    return;
+  }
+  if (t == "boolean[]") {
+    boolean[] arr = (boolean[]) d.get(key);
+    for (var b : arr) {
+      parent.addChild(XmlNode.element(key).addText(b ? "true" : "false"));
+    }
+    return;
+  }
+  if (t == "dummy[]") {
+    dummy[] arr = (dummy[]) d.get(key);
+    for (var sub : arr) {
+      if (sub != null) {
+        parent.addChild(xml_dummy_to_node_guarded(key, sub, active));
+      }
+    }
+    return;
+  }
+  if (t == "XmlNode[]") {
+    XmlNode[] arr = (XmlNode[]) d.get(key);
+    for (var ch : arr) {
+      if (ch != null) parent.addChild(ch);
+    }
+    return;
+  }
+  if (t == "XmlNode") {
+    XmlNode ch = (XmlNode) d.get(key);
+    if (ch != null) parent.addChild(ch);
+    return;
+  }
+  if (t == "dummy") {
+    dummy sub = (dummy) d.get(key);
+    if (sub == null) {
+      parent.addChild(XmlNode.element(key));
+    } else {
+      parent.addChild(xml_dummy_to_node_guarded(key, sub, active));
+    }
+    return;
+  }
+  // Check for static dummy subtype (`User <: dummy <: object`)
+  if (t != "string" && t != "boolean" && t != "int" && t != "long" && t != "double" && t != "float"
+      && t != "byte" && t != "short" && t != "ubyte" && t != "ushort" && t != "uint" && t != "ulong"
+      && t != "half" && t != "decimal" && t != "char"
+      && !ends_with(t, "?")) {
+    try {
+      object o = (object) d.get(key);
+      if (o == null) {
+        parent.addChild(XmlNode.element(key));
+        return;
+      }
+      if (o is dummy sub) {
+        parent.addChild(xml_dummy_to_node_guarded(key, sub, active));
+        return;
+      }
+      if (o is XmlNode xn) {
+        parent.addChild(xn);
+        return;
+      }
+    } catch (CastException ignored) {
+    }
+  }
+
+  string textVal = xml_scalar_field_to_string(d, key);
+  XmlNode leaf = XmlNode.element(key);
+  if (textVal.length > 0ul) {
+    leaf.addText(textVal);
+  }
+  parent.addChild(leaf);
+}
+
+private XmlNode xml_dummy_to_node_guarded(string fallbackTag, dummy value, ValueHashSet<object> active) {
+  if (value == null) {
+    throw new XmlException("Cannot convert null dummy to XML element");
+  }
+  if (!active.add(value)) {
+    throw new XmlException("Cannot serialize cyclic dummy reference to XML");
+  }
+  try {
+    string tagName = fallbackTag;
+    if (value.hasField("_tag") && value.typeOf("_tag") == "string") {
+      string explicitTag = (string) value.get("_tag");
+      if (explicitTag.length > 0ul) {
+        tagName = explicitTag;
+      }
+    }
+    if (tagName.length == 0ul) {
+      tagName = "root";
+    }
+    XmlNode elem = XmlNode.element(tagName);
+
+    if (value.hasField("_attrs")) {
+      dummy attrsDummy = null;
+      string at = value.typeOf("_attrs");
+      if (at == "dummy") {
+        attrsDummy = (dummy) value.get("_attrs");
+      } else if (at != "null") {
+        object ao = (object) value.get("_attrs");
+        if (ao is dummy ad) attrsDummy = ad;
+      }
+      if (attrsDummy != null) {
+        for (var aKey : attrsDummy.fields) {
+          elem.setAttr(aKey, xml_scalar_field_to_string(attrsDummy, aKey));
+        }
+      }
+    }
+
+    if (value.hasField("_text")) {
+      string txt = xml_scalar_field_to_string(value, "_text");
+      if (txt.length > 0ul) {
+        elem.addText(txt);
+      }
+    }
+
+    for (var key : value.fields) {
+      if (key == "_tag" || key == "_attrs" || key == "_text") {
+        continue;
+      }
+      xml_append_dummy_field(elem, value, key, active);
+    }
+    return elem;
+  } finally {
+    active.remove(value);
+  }
+}
+
+/**
+ * Converts a dynamic or static `dummy` into an `XmlNode` element.
+ * Uses `value._tag` when present, otherwise `fallbackTag` (defaulting to `"root"`).
+ */
+public XmlNode xml_dummy_to_node(string fallbackTag, dummy value) {
+  ValueHashSet<object> active = new ValueHashSet<object>(8ul);
+  return xml_dummy_to_node_guarded(fallbackTag, value, active);
+}
+
+/** Converts a dynamic or static `dummy` into a complete `XmlDocument`. */
+public XmlDocument xml_from_dummy(dummy value) {
+  return new XmlDocument(xml_dummy_to_node("root", value));
+}
+
+/** Converts a dynamic or static `dummy` into an `XmlDocument` with an explicit root tag name. */
+public XmlDocument xml_from_dummy(string rootTag, dummy value) {
+  return new XmlDocument(xml_dummy_to_node(rootTag, value));
+}
+
+// ==================== TreeCodec<XmlDocument> Implementation & Static XML Facade ====================
+
+/**
+ * Configurable `TreeCodec<XmlDocument>` implementation for basic XXE-safe XML 1.0.
+ *
+ * @since 0.1.7
+ */
+public class XmlCodec implements TreeCodec<XmlDocument> {
+  private XmlParseOptions parseOpts;
+  private ulong prettyIndent;
+
+  public XmlCodec() {
+    this(XmlParseOptions(), 2ul);
+  }
+
+  public XmlCodec(XmlParseOptions options) {
+    this(options, 2ul);
+  }
+
+  public XmlCodec(XmlParseOptions options, ulong prettyIndent) {
+    this.parseOpts = options;
+    this.prettyIndent = prettyIndent == 0ul ? 2ul : prettyIndent;
+  }
+
+  @Override
+  public string formatName() {
+    return "xml";
+  }
+
+  @Override
+  public dummy parse(string text) {
+    return xml_to_dummy(xml_parse(text, parseOpts));
+  }
+
+  @Override
+  public XmlDocument parseTree(string text) {
+    return xml_parse(text, parseOpts);
+  }
+
+  @Override
+  public Maybe<XmlDocument> tryParseTree(string text) {
+    try {
+      return some(xml_parse(text, parseOpts));
+    } catch (XmlException ignored) {
+      return Maybe<XmlDocument>.none();
+    }
+  }
+
+  @Override
+  public dummy parse(TextSource source) {
+    return xml_to_dummy(xml_parse(source, parseOpts));
+  }
+
+  @Override
+  public XmlDocument parseTree(TextSource source) {
+    return xml_parse(source, parseOpts);
+  }
+
+  @Override
+  public Maybe<XmlDocument> tryParseTree(TextSource source) {
+    try {
+      return some(xml_parse(source, parseOpts));
+    } catch (XmlException ignored) {
+      return Maybe<XmlDocument>.none();
+    }
+  }
+
+  @Override
+  public string stringify(dummy value) {
+    return xml_stringify(xml_from_dummy(value));
+  }
+
+  @Override
+  public string stringifyTree(XmlDocument tree) {
+    return xml_stringify(tree);
+  }
+
+  @Override
+  public string stringifyPretty(dummy value) {
+    return xml_stringify_pretty(xml_from_dummy(value), prettyIndent);
+  }
+
+  @Override
+  public string stringifyTreePretty(XmlDocument tree) {
+    return xml_stringify_pretty(tree, prettyIndent);
+  }
+
+  @Override
+  public dummy toDummy(XmlDocument tree) {
+    return xml_to_dummy(tree);
+  }
+
+  @Override
+  public XmlDocument fromDummy(dummy value) {
+    return xml_from_dummy(value);
+  }
+}
+
+private const XmlCodec DEFAULT_XML_CODEC = new XmlCodec();
+
+/**
+ * Static convenience facade (`XML.parse(str)`, `XML.stringify(obj)`) backed by
+ * Mar dynamic/static `dummy` values and `XmlDocument` trees.
+ *
+ * @since 0.1.7
+ */
+public class XML {
+  /** Returns the shared default `XmlCodec` (`TreeCodec<XmlDocument>`). */
+  public static XmlCodec codec() {
+    return DEFAULT_XML_CODEC;
+  }
+
+  /** Parses an XML document directly into a dynamic `dummy` representing its root element. */
+  public static dummy parse(string text) {
+    return DEFAULT_XML_CODEC.parse(text);
+  }
+
+  public static dummy parse(string text, XmlParseOptions options) {
+    return xml_to_dummy(xml_parse(text, options));
+  }
+
+  /** Parses an XML document into a strongly-typed `XmlDocument` tree. */
+  public static XmlDocument parseTree(string text) {
+    return xml_parse(text);
+  }
+
+  public static XmlDocument parseTree(string text, XmlParseOptions options) {
+    return xml_parse(text, options);
+  }
+
+  public static Maybe<XmlDocument> tryParseTree(string text) {
+    return xml_try_parse(text);
+  }
+
+  /** Incrementally parses an XML document from a `TextSource` (`mario.Reader`) into a dynamic `dummy`. */
+  public static dummy parse(TextSource source) {
+    return DEFAULT_XML_CODEC.parse(source);
+  }
+
+  public static dummy parse(TextSource source, XmlParseOptions options) {
+    return xml_to_dummy(xml_parse(source, options));
+  }
+
+  /** Incrementally parses an XML document from a `TextSource` (`mario.Reader`) into an `XmlDocument` tree. */
+  public static XmlDocument parseTree(TextSource source) {
+    return xml_parse(source);
+  }
+
+  public static XmlDocument parseTree(TextSource source, XmlParseOptions options) {
+    return xml_parse(source, options);
+  }
+
+  public static Maybe<XmlDocument> tryParseTree(TextSource source) {
+    return xml_try_parse(source);
+  }
+
+  /** Serializes a dynamic or static `dummy` into compact XML (using `_tag` or `"root"`). */
+  public static string stringify(dummy value) {
+    return xml_stringify(xml_from_dummy(value));
+  }
+
+  /** Serializes a dynamic or static `dummy` into compact XML using `rootTag` as fallback root tag. */
+  public static string stringify(string rootTag, dummy value) {
+    return xml_stringify(xml_from_dummy(rootTag, value));
+  }
+
+  /** Serializes an `XmlDocument` tree into compact XML. */
+  public static string stringify(XmlDocument doc) {
+    return xml_stringify(doc);
+  }
+
+  public static string stringifyPretty(dummy value) {
+    return xml_stringify_pretty(xml_from_dummy(value), 2ul);
+  }
+
+  public static string stringifyPretty(dummy value, ulong indentSpaces) {
+    return xml_stringify_pretty(xml_from_dummy(value), indentSpaces);
+  }
+
+  public static string stringifyPretty(string rootTag, dummy value) {
+    return xml_stringify_pretty(xml_from_dummy(rootTag, value), 2ul);
+  }
+
+  public static string stringifyPretty(XmlDocument doc) {
+    return xml_stringify_pretty(doc, 2ul);
+  }
+
+  public static string stringifyPretty(XmlDocument doc, ulong indentSpaces) {
+    return xml_stringify_pretty(doc, indentSpaces);
+  }
+
+  public static dummy toDummy(XmlDocument doc) {
+    return xml_to_dummy(doc);
+  }
+
+  public static dummy toDummy(XmlNode node) {
+    return xml_node_to_dummy(node);
+  }
+
+  public static XmlDocument fromDummy(dummy value) {
+    return xml_from_dummy(value);
+  }
+
+  public static XmlDocument fromDummy(string rootTag, dummy value) {
+    return xml_from_dummy(rootTag, value);
+  }
+}

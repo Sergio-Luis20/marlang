@@ -1,0 +1,243 @@
+import collections;
+import json;
+import mario;
+import strings;
+import testing;
+
+void test_json_parse_scalars_escapes_and_surrogates() {
+  assert_true(json_parse("null").isNull);
+  assert_true(json_parse("true").asBool());
+  assert_false(json_parse("false").asBool());
+  assert_equals(0l, json_parse("0").asLong());
+  assert_equals(-42l, json_parse("-42").asLong());
+  assert_equals(9007199254740993l, json_parse("9007199254740993").asLong());
+  assert_approx(3.14159, json_parse("3.14159").asDouble(), 1e-9);
+  assert_approx(-1.5e-4, json_parse("-1.5e-4").asDouble(), 1e-12);
+
+  // Escapes + BMP \uXXXX + UTF-16 surrogate pair (\uD83D\uDE80 == 🚀)
+  JsonValue s = json_parse("\"ol\\u00e1\\n\\t\\\"mundo\\\" \\uD83D\\uDE80\"");
+  assert_equals("olá\n\t\"mundo\" 🚀", s.asString());
+}
+
+void test_json_objects_arrays_roundtrip_and_pretty() {
+  string raw = """
+{
+  "name": "mar-app",
+  "version": "0.1.7",
+  "port": 8080,
+  "tls": true,
+  "tags": ["fast", "native", null],
+  "nested": { "pi": 3.5, "emptyArr": [], "emptyObj": {} }
+}
+""";
+  JsonValue doc = json_parse(raw);
+  assert_true(doc.isObject);
+  assert_true(doc.containsKey("name"));
+  assert_false(doc.containsKey("missing"));
+  assert_equals("mar-app", doc.getString("name")!);
+  assert_equals(8080l, doc.getLong("port")!);
+  assert_true(doc.getBool("tls")!);
+
+  // Insertion order preserved
+  string[] ks = doc.keys();
+  assert_equals(6ul, ks.length);
+  assert_equals("name", ks[0]);
+  assert_equals("nested", ks[5]);
+
+  JsonValue tags = doc.require("tags");
+  assert_equals(3ul, tags.size());
+  assert_equals("fast", tags.at(0ul).asString());
+  assert_true(tags.at(2ul).isNull);
+
+  // Compact & pretty round-trip equality
+  string compact = json_stringify(doc);
+  assert_equals(doc, json_parse(compact));
+
+  string pretty = doc.toPrettyString(2ul);
+  assert_true(contains(pretty, "\n  \"name\": \"mar-app\""));
+  assert_equals(doc, json_parse(pretty));
+
+  // Fluent builder API
+  JsonValue built = JsonValue.emptyObject()
+    .put("id", 123l)
+    .put("ok", true)
+    .put("items", JsonValue.emptyArray().add("a").add(2).addNull());
+  assert_equals("{\"id\":123,\"ok\":true,\"items\":[\"a\",2,null]}", built.toString());
+
+  // Optional JSONC mode (comments + trailing commas)
+  JsonValue jc = json_parse("{ /* comment */ \"a\": [1, 2,], // line\n }", JsonParseOptions.jsonc());
+  assert_equals(2ul, jc.require("a").size());
+}
+
+void test_json_strict_error_rejections_and_depth_limit() {
+  assert_true(json_try_parse("").isEmpty);
+  assert_true(json_try_parse("01").isEmpty);
+  assert_true(json_try_parse("+5").isEmpty);
+  assert_true(json_try_parse("1.").isEmpty);
+  assert_true(json_try_parse("[1, 2,]").isEmpty);
+  assert_true(json_try_parse("{\"a\":1} trailing").isEmpty);
+  assert_true(json_try_parse("\"unterminated").isEmpty);
+  assert_true(json_try_parse("\"bad\nctrl\"").isEmpty);
+  assert_true(json_try_parse("\"\\uD83D\"").isEmpty);
+  assert_true(json_try_parse("\"\\uDE80\"").isEmpty);
+  assert_throws<JsonException>(() -> { JsonValue.ofDouble(double.NAN); });
+  assert_throws<JsonException>(() -> { JsonValue.ofDouble(double.POS_INF); });
+
+  // Depth limit DoS guard
+  assert_throws<JsonException>(() -> {
+    json_parse("[[[[1]]]]", JsonParseOptions(3ul, false, false));
+  });
+}
+
+
+dummy AddressDummy {
+  string city;
+  int zip;
+}
+
+dummy UserDummy {
+  string name;
+  int age;
+  boolean active;
+  string? nickname;
+  AddressDummy address;
+}
+
+<T> string round_trip_with_codec(TreeCodec<T> codec, string raw) {
+  dummy d = codec.parse(raw);
+  return codec.stringify(d);
+}
+
+void test_json_static_facade_dummy_js_like_and_tree_codec() {
+  string raw = """
+{
+  "name": "mar-app",
+  "port": 8080,
+  "tls": true,
+  "tags": ["fast", "native"],
+  "scores": [10, 20, 30],
+  "emptyOpt": null,
+  "nested": { "pi": 3.5 }
+}
+""";
+
+  // JS-like JSON.parse -> NO explicit casts needed on unknown dynamic dummy fields!
+  dummy obj = JSON.parse(raw);
+  string name = obj.name;
+  long port = obj.port;
+  boolean tls = obj.tls;
+  string[] tags = obj.tags;
+  long[] scores = obj.scores;
+  string? emptyOpt = obj.emptyOpt;
+  string? presentOpt = obj.name;
+  long? presentPortOpt = obj.port;
+  dummy nested = obj.nested;
+  double pi = nested.pi;
+
+  assert_equals("mar-app", name);
+  assert_equals(8080l, port);
+  assert_true(tls);
+  assert_equals(2ul, tags.length);
+  assert_equals("native", tags[1]);
+  assert_equals(3ul, scores.length);
+  assert_equals(30l, scores[2]);
+  assert_true(emptyOpt == null);
+  assert_equals("mar-app", presentOpt!);
+  assert_equals(8080l, presentPortOpt!);
+  assert_approx(3.5, pi, 1e-9);
+
+  // Runtime type mismatch on dynamic dummy throws CastException as expected
+  assert_throws<CastException>(() -> {
+    string wrong = obj.port;
+    assert_true(wrong.length == 0ul);
+  });
+
+  // Round-trip via JSON.stringify(dummy) & polymorphic TreeCodec<JsonValue>
+  string reEncoded = JSON.stringify(obj);
+  assert_equals(JSON.parseTree(raw), JSON.parseTree(reEncoded));
+  assert_equals(JSON.parseTree(raw), JSON.parseTree(round_trip_with_codec<JsonValue>(JSON.codec(), raw)));
+  assert_equals("json", JSON.codec().formatName());
+
+  // Root array of objects via JSON.parseArray
+  dummy[] arr = JSON.parseArray("[{\"id\":1},{\"id\":2}]");
+  assert_equals(2ul, arr.length);
+  long id1 = arr[0].id;
+  long id2 = arr[1].id;
+  assert_equals(1l, id1);
+  assert_equals(2l, id2);
+
+  // Static dummy serialization (nested static dummy + optional null/non-null)
+  AddressDummy addr = { city: "Fortaleza", zip: 60000 }
+  UserDummy u = { name: "Ana", age: 28, active: true, nickname: null, address: addr }
+  string userJson = JSON.stringify(u);
+  dummy parsedUser = JSON.parse(userJson);
+  string uName = parsedUser.name;
+  long uAge = parsedUser.age;
+  dummy uAddr = parsedUser.address;
+  string uCity = uAddr.city;
+  assert_equals("Ana", uName);
+  assert_equals(28l, uAge);
+  assert_equals("Fortaleza", uCity);
+
+  // Cyclic dynamic dummy detection throws JsonException
+  dummy cyc = {};
+  cyc.forceSet("self", cyc);
+  assert_throws<JsonException>(() -> { JSON.stringify(cyc); });
+}
+
+
+void test_json_streaming_from_reader() {
+  string raw = """
+{
+  "service": "gateway",
+  "emoji": "ol\\u00e1 \\uD83D\\uDE80",
+  "ports": [80, 443],
+  "nested": { "ok": true, "ratio": 2.5 }
+}
+""";
+
+  // 1. Direct StringReader -> JSON.parse (dynamic dummy)
+  try (StringReader sr = new StringReader(raw)) {
+    dummy obj = JSON.parse(sr);
+    string svc = obj.service;
+    string emoji = obj.emoji;
+    long[] ports = obj.ports;
+    dummy nested = obj.nested;
+    boolean ok = nested.ok;
+    double ratio = nested.ratio;
+    assert_equals("gateway", svc);
+    assert_equals("olá 🚀", emoji);
+    assert_equals(443l, ports[1]);
+    assert_true(ok);
+    assert_approx(2.5, ratio, 1e-9);
+  }
+
+  // 2. BufferedReader over ByteArrayInputStream -> TreeCodec<JsonValue>.parseTree(TextSource)
+  try (BufferedReader br = new BufferedReader(new ByteArrayInputStream(raw.toBytes()), 16ul)) {
+    TreeCodec<JsonValue> codec = JSON.codec();
+    JsonValue tree = codec.parseTree(br);
+    assert_equals(json_parse(raw), tree);
+  }
+
+  // 3. Streaming JSONC + error guards from Reader
+  try (StringReader sr = new StringReader("/* hdr */ [{\"k\":1}, {\"k\":2},]")) {
+    dummy[] arr = JSON.parseArray(sr, JsonParseOptions.jsonc());
+    assert_equals(2ul, arr.length);
+    long k2 = arr[1].k;
+    assert_equals(2l, k2);
+  }
+
+  try (StringReader bad = new StringReader("[[[[1]]]]")) {
+    assert_throws<JsonException>(() -> { json_parse(bad, JsonParseOptions(3ul, false, false)); });
+  }
+}
+
+int main() {
+  test_json_parse_scalars_escapes_and_surrogates();
+  test_json_objects_arrays_roundtrip_and_pretty();
+  test_json_strict_error_rejections_and_depth_limit();
+  test_json_static_facade_dummy_js_like_and_tree_codec();
+  test_json_streaming_from_reader();
+  stdout.println("ALL json tests passed!");
+  return 0;
+}

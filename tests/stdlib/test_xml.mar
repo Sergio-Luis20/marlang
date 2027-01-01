@@ -1,0 +1,192 @@
+import collections;
+import mario;
+import strings;
+import testing;
+import xml;
+
+void test_xml_parse_dom_entities_cdata_and_namespaces() {
+  string raw = """
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Package descriptor -->
+<pkg:project xmlns:pkg="https://marlang.dev/ns" id="42" note="A &amp; B &lt;C&gt; &quot;ok&quot;">
+  <pkg:name>mar-core</pkg:name>
+  <items>
+    <item code="&#65;&#x42;">Hello &#x1F680;</item>
+    <item empty="true"/>
+    <script><![CDATA[if (a < b && c > d) { }]]></script>
+  </items>
+</pkg:project>
+""";
+
+  XmlDocument doc = xml_parse(raw);
+  assert_true(doc.hasXmlDeclaration);
+  assert_equals("1.0", doc.version);
+  assert_equals("UTF-8", doc.encoding);
+  assert_equals(1ul, doc.prolog.size());
+  assert_true(doc.prolog[0].isComment);
+
+  XmlNode root = doc.root;
+  assert_equals("pkg:project", root.name);
+  assert_equals("pkg", root.prefix!);
+  assert_equals("project", root.localName);
+  assert_equals("42", root.attr("id")!);
+  assert_equals("A & B <C> \"ok\"", root.attr("note")!);
+
+  XmlNode nameNode = root.firstChild("pkg:name");
+  assert_not_null(nameNode);
+  assert_equals("mar-core", nameNode.textContent());
+
+  XmlNode items = root.firstChild("items");
+  XmlNode[] itemList = items.childrenByTag("item");
+  assert_equals(2ul, itemList.length);
+  assert_equals("AB", itemList[0].attr("code")!);
+  assert_equals("Hello 🚀", itemList[0].textContent());
+  assert_equals("true", itemList[1].attr("empty")!);
+  assert_equals(0ul, itemList[1].children.size());
+
+  XmlNode script = items.firstChild("script");
+  assert_equals("if (a < b && c > d) { }", script.textContent());
+
+  // Round-trip serialization (compact and pretty)
+  string compact = doc.toXml();
+  XmlDocument reparsed = xml_parse(compact);
+  assert_equals("A & B <C> \"ok\"", reparsed.root.attr("note")!);
+  assert_equals("Hello 🚀", reparsed.root.firstChild("items").childrenByTag("item")[0].textContent());
+  assert_equals("if (a < b && c > d) { }", reparsed.root.firstChild("items").firstChild("script").textContent());
+
+  string pretty = doc.toPrettyXml(2ul);
+  assert_true(contains(pretty, "\n  <pkg:name>mar-core</pkg:name>"));
+  assert_equals("mar-core", xml_parse(pretty).root.firstChild("pkg:name").textContent());
+}
+
+void test_xml_xxe_and_wellformedness_rejections() {
+  // XXE / DOCTYPE / ENTITY MUST be rejected unconditionally
+  string xxe = "<?xml version=\"1.0\"?><!DOCTYPE foo [ <!ENTITY xxe SYSTEM \"file:///etc/passwd\"> ]><root>&xxe;</root>";
+  assert_throws<XmlException>(() -> { xml_parse(xxe); });
+  assert_throws<XmlException>(() -> { xml_parse("<!DOCTYPE html><html></html>"); });
+  assert_throws<XmlException>(() -> { xml_parse("<root>&customEntity;</root>"); });
+
+  // Well-formedness errors
+  assert_throws<XmlException>(() -> { xml_parse("<a><b></a></b>"); });
+  assert_throws<XmlException>(() -> { xml_parse("<a x=\"1\" x=\"2\"/>"); });
+  assert_throws<XmlException>(() -> { xml_parse("<a/><b/>"); });
+  assert_throws<XmlException>(() -> { xml_parse("<!-- bad -- comment --><a/>"); });
+  assert_throws<XmlException>(() -> { xml_parse("<a>&#0;</a>"); });
+  assert_throws<XmlException>(() -> { xml_parse("<a><b><c/></b></a>", XmlParseOptions(2ul, false, true)); });
+  assert_true(xml_try_parse("<unclosed>").isEmpty);
+}
+
+
+dummy BookDummy {
+  string title;
+  int year;
+}
+
+<T> string xml_codec_roundtrip(TreeCodec<T> codec, string raw) {
+  return codec.stringify(codec.parse(raw));
+}
+
+void test_xml_static_facade_dummy_js_like_and_tree_codec() {
+  string raw = """
+<?xml version="1.0" encoding="UTF-8"?>
+<project id="7">
+  <name>mar-lang</name>
+  <tag>fast</tag>
+  <tag>native</tag>
+  <author role="lead">Dev</author>
+</project>
+""";
+
+  // JS-like XML.parse without explicit casts!
+  dummy p = XML.parse(raw);
+  string rootTag = p._tag;
+  dummy attrs = p._attrs;
+  string id = attrs.id;
+  string name = p.name;
+  string[] tags = p.tag;
+  dummy author = p.author;
+  dummy authorAttrs = author._attrs;
+  string role = authorAttrs.role;
+  string authorText = author._text;
+
+  assert_equals("project", rootTag);
+  assert_equals("7", id);
+  assert_equals("mar-lang", name);
+  assert_equals(2ul, tags.length);
+  assert_equals("native", tags[1]);
+  assert_equals("lead", role);
+  assert_equals("Dev", authorText);
+
+  // Polymorphic TreeCodec<XmlDocument> round-trip
+  assert_equals("xml", XML.codec().formatName());
+  string rt = xml_codec_roundtrip<XmlDocument>(XML.codec(), raw);
+  dummy p2 = XML.parse(rt);
+  string name2 = p2.name;
+  assert_equals("mar-lang", name2);
+
+  // Static dummy -> XML.stringify("book", b) -> XML.parse
+  BookDummy book = { title: "Compilers", year: 2027 }
+  string bookXml = XML.stringify("book", book);
+  dummy parsedBook = XML.parse(bookXml);
+  string bTag = parsedBook._tag;
+  string bTitle = parsedBook.title;
+  string bYear = parsedBook.year;
+  assert_equals("book", bTag);
+  assert_equals("Compilers", bTitle);
+  assert_equals("2027", bYear);
+
+  // Cycle protection
+  dummy cyc = {};
+  cyc.forceSet("self", cyc);
+  assert_throws<XmlException>(() -> { XML.stringify(cyc); });
+}
+
+
+void test_xml_streaming_from_reader() {
+  string raw = """
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- streamed -->
+<pkg:app id="99">
+  <name>stream-xml</name>
+  <greeting>Hi &#x1F680; &amp; welcome</greeting>
+  <codeblock><![CDATA[x < y && y > z]]></codeblock>
+</pkg:app>
+""";
+
+  // 1. Direct StringReader -> XML.parse (dynamic dummy)
+  try (StringReader sr = new StringReader(raw)) {
+    dummy root = XML.parse(sr);
+    string tag = root._tag;
+    dummy attrs = root._attrs;
+    string id = attrs.id;
+    string name = root.name;
+    string greeting = root.greeting;
+    string cb = root.codeblock;
+    assert_equals("pkg:app", tag);
+    assert_equals("99", id);
+    assert_equals("stream-xml", name);
+    assert_equals("Hi 🚀 & welcome", greeting);
+    assert_equals("x < y && y > z", cb);
+  }
+
+  // 2. BufferedReader over ByteArrayInputStream (tiny 16-char buffer) -> TreeCodec<XmlDocument>.parseTree
+  try (BufferedReader br = new BufferedReader(new ByteArrayInputStream(raw.toBytes()), 16ul)) {
+    TreeCodec<XmlDocument> codec = XML.codec();
+    XmlDocument doc = codec.parseTree(br);
+    assert_equals(xml_parse(raw).toXml(), doc.toXml());
+  }
+
+  // 3. Streaming XXE rejection
+  try (StringReader xxe = new StringReader("<!DOCTYPE x [ <!ENTITY e \"bad\"> ]><r>&e;</r>")) {
+    assert_throws<XmlException>(() -> { xml_parse(xxe); });
+  }
+}
+
+int main() {
+  test_xml_parse_dom_entities_cdata_and_namespaces();
+  test_xml_xxe_and_wellformedness_rejections();
+  test_xml_static_facade_dummy_js_like_and_tree_codec();
+  test_xml_streaming_from_reader();
+  stdout.println("ALL xml tests passed!");
+  return 0;
+}

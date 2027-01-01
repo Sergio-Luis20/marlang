@@ -1,0 +1,850 @@
+import parent json;
+
+/**
+ * Configuration options for `json_parse(string, JsonParseOptions)`.
+ *
+ * Defaults are strictly RFC 8259 compliant (`maxDepth = 128`, no comments,
+ * no trailing commas).
+ *
+ * @since 0.1.7
+ */
+public struct JsonParseOptions {
+  /** Maximum container nesting depth before throwing `JsonException` (default `128`). */
+  public ulong maxDepth;
+  /** Whether to allow `//` and `/* ... * /` comments (JSONC extension, default `false`). */
+  public boolean allowComments;
+  /** Whether to allow trailing commas in arrays and objects (default `false`). */
+  public boolean allowTrailingCommas;
+
+  public JsonParseOptions() {
+    this.maxDepth = 128ul;
+    this.allowComments = false;
+    this.allowTrailingCommas = false;
+  }
+
+  public JsonParseOptions(ulong maxDepth, boolean allowComments, boolean allowTrailingCommas) {
+    this.maxDepth = maxDepth;
+    this.allowComments = allowComments;
+    this.allowTrailingCommas = allowTrailingCommas;
+  }
+
+  public static JsonParseOptions strict() {
+    return JsonParseOptions(128ul, false, false);
+  }
+
+  public static JsonParseOptions jsonc() {
+    return JsonParseOptions(128ul, true, true);
+  }
+}
+
+private int json_hex_val(ubyte b) {
+  if (b >= (ubyte) '0' && b <= (ubyte) '9') return (int) (b - (ubyte) '0');
+  if (b >= (ubyte) 'a' && b <= (ubyte) 'f') return 10 + (int) (b - (ubyte) 'a');
+  if (b >= (ubyte) 'A' && b <= (ubyte) 'F') return 10 + (int) (b - (ubyte) 'A');
+  return -1;
+}
+
+private class JsonReader {
+  private string src;
+  private const ubyte* buf;
+  private ulong len;
+  private ulong pos;
+  private ulong line;
+  private ulong col;
+  private JsonParseOptions opts;
+
+  public JsonReader(string input, JsonParseOptions opts) {
+    this.src = input;
+    this.buf = (const ubyte*) input.buffer;
+    this.len = input.length;
+    this.pos = 0ul;
+    this.line = 1ul;
+    this.col = 1ul;
+    this.opts = opts;
+    // Skip optional UTF-8 BOM
+    if (len >= 3ul && buf[0] == 0xEFu8 && buf[1] == 0xBBu8 && buf[2] == 0xBFu8) {
+      this.pos = 3ul;
+    }
+  }
+
+  private JsonException fail(string msg) {
+    return new JsonException(msg, line, col, pos);
+  }
+
+  private ubyte advance() {
+    ubyte b = buf[pos];
+    pos++;
+    if (b == 10u8) {
+      line++;
+      col = 1ul;
+    } else {
+      col++;
+    }
+    return b;
+  }
+
+  private void skipWs() {
+    while (pos < len) {
+      ubyte b = buf[pos];
+      if (b == 32u8 || b == 9u8 || b == 13u8 || b == 10u8) {
+        advance();
+        continue;
+      }
+      if (opts.allowComments && b == (ubyte) '/' && pos + 1ul < len) {
+        ubyte next = buf[pos + 1ul];
+        if (next == (ubyte) '/') {
+          advance();
+          advance();
+          while (pos < len && buf[pos] != 10u8) {
+            advance();
+          }
+          continue;
+        }
+        if (next == (ubyte) '*') {
+          advance();
+          advance();
+          boolean closed = false;
+          while (pos + 1ul < len) {
+            if (buf[pos] == (ubyte) '*' && buf[pos + 1ul] == (ubyte) '/') {
+              advance();
+              advance();
+              closed = true;
+              break;
+            }
+            advance();
+          }
+          if (!closed) {
+            throw fail("Unterminated block comment");
+          }
+          continue;
+        }
+      }
+      break;
+    }
+  }
+
+  public JsonValue parseDocument() {
+    skipWs();
+    if (pos >= len) {
+      throw fail("Empty JSON input");
+    }
+    JsonValue root = parseValue(0ul);
+    skipWs();
+    if (pos < len) {
+      throw fail("Unexpected trailing character after JSON value");
+    }
+    return root;
+  }
+
+  private JsonValue parseValue(ulong depth) {
+    skipWs();
+    if (pos >= len) {
+      throw fail("Unexpected end of JSON input");
+    }
+    ubyte b = buf[pos];
+    if (b == (ubyte) '"') return JsonValue.ofString(parseString());
+    if (b == (ubyte) '{') return parseObject(depth);
+    if (b == (ubyte) '[') return parseArray(depth);
+    if (b == (ubyte) 't') return parseKeyword("true", JsonValue.ofBool(true));
+    if (b == (ubyte) 'f') return parseKeyword("false", JsonValue.ofBool(false));
+    if (b == (ubyte) 'n') return parseKeyword("null", JsonValue.nullValue());
+    if (b == (ubyte) '-' || (b >= (ubyte) '0' && b <= (ubyte) '9')) {
+      return parseNumber();
+    }
+    throw fail("Unexpected character in JSON value");
+  }
+
+  private JsonValue parseKeyword(string kw, JsonValue result) {
+    const ubyte* kbuf = (const ubyte*) kw.buffer;
+    for (ulong i = 0ul; i < kw.length; i++) {
+      if (pos >= len || buf[pos] != kbuf[i]) {
+        throw fail("Invalid JSON literal (expected '\{kw}')");
+      }
+      advance();
+    }
+    return result;
+  }
+
+  private uint parseHex4() {
+    if (pos + 4ul > len) {
+      throw fail("Incomplete \\uXXXX unicode escape");
+    }
+    uint val = 0u32;
+    for (ulong i = 0ul; i < 4ul; i++) {
+      int d = json_hex_val(advance());
+      if (d < 0) {
+        throw fail("Invalid hex digit in \\uXXXX escape");
+      }
+      val = (val << 4u32) | (uint) d;
+    }
+    return val;
+  }
+
+  private string parseString() {
+    if (pos >= len || buf[pos] != (ubyte) '"') {
+      throw fail("Expected '\"' to start JSON string");
+    }
+    advance(); // consume opening '"'
+
+    StringBuilder sb = new StringBuilder(32ul);
+    ulong segStart = pos;
+
+    while (pos < len) {
+      ubyte b = buf[pos];
+      if (b == (ubyte) '"') {
+        if (pos > segStart) {
+          sb.appendBytes(buf, segStart, pos - segStart);
+        }
+        advance();
+        return sb.toString();
+      }
+      if (b < 0x20u8) {
+        throw fail("Unescaped control character in JSON string");
+      }
+      if (b == (ubyte) '\\') {
+        if (pos > segStart) {
+          sb.appendBytes(buf, segStart, pos - segStart);
+        }
+        advance(); // consume '\\'
+        if (pos >= len) {
+          throw fail("Unterminated escape sequence in JSON string");
+        }
+        ubyte esc = advance();
+        switch (esc) {
+          case (ubyte) '"':  sb.append('"'); break;
+          case (ubyte) '\\': sb.append('\\'); break;
+          case (ubyte) '/':  sb.append('/'); break;
+          case (ubyte) 'b':  sb.append('\b'); break;
+          case (ubyte) 'f':  sb.append('\f'); break;
+          case (ubyte) 'n':  sb.append('\n'); break;
+          case (ubyte) 'r':  sb.append('\r'); break;
+          case (ubyte) 't':  sb.append('\t'); break;
+          case (ubyte) 'u': {
+            uint u1 = parseHex4();
+            if (u1 >= 0xD800u32 && u1 <= 0xDBFFu32) {
+              // UTF-16 high surrogate -> must be followed by low surrogate \uDC00..\uDFFF
+              if (pos + 2ul > len || buf[pos] != (ubyte) '\\' || buf[pos + 1ul] != (ubyte) 'u') {
+                throw fail("Unpaired high UTF-16 surrogate in JSON string");
+              }
+              advance();
+              advance();
+              uint u2 = parseHex4();
+              if (u2 < 0xDC00u32 || u2 > 0xDFFFu32) {
+                throw fail("Invalid low UTF-16 surrogate in JSON string");
+              }
+              uint cp = 0x10000u32 + (((u1 - 0xD800u32) << 10u32) | (u2 - 0xDC00u32));
+              sb.append((char) cp);
+            } else if (u1 >= 0xDC00u32 && u1 <= 0xDFFFu32) {
+              throw fail("Unexpected lone low UTF-16 surrogate in JSON string");
+            } else {
+              sb.append((char) u1);
+            }
+            break;
+          }
+          default:
+            throw fail("Invalid escape character in JSON string");
+        }
+        segStart = pos;
+        continue;
+      }
+      advance();
+    }
+    throw fail("Unterminated JSON string");
+  }
+
+  private JsonValue parseNumber() {
+    ulong start = pos;
+    if (buf[pos] == (ubyte) '-') {
+      advance();
+    }
+    if (pos >= len) {
+      throw fail("Incomplete JSON number");
+    }
+    if (buf[pos] == (ubyte) '0') {
+      advance();
+      if (pos < len && buf[pos] >= (ubyte) '0' && buf[pos] <= (ubyte) '9') {
+        throw fail("Leading zeros are not allowed in JSON numbers");
+      }
+    } else if (buf[pos] >= (ubyte) '1' && buf[pos] <= (ubyte) '9') {
+      while (pos < len && buf[pos] >= (ubyte) '0' && buf[pos] <= (ubyte) '9') {
+        advance();
+      }
+    } else {
+      throw fail("Invalid JSON number");
+    }
+
+    boolean isFloat = false;
+    if (pos < len && buf[pos] == (ubyte) '.') {
+      isFloat = true;
+      advance();
+      if (pos >= len || buf[pos] < (ubyte) '0' || buf[pos] > (ubyte) '9') {
+        throw fail("Expected digit after decimal point in JSON number");
+      }
+      while (pos < len && buf[pos] >= (ubyte) '0' && buf[pos] <= (ubyte) '9') {
+        advance();
+      }
+    }
+
+    if (pos < len && (buf[pos] == (ubyte) 'e' || buf[pos] == (ubyte) 'E')) {
+      isFloat = true;
+      advance();
+      if (pos < len && (buf[pos] == (ubyte) '+' || buf[pos] == (ubyte) '-')) {
+        advance();
+      }
+      if (pos >= len || buf[pos] < (ubyte) '0' || buf[pos] > (ubyte) '9') {
+        throw fail("Expected digit in JSON number exponent");
+      }
+      while (pos < len && buf[pos] >= (ubyte) '0' && buf[pos] <= (ubyte) '9') {
+        advance();
+      }
+    }
+
+    string slice = slice_bytes(src, start, pos);
+    if (!isFloat) {
+      try {
+        long iv = long.parse(slice);
+        return JsonValue.ofInt(iv);
+      } catch (Throwable ignored) {
+        // Integer outside 64-bit signed range -> widen to IEEE 754 double
+      }
+    }
+    try {
+      double dv = double.parse(slice);
+      if (!double.isFinite(dv)) {
+        throw fail("JSON number overflows finite IEEE 754 double range");
+      }
+      return JsonValue.ofDouble(dv);
+    } catch (JsonException jex) {
+      throw jex;
+    } catch (Throwable ex) {
+      throw fail("Invalid JSON numeric literal '\{slice}'");
+    }
+  }
+
+  private JsonValue parseArray(ulong depth) {
+    if (depth >= opts.maxDepth) {
+      throw fail("Maximum JSON nesting depth (\{opts.maxDepth}) exceeded");
+    }
+    advance(); // consume '['
+    ArrayList<JsonValue> items = new ArrayList<JsonValue>(4ul);
+    skipWs();
+    if (pos < len && buf[pos] == (ubyte) ']') {
+      advance();
+      return JsonValue.ofArray(items);
+    }
+    while (true) {
+      items.add(parseValue(depth + 1ul));
+      skipWs();
+      if (pos >= len) {
+        throw fail("Unterminated JSON array");
+      }
+      if (buf[pos] == (ubyte) ']') {
+        advance();
+        return JsonValue.ofArray(items);
+      }
+      if (buf[pos] != (ubyte) ',') {
+        throw fail("Expected ',' or ']' in JSON array");
+      }
+      advance();
+      skipWs();
+      if (opts.allowTrailingCommas && pos < len && buf[pos] == (ubyte) ']') {
+        advance();
+        return JsonValue.ofArray(items);
+      }
+    }
+  }
+
+  private JsonValue parseObject(ulong depth) {
+    if (depth >= opts.maxDepth) {
+      throw fail("Maximum JSON nesting depth (\{opts.maxDepth}) exceeded");
+    }
+    advance(); // consume '{'
+    LinkedHashMap<string, JsonValue> map = new LinkedHashMap<string, JsonValue>();
+    skipWs();
+    if (pos < len && buf[pos] == (ubyte) '}') {
+      advance();
+      return JsonValue.ofObject(map);
+    }
+    while (true) {
+      skipWs();
+      if (pos >= len || buf[pos] != (ubyte) '"') {
+        throw fail("Expected quoted string key in JSON object");
+      }
+      string key = parseString();
+      skipWs();
+      if (pos >= len || buf[pos] != (ubyte) ':') {
+        throw fail("Expected ':' after JSON object key '\{key}'");
+      }
+      advance();
+      JsonValue val = parseValue(depth + 1ul);
+      map.put(key, val);
+      skipWs();
+      if (pos >= len) {
+        throw fail("Unterminated JSON object");
+      }
+      if (buf[pos] == (ubyte) '}') {
+        advance();
+        return JsonValue.ofObject(map);
+      }
+      if (buf[pos] != (ubyte) ',') {
+        throw fail("Expected ',' or '}' in JSON object");
+      }
+      advance();
+      skipWs();
+      if (opts.allowTrailingCommas && pos < len && buf[pos] == (ubyte) '}') {
+        advance();
+        return JsonValue.ofObject(map);
+      }
+    }
+  }
+}
+
+/** Parses `text` strictly according to RFC 8259. */
+public JsonValue json_parse(string text) {
+  return json_parse(text, JsonParseOptions.strict());
+}
+
+/** Parses `text` using custom `JsonParseOptions`. */
+public JsonValue json_parse(string text, JsonParseOptions options) {
+  JsonReader reader = new JsonReader(text, options);
+  return reader.parseDocument();
+}
+
+/** Attempts to parse `text` as strict JSON, returning `Maybe.none()` on syntax error. */
+public Maybe<JsonValue> json_try_parse(string text) {
+  try {
+    return some(json_parse(text));
+  } catch (JsonException ignored) {
+    return Maybe<JsonValue>.none();
+  }
+}
+
+// ==================== Incremental Streaming JSON Parser (TextSource / mario.Reader) ====================
+
+private int json_hex_char(char c) {
+  uint u = (uint) c;
+  if (u >= (uint) '0' && u <= (uint) '9') return (int) (u - (uint) '0');
+  if (u >= (uint) 'a' && u <= (uint) 'f') return 10 + (int) (u - (uint) 'a');
+  if (u >= (uint) 'A' && u <= (uint) 'F') return 10 + (int) (u - (uint) 'A');
+  return -1;
+}
+
+private class JsonStreamReader {
+  private TextSource source;
+  private char[] win;
+  private char[] chunk;
+  private ulong winPos;
+  private ulong winLen;
+  private boolean eof;
+  private ulong offset;
+  private ulong line;
+  private ulong col;
+  private JsonParseOptions opts;
+
+  public JsonStreamReader(TextSource source, JsonParseOptions opts) {
+    if (source == null) {
+      throw new NullPointerException("source must not be null.");
+    }
+    this.source = source;
+    this.win = new char[4160];
+    this.chunk = new char[4096];
+    this.winPos = 0ul;
+    this.winLen = 0ul;
+    this.eof = false;
+    this.offset = 0ul;
+    this.line = 1ul;
+    this.col = 1ul;
+    this.opts = opts;
+    // Skip optional UTF-8 BOM (U+FEFF)
+    if (ensureAvail(1ul) && (uint) win[winPos] == 0xFEFFu32) {
+      advance();
+    }
+  }
+
+  private JsonException fail(string msg) {
+    return new JsonException(msg, line, col, offset);
+  }
+
+  private boolean ensureAvail(ulong needed) {
+    if (winLen - winPos >= needed) {
+      return true;
+    }
+    if (eof) {
+      return false;
+    }
+    // Compact unread tail to index 0
+    ulong rem = winLen - winPos;
+    if (winPos > 0ul) {
+      for (ulong i = 0ul; i < rem; i++) {
+        win[i] = win[winPos + i];
+      }
+      winPos = 0ul;
+      winLen = rem;
+    }
+    while (winLen < needed && !eof) {
+      ulong freeSpace = win.length - winLen;
+      if (freeSpace >= chunk.length) {
+        ulong got = source.read(chunk);
+        if (got == 0ul) {
+          eof = true;
+          break;
+        }
+        for (ulong i = 0ul; i < got; i++) {
+          win[winLen + i] = chunk[i];
+        }
+        winLen += got;
+      } else {
+        char? ch = source.read();
+        if (ch == null) {
+          eof = true;
+          break;
+        }
+        win[winLen] = ch!;
+        winLen++;
+      }
+    }
+    return winLen - winPos >= needed;
+  }
+
+  private char peek0() {
+    return win[winPos];
+  }
+
+  private char peek1() {
+    return win[winPos + 1ul];
+  }
+
+  private char advance() {
+    char c = win[winPos];
+    winPos++;
+    offset++;
+    if (c == '\n') {
+      line++;
+      col = 1ul;
+    } else {
+      col++;
+    }
+    return c;
+  }
+
+  private void skipWs() {
+    while (ensureAvail(1ul)) {
+      char c = peek0();
+      if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+        advance();
+        continue;
+      }
+      if (opts.allowComments && c == '/' && ensureAvail(2ul)) {
+        char next = peek1();
+        if (next == '/') {
+          advance();
+          advance();
+          while (ensureAvail(1ul) && peek0() != '\n') {
+            advance();
+          }
+          continue;
+        }
+        if (next == '*') {
+          advance();
+          advance();
+          boolean closed = false;
+          while (ensureAvail(2ul)) {
+            if (peek0() == '*' && peek1() == '/') {
+              advance();
+              advance();
+              closed = true;
+              break;
+            }
+            advance();
+          }
+          if (!closed) {
+            throw fail("Unterminated block comment");
+          }
+          continue;
+        }
+      }
+      break;
+    }
+  }
+
+  public JsonValue parseDocument() {
+    skipWs();
+    if (!ensureAvail(1ul)) {
+      throw fail("Empty JSON input");
+    }
+    JsonValue root = parseValue(0ul);
+    skipWs();
+    if (ensureAvail(1ul)) {
+      throw fail("Unexpected trailing character after JSON value");
+    }
+    return root;
+  }
+
+  private JsonValue parseValue(ulong depth) {
+    skipWs();
+    if (!ensureAvail(1ul)) {
+      throw fail("Unexpected end of JSON input");
+    }
+    char c = peek0();
+    if (c == '"') return JsonValue.ofString(parseString());
+    if (c == '{') return parseObject(depth);
+    if (c == '[') return parseArray(depth);
+    if (c == 't') return parseKeyword("true", JsonValue.ofBool(true));
+    if (c == 'f') return parseKeyword("false", JsonValue.ofBool(false));
+    if (c == 'n') return parseKeyword("null", JsonValue.nullValue());
+    if (c == '-' || (c >= '0' && c <= '9')) {
+      return parseNumber();
+    }
+    throw fail("Unexpected character in JSON value");
+  }
+
+  private JsonValue parseKeyword(string kw, JsonValue result) {
+    for (var expected : kw) {
+      if (!ensureAvail(1ul) || peek0() != expected) {
+        throw fail("Invalid JSON literal (expected '\{kw}')");
+      }
+      advance();
+    }
+    return result;
+  }
+
+  private uint parseHex4() {
+    if (!ensureAvail(4ul)) {
+      throw fail("Incomplete \\uXXXX unicode escape");
+    }
+    uint val = 0u32;
+    for (ulong i = 0ul; i < 4ul; i++) {
+      int d = json_hex_char(advance());
+      if (d < 0) {
+        throw fail("Invalid hex digit in \\uXXXX escape");
+      }
+      val = (val << 4u32) | (uint) d;
+    }
+    return val;
+  }
+
+  private string parseString() {
+    if (!ensureAvail(1ul) || peek0() != '"') {
+      throw fail("Expected '\"' to start JSON string");
+    }
+    advance(); // opening '"'
+    StringBuilder sb = new StringBuilder(32ul);
+
+    while (ensureAvail(1ul)) {
+      char c = advance();
+      if (c == '"') {
+        return sb.toString();
+      }
+      if ((uint) c < 0x20u32) {
+        throw fail("Unescaped control character in JSON string");
+      }
+      if (c == '\\') {
+        if (!ensureAvail(1ul)) {
+          throw fail("Unterminated escape sequence in JSON string");
+        }
+        char esc = advance();
+        switch (esc) {
+          case '"':  sb.append('"'); break;
+          case '\\': sb.append('\\'); break;
+          case '/':  sb.append('/'); break;
+          case 'b':  sb.append('\b'); break;
+          case 'f':  sb.append('\f'); break;
+          case 'n':  sb.append('\n'); break;
+          case 'r':  sb.append('\r'); break;
+          case 't':  sb.append('\t'); break;
+          case 'u': {
+            uint u1 = parseHex4();
+            if (u1 >= 0xD800u32 && u1 <= 0xDBFFu32) {
+              if (!ensureAvail(2ul) || peek0() != '\\' || peek1() != 'u') {
+                throw fail("Unpaired high UTF-16 surrogate in JSON string");
+              }
+              advance();
+              advance();
+              uint u2 = parseHex4();
+              if (u2 < 0xDC00u32 || u2 > 0xDFFFu32) {
+                throw fail("Invalid low UTF-16 surrogate in JSON string");
+              }
+              uint cp = 0x10000u32 + (((u1 - 0xD800u32) << 10u32) | (u2 - 0xDC00u32));
+              sb.append((char) cp);
+            } else if (u1 >= 0xDC00u32 && u1 <= 0xDFFFu32) {
+              throw fail("Unexpected lone low UTF-16 surrogate in JSON string");
+            } else {
+              sb.append((char) u1);
+            }
+            break;
+          }
+          default:
+            throw fail("Invalid escape character in JSON string");
+        }
+        continue;
+      }
+      sb.append(c);
+    }
+    throw fail("Unterminated JSON string");
+  }
+
+  private JsonValue parseNumber() {
+    StringBuilder num = new StringBuilder(24ul);
+    if (ensureAvail(1ul) && peek0() == '-') {
+      num.append(advance());
+    }
+    if (!ensureAvail(1ul)) {
+      throw fail("Incomplete JSON number");
+    }
+    if (peek0() == '0') {
+      num.append(advance());
+      if (ensureAvail(1ul) && peek0() >= '0' && peek0() <= '9') {
+        throw fail("Leading zeros are not allowed in JSON numbers");
+      }
+    } else if (peek0() >= '1' && peek0() <= '9') {
+      while (ensureAvail(1ul) && peek0() >= '0' && peek0() <= '9') {
+        num.append(advance());
+      }
+    } else {
+      throw fail("Invalid JSON number");
+    }
+
+    boolean isFloat = false;
+    if (ensureAvail(1ul) && peek0() == '.') {
+      isFloat = true;
+      num.append(advance());
+      if (!ensureAvail(1ul) || peek0() < '0' || peek0() > '9') {
+        throw fail("Expected digit after decimal point in JSON number");
+      }
+      while (ensureAvail(1ul) && peek0() >= '0' && peek0() <= '9') {
+        num.append(advance());
+      }
+    }
+
+    if (ensureAvail(1ul) && (peek0() == 'e' || peek0() == 'E')) {
+      isFloat = true;
+      num.append(advance());
+      if (ensureAvail(1ul) && (peek0() == '+' || peek0() == '-')) {
+        num.append(advance());
+      }
+      if (!ensureAvail(1ul) || peek0() < '0' || peek0() > '9') {
+        throw fail("Expected digit in JSON number exponent");
+      }
+      while (ensureAvail(1ul) && peek0() >= '0' && peek0() <= '9') {
+        num.append(advance());
+      }
+    }
+
+    string slice = num.toString();
+    if (!isFloat) {
+      try {
+        long iv = long.parse(slice);
+        return JsonValue.ofInt(iv);
+      } catch (Throwable ignored) {
+      }
+    }
+    try {
+      double dv = double.parse(slice);
+      if (!double.isFinite(dv)) {
+        throw fail("JSON number overflows finite IEEE 754 double range");
+      }
+      return JsonValue.ofDouble(dv);
+    } catch (JsonException jex) {
+      throw jex;
+    } catch (Throwable ex) {
+      throw fail("Invalid JSON numeric literal '\{slice}'");
+    }
+  }
+
+  private JsonValue parseArray(ulong depth) {
+    if (depth >= opts.maxDepth) {
+      throw fail("Maximum JSON nesting depth (\{opts.maxDepth}) exceeded");
+    }
+    advance(); // '['
+    ArrayList<JsonValue> items = new ArrayList<JsonValue>(4ul);
+    skipWs();
+    if (ensureAvail(1ul) && peek0() == ']') {
+      advance();
+      return JsonValue.ofArray(items);
+    }
+    while (true) {
+      items.add(parseValue(depth + 1ul));
+      skipWs();
+      if (!ensureAvail(1ul)) {
+        throw fail("Unterminated JSON array");
+      }
+      if (peek0() == ']') {
+        advance();
+        return JsonValue.ofArray(items);
+      }
+      if (peek0() != ',') {
+        throw fail("Expected ',' or ']' in JSON array");
+      }
+      advance();
+      skipWs();
+      if (opts.allowTrailingCommas && ensureAvail(1ul) && peek0() == ']') {
+        advance();
+        return JsonValue.ofArray(items);
+      }
+    }
+  }
+
+  private JsonValue parseObject(ulong depth) {
+    if (depth >= opts.maxDepth) {
+      throw fail("Maximum JSON nesting depth (\{opts.maxDepth}) exceeded");
+    }
+    advance(); // '{'
+    LinkedHashMap<string, JsonValue> map = new LinkedHashMap<string, JsonValue>();
+    skipWs();
+    if (ensureAvail(1ul) && peek0() == '}') {
+      advance();
+      return JsonValue.ofObject(map);
+    }
+    while (true) {
+      skipWs();
+      if (!ensureAvail(1ul) || peek0() != '"') {
+        throw fail("Expected quoted string key in JSON object");
+      }
+      string key = parseString();
+      skipWs();
+      if (!ensureAvail(1ul) || peek0() != ':') {
+        throw fail("Expected ':' after JSON object key '\{key}'");
+      }
+      advance();
+      JsonValue val = parseValue(depth + 1ul);
+      map.put(key, val);
+      skipWs();
+      if (!ensureAvail(1ul)) {
+        throw fail("Unterminated JSON object");
+      }
+      if (peek0() == '}') {
+        advance();
+        return JsonValue.ofObject(map);
+      }
+      if (peek0() != ',') {
+        throw fail("Expected ',' or '}' in JSON object");
+      }
+      advance();
+      skipWs();
+      if (opts.allowTrailingCommas && ensureAvail(1ul) && peek0() == '}') {
+        advance();
+        return JsonValue.ofObject(map);
+      }
+    }
+  }
+}
+
+/** Incrementally parses JSON from a `TextSource` (any `mario.Reader`) strictly per RFC 8259. */
+public JsonValue json_parse(TextSource source) {
+  return json_parse(source, JsonParseOptions.strict());
+}
+
+/** Incrementally parses JSON from a `TextSource` (any `mario.Reader`) with custom options. */
+public JsonValue json_parse(TextSource source, JsonParseOptions options) {
+  JsonStreamReader reader = new JsonStreamReader(source, options);
+  return reader.parseDocument();
+}
+
+/** Attempts to incrementally parse JSON from a `TextSource`, returning `Maybe.none()` on syntax error. */
+public Maybe<JsonValue> json_try_parse(TextSource source) {
+  try {
+    return some(json_parse(source));
+  } catch (JsonException ignored) {
+    return Maybe<JsonValue>.none();
+  }
+}

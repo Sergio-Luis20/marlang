@@ -1,0 +1,21 @@
+/**module
+ * Pluggable, SLF4J-style logging contracts and basic console/sink backend (`logging`).
+ *
+ * Adapted idiomatically to Mar's native string interpolation (`\{expr}`):
+ * - No varargs placeholder formatting needed — write `log.info("Started on port \{port}")`;
+ * - Dedicated `Throwable` overloads: `log.error("Request failed", ex)`;
+ * - Lazy `Supplier<string>` overloads: `log.debug(() -> "Heavy: \{dump()}")` avoid
+ *   evaluating interpolations when the target level is disabled;
+ * - Pluggable `LoggerProvider` / `LogHandler` / `LogFormatter` architecture with a
+ *   thread-safe default `SimpleLoggerProvider` writing to `mario.stderr` (or any `TextSink`).
+ *
+ * @since 0.1.7
+ */
+
+import collections;
+import concurrent;
+import mario;
+import strings;
+import time;
+
+import child logging.*;

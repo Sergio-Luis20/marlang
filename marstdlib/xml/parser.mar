@@ -1,0 +1,858 @@
+import parent xml;
+
+/**
+ * Configuration options for `xml_parse(string, XmlParseOptions)`.
+ *
+ * @since 0.1.7
+ */
+public struct XmlParseOptions {
+  /** Maximum element nesting depth (default `128`). */
+  public ulong maxDepth;
+  /** Whether to retain whitespace-only text nodes between elements (default `false`). */
+  public boolean preserveWhitespaceText;
+  /** Whether to retain `<!-- ... -->` comment nodes in the DOM (default `true`). */
+  public boolean preserveComments;
+
+  public XmlParseOptions() {
+    this.maxDepth = 128ul;
+    this.preserveWhitespaceText = false;
+    this.preserveComments = true;
+  }
+
+  public XmlParseOptions(ulong maxDepth, boolean preserveWhitespaceText, boolean preserveComments) {
+    this.maxDepth = maxDepth;
+    this.preserveWhitespaceText = preserveWhitespaceText;
+    this.preserveComments = preserveComments;
+  }
+}
+
+private boolean xml_is_ws(ubyte b) {
+  return b == 32u8 || b == 9u8 || b == 13u8 || b == 10u8;
+}
+
+private boolean xml_is_name_start(ubyte b) {
+  return (b >= (ubyte) 'a' && b <= (ubyte) 'z')
+      || (b >= (ubyte) 'A' && b <= (ubyte) 'Z')
+      || b == (ubyte) '_' || b == (ubyte) ':' || b >= 0x80u8;
+}
+
+private boolean xml_is_name_char(ubyte b) {
+  return xml_is_name_start(b)
+      || (b >= (ubyte) '0' && b <= (ubyte) '9')
+      || b == (ubyte) '-' || b == (ubyte) '.';
+}
+
+private int xml_hex_digit(ubyte b) {
+  if (b >= (ubyte) '0' && b <= (ubyte) '9') return (int) (b - (ubyte) '0');
+  if (b >= (ubyte) 'a' && b <= (ubyte) 'f') return 10 + (int) (b - (ubyte) 'a');
+  if (b >= (ubyte) 'A' && b <= (ubyte) 'F') return 10 + (int) (b - (ubyte) 'A');
+  return -1;
+}
+
+private class XmlReader {
+  private string src;
+  private const ubyte* buf;
+  private ulong len;
+  private ulong pos;
+  private ulong line;
+  private ulong col;
+  private XmlParseOptions opts;
+
+  public XmlReader(string input, XmlParseOptions opts) {
+    this.src = input;
+    this.buf = (const ubyte*) input.buffer;
+    this.len = input.length;
+    this.pos = 0ul;
+    this.line = 1ul;
+    this.col = 1ul;
+    this.opts = opts;
+    if (len >= 3ul && buf[0] == 0xEFu8 && buf[1] == 0xBBu8 && buf[2] == 0xBFu8) {
+      this.pos = 3ul;
+    }
+  }
+
+  private XmlException fail(string msg) {
+    return new XmlException(msg, line, col);
+  }
+
+  private ubyte advance() {
+    ubyte b = buf[pos];
+    pos++;
+    if (b == 10u8) {
+      line++;
+      col = 1ul;
+    } else {
+      col++;
+    }
+    return b;
+  }
+
+  private boolean startsWithAt(string lit) {
+    if (pos + lit.length > len) return false;
+    const ubyte* lb = (const ubyte*) lit.buffer;
+    for (ulong i = 0ul; i < lit.length; i++) {
+      if (buf[pos + i] != lb[i]) return false;
+    }
+    return true;
+  }
+
+  private void advanceN(ulong count) {
+    for (ulong i = 0ul; i < count; i++) {
+      advance();
+    }
+  }
+
+  private void skipWs() {
+    while (pos < len && xml_is_ws(buf[pos])) {
+      advance();
+    }
+  }
+
+  private string readName() {
+    if (pos >= len || !xml_is_name_start(buf[pos])) {
+      throw fail("Expected valid XML name");
+    }
+    ulong start = pos;
+    advance();
+    while (pos < len && xml_is_name_char(buf[pos])) {
+      advance();
+    }
+    return slice_bytes(src, start, pos);
+  }
+
+  private string decodeEntities(string raw) {
+    const ubyte* rb = (const ubyte*) raw.buffer;
+    ulong rlen = raw.length;
+    StringBuilder sb = new StringBuilder(rlen);
+    ulong i = 0ul;
+    while (i < rlen) {
+      if (rb[i] != (ubyte) '&') {
+        sb.appendBytes(rb, i, 1ul);
+        i++;
+        continue;
+      }
+      ulong semi = i + 1ul;
+      while (semi < rlen && rb[semi] != (ubyte) ';') {
+        semi++;
+      }
+      if (semi >= rlen) {
+        throw fail("Unterminated XML entity reference");
+      }
+      string ent = slice_bytes(raw, i + 1ul, semi);
+      if (ent == "lt") sb.append('<');
+      else if (ent == "gt") sb.append('>');
+      else if (ent == "amp") sb.append('&');
+      else if (ent == "quot") sb.append('"');
+      else if (ent == "apos") sb.append('\'');
+      else if (ent.length >= 2ul && ((const ubyte*) ent.buffer)[0] == (ubyte) '#') {
+        const ubyte* eb = (const ubyte*) ent.buffer;
+        uint cp = 0u32;
+        if (ent.length >= 3ul && (eb[1] == (ubyte) 'x' || eb[1] == (ubyte) 'X')) {
+          for (ulong k = 2ul; k < ent.length; k++) {
+            int d = xml_hex_digit(eb[k]);
+            if (d < 0) throw fail("Invalid hexadecimal character reference '&#\{ent};'");
+            if (cp > 0x10FFFFu32) throw fail("Character reference out of Unicode range");
+            cp = (cp << 4u32) | (uint) d;
+          }
+        } else {
+          for (ulong k = 1ul; k < ent.length; k++) {
+            if (eb[k] < (ubyte) '0' || eb[k] > (ubyte) '9') {
+              throw fail("Invalid decimal character reference '&#\{ent};'");
+            }
+            if (cp > 0x10FFFFu32) throw fail("Character reference out of Unicode range");
+            cp = cp * 10u32 + (uint) (eb[k] - (ubyte) '0');
+          }
+        }
+        if (cp == 0u32 || cp > 0x10FFFFu32 || (cp >= 0xD800u32 && cp <= 0xDFFFu32)) {
+          throw fail("Disallowed Unicode scalar value in XML character reference");
+        }
+        sb.append((char) cp);
+      } else {
+        throw fail("Unsupported XML entity reference '&\{ent};' (custom/external entities are disabled)");
+      }
+      i = semi + 1ul;
+    }
+    return sb.toString();
+  }
+
+  private string readAttributeValue() {
+    if (pos >= len || (buf[pos] != (ubyte) '"' && buf[pos] != (ubyte) '\'')) {
+      throw fail("Expected quoted XML attribute value");
+    }
+    ubyte quote = advance();
+    ulong start = pos;
+    while (pos < len && buf[pos] != quote) {
+      if (buf[pos] == (ubyte) '<') {
+        throw fail("Unescaped '<' is not allowed inside XML attribute value");
+      }
+      advance();
+    }
+    if (pos >= len) {
+      throw fail("Unterminated XML attribute value");
+    }
+    string raw = slice_bytes(src, start, pos);
+    advance(); // closing quote
+    return decodeEntities(raw);
+  }
+
+  private XmlNode readComment() {
+    advanceN(4ul); // "<!--"
+    ulong start = pos;
+    while (pos + 2ul < len) {
+      if (buf[pos] == (ubyte) '-' && buf[pos + 1ul] == (ubyte) '-') {
+        if (buf[pos + 2ul] == (ubyte) '>') {
+          string body = slice_bytes(src, start, pos);
+          advanceN(3ul);
+          return XmlNode.comment(body);
+        }
+        throw fail("'--' is not permitted inside XML comments");
+      }
+      advance();
+    }
+    throw fail("Unterminated XML comment");
+  }
+
+  private XmlNode readCdata() {
+    advanceN(9ul); // "<![CDATA["
+    ulong start = pos;
+    while (pos + 2ul < len) {
+      if (buf[pos] == (ubyte) ']' && buf[pos + 1ul] == (ubyte) ']' && buf[pos + 2ul] == (ubyte) '>') {
+        string body = slice_bytes(src, start, pos);
+        advanceN(3ul);
+        return XmlNode.cdata(body);
+      }
+      advance();
+    }
+    throw fail("Unterminated CDATA section");
+  }
+
+  private XmlNode readProcessingInstruction() {
+    advanceN(2ul); // "<?"
+    string target = readName();
+    skipWs();
+    ulong start = pos;
+    while (pos + 1ul < len) {
+      if (buf[pos] == (ubyte) '?' && buf[pos + 1ul] == (ubyte) '>') {
+        string data = trim_end(slice_bytes(src, start, pos));
+        advanceN(2ul);
+        return XmlNode.processingInstruction(target, data);
+      }
+      advance();
+    }
+    throw fail("Unterminated XML processing instruction");
+  }
+
+  private void rejectDoctypeOrDecl() {
+    if (startsWithAt("<!DOCTYPE") || startsWithAt("<!doctype")
+        || startsWithAt("<!ENTITY") || startsWithAt("<!ELEMENT") || startsWithAt("<!ATTLIST")) {
+      throw fail("DOCTYPE / DTD declarations are not supported (disabled for XXE safety)");
+    }
+    throw fail("Unsupported '<!' markup declaration");
+  }
+
+  private XmlNode parseElement(ulong depth) {
+    if (depth >= opts.maxDepth) {
+      throw fail("Maximum XML nesting depth (\{opts.maxDepth}) exceeded");
+    }
+    advance(); // '<'
+    string tagName = readName();
+    XmlNode elem = XmlNode.element(tagName);
+
+    while (true) {
+      skipWs();
+      if (pos >= len) {
+        throw fail("Unexpected end of input inside start tag '<\{tagName}>'");
+      }
+      if (startsWithAt("/>")) {
+        advanceN(2ul);
+        return elem;
+      }
+      if (buf[pos] == (ubyte) '>') {
+        advance();
+        break;
+      }
+      string attrName = readName();
+      skipWs();
+      if (pos >= len || buf[pos] != (ubyte) '=') {
+        throw fail("Expected '=' after XML attribute '\{attrName}'");
+      }
+      advance();
+      skipWs();
+      string attrVal = readAttributeValue();
+      if (elem.hasAttr(attrName)) {
+        throw fail("Duplicate XML attribute '\{attrName}' on '<\{tagName}>'");
+      }
+      elem.setAttr(attrName, attrVal);
+    }
+
+    // Parse children until matching </tagName>
+    while (pos < len) {
+      if (startsWithAt("</")) {
+        advanceN(2ul);
+        string closeName = readName();
+        skipWs();
+        if (pos >= len || buf[pos] != (ubyte) '>') {
+          throw fail("Expected '>' to close end tag '</\{closeName}>'");
+        }
+        advance();
+        if (closeName != tagName) {
+          throw fail("Mismatched XML closing tag: expected '</\{tagName}>', got '</\{closeName}>'");
+        }
+        return elem;
+      }
+      if (startsWithAt("<!--")) {
+        XmlNode c = readComment();
+        if (opts.preserveComments) elem.addChild(c);
+        continue;
+      }
+      if (startsWithAt("<![CDATA[")) {
+        elem.addChild(readCdata());
+        continue;
+      }
+      if (startsWithAt("<?")) {
+        elem.addChild(readProcessingInstruction());
+        continue;
+      }
+      if (startsWithAt("<!")) {
+        rejectDoctypeOrDecl();
+      }
+      if (buf[pos] == (ubyte) '<') {
+        elem.addChild(parseElement(depth + 1ul));
+        continue;
+      }
+      // Text node up to next '<'
+      ulong tStart = pos;
+      while (pos < len && buf[pos] != (ubyte) '<') {
+        if (startsWithAt("]]>")) {
+          throw fail("Illegal ']]>' sequence inside XML character data");
+        }
+        advance();
+      }
+      string rawText = slice_bytes(src, tStart, pos);
+      string decoded = decodeEntities(rawText);
+      if (opts.preserveWhitespaceText || is_not_blank(decoded)) {
+        elem.addChild(XmlNode.text(decoded));
+      }
+    }
+    throw fail("Unclosed XML element '<\{tagName}>'");
+  }
+
+  private void parseXmlDeclAttributes(string data, XmlDocument doc) {
+    // Parse version="..." encoding="..."
+    XmlReader sub = new XmlReader("<x \{data}/>", opts);
+    XmlNode pseudo = sub.parseElement(0ul);
+    string? ver = pseudo.attr("version");
+    if (ver != null) doc.version = ver!;
+    string? enc = pseudo.attr("encoding");
+    if (enc != null) doc.encoding = enc!;
+  }
+
+  public XmlDocument parseDocument() {
+    skipWs();
+    boolean hasDecl = false;
+    string declData = "";
+    ArrayList<XmlNode> prologNodes = new ArrayList<XmlNode>(2ul);
+
+    if (startsWithAt("<?xml") && pos + 5ul < len && (xml_is_ws(buf[pos + 5ul]) || buf[pos + 5ul] == (ubyte) '?')) {
+      XmlNode declPi = readProcessingInstruction();
+      hasDecl = true;
+      declData = declPi.value;
+    }
+
+    XmlNode rootElem = null;
+    while (pos < len) {
+      skipWs();
+      if (pos >= len) break;
+      if (startsWithAt("<!--")) {
+        XmlNode c = readComment();
+        if (opts.preserveComments) prologNodes.add(c);
+        continue;
+      }
+      if (startsWithAt("<?")) {
+        prologNodes.add(readProcessingInstruction());
+        continue;
+      }
+      if (startsWithAt("<!")) {
+        rejectDoctypeOrDecl();
+      }
+      if (buf[pos] == (ubyte) '<' && !startsWithAt("</")) {
+        if (rootElem != null) {
+          throw fail("XML document cannot contain multiple root elements");
+        }
+        rootElem = parseElement(0ul);
+        continue;
+      }
+      throw fail("Unexpected content outside XML root element");
+    }
+
+    if (rootElem == null) {
+      throw fail("XML document has no root element");
+    }
+
+    XmlDocument doc = new XmlDocument(rootElem);
+    doc.hasXmlDeclaration = hasDecl;
+    doc.prolog = prologNodes;
+    if (hasDecl && declData.length > 0ul) {
+      parseXmlDeclAttributes(declData, doc);
+    }
+    return doc;
+  }
+}
+
+/** Parses an XML 1.0 document (rejecting `<!DOCTYPE>`/`<!ENTITY>` for XXE safety). */
+public XmlDocument xml_parse(string text) {
+  return xml_parse(text, XmlParseOptions());
+}
+
+/** Parses an XML 1.0 document using custom `XmlParseOptions`. */
+public XmlDocument xml_parse(string text, XmlParseOptions options) {
+  XmlReader reader = new XmlReader(text, options);
+  return reader.parseDocument();
+}
+
+/** Convenience shortcut returning the root `XmlNode` element directly. */
+public XmlNode xml_parse_element(string text) {
+  return xml_parse(text).root;
+}
+
+/** Attempts to parse `text` as XML, returning `Maybe.none()` on syntax/security error. */
+public Maybe<XmlDocument> xml_try_parse(string text) {
+  try {
+    return some(xml_parse(text));
+  } catch (XmlException ignored) {
+    return Maybe<XmlDocument>.none();
+  }
+}
+
+// ==================== Incremental Streaming XML Parser (TextSource / mario.Reader) ====================
+
+private boolean xml_is_ws_char(char c) {
+  return c == ' ' || c == '\t' || c == '\r' || c == '\n';
+}
+
+private boolean xml_is_name_start_char(char c) {
+  uint u = (uint) c;
+  return (c >= 'a' && c <= 'z')
+      || (c >= 'A' && c <= 'Z')
+      || c == '_' || c == ':' || u >= 0x80u32;
+}
+
+private boolean xml_is_name_char_c(char c) {
+  return xml_is_name_start_char(c)
+      || (c >= '0' && c <= '9')
+      || c == '-' || c == '.';
+}
+
+private class XmlStreamReader {
+  private TextSource source;
+  private char[] win;
+  private char[] chunk;
+  private ulong winPos;
+  private ulong winLen;
+  private boolean eof;
+  private ulong line;
+  private ulong col;
+  private XmlParseOptions opts;
+
+  public XmlStreamReader(TextSource source, XmlParseOptions opts) {
+    if (source == null) {
+      throw new NullPointerException("source must not be null.");
+    }
+    this.source = source;
+    this.win = new char[4160];
+    this.chunk = new char[4096];
+    this.winPos = 0ul;
+    this.winLen = 0ul;
+    this.eof = false;
+    this.line = 1ul;
+    this.col = 1ul;
+    this.opts = opts;
+    if (ensureAvail(1ul) && (uint) win[winPos] == 0xFEFFu32) {
+      advance();
+    }
+  }
+
+  private XmlException fail(string msg) {
+    return new XmlException(msg, line, col);
+  }
+
+  private boolean ensureAvail(ulong needed) {
+    if (winLen - winPos >= needed) {
+      return true;
+    }
+    if (eof) {
+      return false;
+    }
+    ulong rem = winLen - winPos;
+    if (winPos > 0ul) {
+      for (ulong i = 0ul; i < rem; i++) {
+        win[i] = win[winPos + i];
+      }
+      winPos = 0ul;
+      winLen = rem;
+    }
+    while (winLen < needed && !eof) {
+      ulong freeSpace = win.length - winLen;
+      if (freeSpace >= chunk.length) {
+        ulong got = source.read(chunk);
+        if (got == 0ul) {
+          eof = true;
+          break;
+        }
+        for (ulong i = 0ul; i < got; i++) {
+          win[winLen + i] = chunk[i];
+        }
+        winLen += got;
+      } else {
+        char? ch = source.read();
+        if (ch == null) {
+          eof = true;
+          break;
+        }
+        win[winLen] = ch!;
+        winLen++;
+      }
+    }
+    return winLen - winPos >= needed;
+  }
+
+  private char peekAt(ulong delta) {
+    return win[winPos + delta];
+  }
+
+  private char advance() {
+    char c = win[winPos];
+    winPos++;
+    if (c == '\n') {
+      line++;
+      col = 1ul;
+    } else {
+      col++;
+    }
+    return c;
+  }
+
+  private void advanceN(ulong count) {
+    for (ulong i = 0ul; i < count; i++) {
+      advance();
+    }
+  }
+
+  private boolean startsWithAt(string asciiLit) {
+    ulong need = asciiLit.length;
+    if (!ensureAvail(need)) return false;
+    const ubyte* lb = (const ubyte*) asciiLit.buffer;
+    for (ulong i = 0ul; i < need; i++) {
+      if ((uint) win[winPos + i] != (uint) lb[i]) return false;
+    }
+    return true;
+  }
+
+  private void skipWs() {
+    while (ensureAvail(1ul) && xml_is_ws_char(peekAt(0ul))) {
+      advance();
+    }
+  }
+
+  private string readName() {
+    if (!ensureAvail(1ul) || !xml_is_name_start_char(peekAt(0ul))) {
+      throw fail("Expected valid XML name");
+    }
+    StringBuilder sb = new StringBuilder(16ul);
+    sb.append(advance());
+    while (ensureAvail(1ul) && xml_is_name_char_c(peekAt(0ul))) {
+      sb.append(advance());
+    }
+    return sb.toString();
+  }
+
+  private string decodeEntities(string raw) {
+    const ubyte* rb = (const ubyte*) raw.buffer;
+    ulong rlen = raw.length;
+    StringBuilder sb = new StringBuilder(rlen);
+    ulong i = 0ul;
+    while (i < rlen) {
+      if (rb[i] != (ubyte) '&') {
+        sb.appendBytes(rb, i, 1ul);
+        i++;
+        continue;
+      }
+      ulong semi = i + 1ul;
+      while (semi < rlen && rb[semi] != (ubyte) ';') {
+        semi++;
+      }
+      if (semi >= rlen) {
+        throw fail("Unterminated XML entity reference");
+      }
+      string ent = slice_bytes(raw, i + 1ul, semi);
+      if (ent == "lt") sb.append('<');
+      else if (ent == "gt") sb.append('>');
+      else if (ent == "amp") sb.append('&');
+      else if (ent == "quot") sb.append('"');
+      else if (ent == "apos") sb.append('\'');
+      else if (ent.length >= 2ul && ((const ubyte*) ent.buffer)[0] == (ubyte) '#') {
+        const ubyte* eb = (const ubyte*) ent.buffer;
+        uint cp = 0u32;
+        if (ent.length >= 3ul && (eb[1] == (ubyte) 'x' || eb[1] == (ubyte) 'X')) {
+          for (ulong k = 2ul; k < ent.length; k++) {
+            int d = xml_hex_digit(eb[k]);
+            if (d < 0) throw fail("Invalid hexadecimal character reference '&#\{ent};'");
+            if (cp > 0x10FFFFu32) throw fail("Character reference out of Unicode range");
+            cp = (cp << 4u32) | (uint) d;
+          }
+        } else {
+          for (ulong k = 1ul; k < ent.length; k++) {
+            if (eb[k] < (ubyte) '0' || eb[k] > (ubyte) '9') {
+              throw fail("Invalid decimal character reference '&#\{ent};'");
+            }
+            if (cp > 0x10FFFFu32) throw fail("Character reference out of Unicode range");
+            cp = cp * 10u32 + (uint) (eb[k] - (ubyte) '0');
+          }
+        }
+        if (cp == 0u32 || cp > 0x10FFFFu32 || (cp >= 0xD800u32 && cp <= 0xDFFFu32)) {
+          throw fail("Disallowed Unicode scalar value in XML character reference");
+        }
+        sb.append((char) cp);
+      } else {
+        throw fail("Unsupported XML entity reference '&\{ent};' (custom/external entities are disabled)");
+      }
+      i = semi + 1ul;
+    }
+    return sb.toString();
+  }
+
+  private string readAttributeValue() {
+    if (!ensureAvail(1ul) || (peekAt(0ul) != '"' && peekAt(0ul) != '\'')) {
+      throw fail("Expected quoted XML attribute value");
+    }
+    char quote = advance();
+    StringBuilder sb = new StringBuilder(24ul);
+    while (ensureAvail(1ul) && peekAt(0ul) != quote) {
+      if (peekAt(0ul) == '<') {
+        throw fail("Unescaped '<' is not allowed inside XML attribute value");
+      }
+      sb.append(advance());
+    }
+    if (!ensureAvail(1ul)) {
+      throw fail("Unterminated XML attribute value");
+    }
+    advance(); // closing quote
+    return decodeEntities(sb.toString());
+  }
+
+  private XmlNode readComment() {
+    advanceN(4ul); // "<!--"
+    StringBuilder sb = new StringBuilder(32ul);
+    while (ensureAvail(3ul)) {
+      if (peekAt(0ul) == '-' && peekAt(1ul) == '-') {
+        if (peekAt(2ul) == '>') {
+          advanceN(3ul);
+          return XmlNode.comment(sb.toString());
+        }
+        throw fail("'--' is not permitted inside XML comments");
+      }
+      sb.append(advance());
+    }
+    throw fail("Unterminated XML comment");
+  }
+
+  private XmlNode readCdata() {
+    advanceN(9ul); // "<![CDATA["
+    StringBuilder sb = new StringBuilder(32ul);
+    while (ensureAvail(3ul)) {
+      if (peekAt(0ul) == ']' && peekAt(1ul) == ']' && peekAt(2ul) == '>') {
+        advanceN(3ul);
+        return XmlNode.cdata(sb.toString());
+      }
+      sb.append(advance());
+    }
+    throw fail("Unterminated CDATA section");
+  }
+
+  private XmlNode readProcessingInstruction() {
+    advanceN(2ul); // "<?"
+    string target = readName();
+    skipWs();
+    StringBuilder sb = new StringBuilder(32ul);
+    while (ensureAvail(2ul)) {
+      if (peekAt(0ul) == '?' && peekAt(1ul) == '>') {
+        advanceN(2ul);
+        return XmlNode.processingInstruction(target, trim_end(sb.toString()));
+      }
+      sb.append(advance());
+    }
+    throw fail("Unterminated XML processing instruction");
+  }
+
+  private void rejectDoctypeOrDecl() {
+    if (startsWithAt("<!DOCTYPE") || startsWithAt("<!doctype")
+        || startsWithAt("<!ENTITY") || startsWithAt("<!ELEMENT") || startsWithAt("<!ATTLIST")) {
+      throw fail("DOCTYPE / DTD declarations are not supported (disabled for XXE safety)");
+    }
+    throw fail("Unsupported '<!' markup declaration");
+  }
+
+  private XmlNode parseElement(ulong depth) {
+    if (depth >= opts.maxDepth) {
+      throw fail("Maximum XML nesting depth (\{opts.maxDepth}) exceeded");
+    }
+    advance(); // '<'
+    string tagName = readName();
+    XmlNode elem = XmlNode.element(tagName);
+
+    while (true) {
+      skipWs();
+      if (!ensureAvail(1ul)) {
+        throw fail("Unexpected end of input inside start tag '<\{tagName}>'");
+      }
+      if (startsWithAt("/>")) {
+        advanceN(2ul);
+        return elem;
+      }
+      if (peekAt(0ul) == '>') {
+        advance();
+        break;
+      }
+      string attrName = readName();
+      skipWs();
+      if (!ensureAvail(1ul) || peekAt(0ul) != '=') {
+        throw fail("Expected '=' after XML attribute '\{attrName}'");
+      }
+      advance();
+      skipWs();
+      string attrVal = readAttributeValue();
+      if (elem.hasAttr(attrName)) {
+        throw fail("Duplicate XML attribute '\{attrName}' on '<\{tagName}>'");
+      }
+      elem.setAttr(attrName, attrVal);
+    }
+
+    while (ensureAvail(1ul)) {
+      if (startsWithAt("</")) {
+        advanceN(2ul);
+        string closeName = readName();
+        skipWs();
+        if (!ensureAvail(1ul) || peekAt(0ul) != '>') {
+          throw fail("Expected '>' to close end tag '</\{closeName}>'");
+        }
+        advance();
+        if (closeName != tagName) {
+          throw fail("Mismatched XML closing tag: expected '</\{tagName}>', got '</\{closeName}>'");
+        }
+        return elem;
+      }
+      if (startsWithAt("<!--")) {
+        XmlNode c = readComment();
+        if (opts.preserveComments) elem.addChild(c);
+        continue;
+      }
+      if (startsWithAt("<![CDATA[")) {
+        elem.addChild(readCdata());
+        continue;
+      }
+      if (startsWithAt("<?")) {
+        elem.addChild(readProcessingInstruction());
+        continue;
+      }
+      if (startsWithAt("<!")) {
+        rejectDoctypeOrDecl();
+      }
+      if (peekAt(0ul) == '<') {
+        elem.addChild(parseElement(depth + 1ul));
+        continue;
+      }
+      StringBuilder rawText = new StringBuilder(32ul);
+      while (ensureAvail(1ul) && peekAt(0ul) != '<') {
+        if (startsWithAt("]]>")) {
+          throw fail("Illegal ']]>' sequence inside XML character data");
+        }
+        rawText.append(advance());
+      }
+      string decoded = decodeEntities(rawText.toString());
+      if (opts.preserveWhitespaceText || is_not_blank(decoded)) {
+        elem.addChild(XmlNode.text(decoded));
+      }
+    }
+    throw fail("Unclosed XML element '<\{tagName}>'");
+  }
+
+  public XmlDocument parseDocument() {
+    skipWs();
+    boolean hasDecl = false;
+    string declData = "";
+    ArrayList<XmlNode> prologNodes = new ArrayList<XmlNode>(2ul);
+
+    if (startsWithAt("<?xml") && ensureAvail(6ul) && (xml_is_ws_char(peekAt(5ul)) || peekAt(5ul) == '?')) {
+      XmlNode declPi = readProcessingInstruction();
+      hasDecl = true;
+      declData = declPi.value;
+    }
+
+    XmlNode rootElem = null;
+    while (ensureAvail(1ul)) {
+      skipWs();
+      if (!ensureAvail(1ul)) break;
+      if (startsWithAt("<!--")) {
+        XmlNode c = readComment();
+        if (opts.preserveComments) prologNodes.add(c);
+        continue;
+      }
+      if (startsWithAt("<?")) {
+        prologNodes.add(readProcessingInstruction());
+        continue;
+      }
+      if (startsWithAt("<!")) {
+        rejectDoctypeOrDecl();
+      }
+      if (peekAt(0ul) == '<' && !startsWithAt("</")) {
+        if (rootElem != null) {
+          throw fail("XML document cannot contain multiple root elements");
+        }
+        rootElem = parseElement(0ul);
+        continue;
+      }
+      throw fail("Unexpected content outside XML root element");
+    }
+
+    if (rootElem == null) {
+      throw fail("XML document has no root element");
+    }
+
+    XmlDocument doc = new XmlDocument(rootElem);
+    doc.hasXmlDeclaration = hasDecl;
+    doc.prolog = prologNodes;
+    if (hasDecl && declData.length > 0ul) {
+      XmlNode pseudo = xml_parse_element("<x \{declData}/>");
+      string? ver = pseudo.attr("version");
+      if (ver != null) doc.version = ver!;
+      string? enc = pseudo.attr("encoding");
+      if (enc != null) doc.encoding = enc!;
+    }
+    return doc;
+  }
+}
+
+/** Incrementally parses an XXE-safe XML 1.0 document from a `TextSource` (any `mario.Reader`). */
+public XmlDocument xml_parse(TextSource source) {
+  return xml_parse(source, XmlParseOptions());
+}
+
+/** Incrementally parses an XML 1.0 document from a `TextSource` using custom options. */
+public XmlDocument xml_parse(TextSource source, XmlParseOptions options) {
+  XmlStreamReader reader = new XmlStreamReader(source, options);
+  return reader.parseDocument();
+}
+
+/** Convenience shortcut returning the root `XmlNode` element directly from a `TextSource`. */
+public XmlNode xml_parse_element(TextSource source) {
+  return xml_parse(source).root;
+}
+
+/** Attempts to incrementally parse XML from a `TextSource`, returning `Maybe.none()` on error. */
+public Maybe<XmlDocument> xml_try_parse(TextSource source) {
+  try {
+    return some(xml_parse(source));
+  } catch (XmlException ignored) {
+    return Maybe<XmlDocument>.none();
+  }
+}

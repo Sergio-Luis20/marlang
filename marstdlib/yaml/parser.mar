@@ -1,0 +1,1459 @@
+import parent yaml;
+
+/**
+ * Configuration options for `yaml_parse(string, YamlParseOptions)`.
+ *
+ * @since 0.1.7
+ */
+public struct YamlParseOptions {
+  /** Maximum container nesting depth (default `64`). */
+  public ulong maxDepth;
+
+  public YamlParseOptions() {
+    this.maxDepth = 64ul;
+  }
+
+  public YamlParseOptions(ulong maxDepth) {
+    this.maxDepth = maxDepth;
+  }
+}
+
+private int yaml_hex_digit(ubyte b) {
+  if (b >= (ubyte) '0' && b <= (ubyte) '9') return (int) (b - (ubyte) '0');
+  if (b >= (ubyte) 'a' && b <= (ubyte) 'f') return 10 + (int) (b - (ubyte) 'a');
+  if (b >= (ubyte) 'A' && b <= (ubyte) 'F') return 10 + (int) (b - (ubyte) 'A');
+  return -1;
+}
+
+private boolean yaml_is_ws_byte(ubyte b) {
+  return b == 32u8 || b == 9u8;
+}
+
+private boolean yaml_is_digit(ubyte b) {
+  return b >= (ubyte) '0' && b <= (ubyte) '9';
+}
+
+private void yaml_reject_disallowed_prefix(string s, ulong lineNo, ulong colNo) {
+  if (s.length == 0ul) return;
+  ubyte b = ((const ubyte*) s.buffer)[0];
+  if (b == (ubyte) '&') {
+    throw new YamlException("YAML anchors ('&') are not supported in the safe Core Schema subset", lineNo, colNo);
+  }
+  if (b == (ubyte) '*') {
+    throw new YamlException("YAML aliases ('*') are not supported in the safe Core Schema subset", lineNo, colNo);
+  }
+  if (b == (ubyte) '!') {
+    throw new YamlException("YAML custom tags ('!') are not supported in the safe Core Schema subset", lineNo, colNo);
+  }
+}
+
+/** Strips an unquoted `# ...` comment (at start or after whitespace) and trims trailing spaces. */
+private string yaml_strip_comment_and_trim_end(string s) {
+  const ubyte* buf = (const ubyte*) s.buffer;
+  ulong len = s.length;
+  boolean inSingle = false;
+  boolean inDouble = false;
+  boolean escaped = false;
+  ulong cut = len;
+
+  for (ulong i = 0ul; i < len; i++) {
+    ubyte b = buf[i];
+    if (inDouble) {
+      if (escaped) {
+        escaped = false;
+      } else if (b == (ubyte) '\\') {
+        escaped = true;
+      } else if (b == (ubyte) '"') {
+        inDouble = false;
+      }
+      continue;
+    }
+    if (inSingle) {
+      if (b == (ubyte) '\'') {
+        if (i + 1ul < len && buf[i + 1ul] == (ubyte) '\'') {
+          i++;
+        } else {
+          inSingle = false;
+        }
+      }
+      continue;
+    }
+    if (b == (ubyte) '"') {
+      inDouble = true;
+    } else if (b == (ubyte) '\'') {
+      inSingle = true;
+    } else if (b == (ubyte) '#' && (i == 0ul || yaml_is_ws_byte(buf[i - 1ul]))) {
+      cut = i;
+      break;
+    }
+  }
+  while (cut > 0ul && yaml_is_ws_byte(buf[cut - 1ul])) {
+    cut--;
+  }
+  return slice_bytes(s, 0ul, cut);
+}
+
+private string yaml_unescape_double_quoted(string raw, ulong lineNo, ulong colNo) {
+  const ubyte* buf = (const ubyte*) raw.buffer;
+  ulong len = raw.length;
+  StringBuilder sb = new StringBuilder(len);
+  ulong i = 0ul;
+  while (i < len) {
+    ubyte b = buf[i];
+    if (b != (ubyte) '\\') {
+      sb.appendBytes(buf, i, 1ul);
+      i++;
+      continue;
+    }
+    i++;
+    if (i >= len) {
+      throw new YamlException("Unterminated escape in double-quoted YAML string", lineNo, colNo + i);
+    }
+    ubyte esc = buf[i];
+    i++;
+    switch (esc) {
+      case (ubyte) '"':  sb.append('"'); break;
+      case (ubyte) '\\': sb.append('\\'); break;
+      case (ubyte) '/':  sb.append('/'); break;
+      case (ubyte) '0':  sb.append('\0'); break;
+      case (ubyte) 'a':  sb.append((char) 7u32); break;
+      case (ubyte) 'b':  sb.append('\b'); break;
+      case (ubyte) 't':  sb.append('\t'); break;
+      case (ubyte) 'n':  sb.append('\n'); break;
+      case (ubyte) 'v':  sb.append((char) 11u32); break;
+      case (ubyte) 'f':  sb.append('\f'); break;
+      case (ubyte) 'r':  sb.append('\r'); break;
+      case (ubyte) 'e':  sb.append((char) 27u32); break;
+      case (ubyte) ' ':  sb.append(' '); break;
+      case (ubyte) 'x': {
+        if (i + 2ul > len) throw new YamlException("Incomplete \\xXX escape", lineNo, colNo + i);
+        int h1 = yaml_hex_digit(buf[i]);
+        int h2 = yaml_hex_digit(buf[i + 1ul]);
+        if (h1 < 0 || h2 < 0) throw new YamlException("Invalid \\xXX escape", lineNo, colNo + i);
+        sb.append((char) (uint) ((h1 << 4) | h2));
+        i += 2ul;
+        break;
+      }
+      case (ubyte) 'u': {
+        if (i + 4ul > len) throw new YamlException("Incomplete \\uXXXX escape", lineNo, colNo + i);
+        uint cp = 0u32;
+        for (ulong k = 0ul; k < 4ul; k++) {
+          int d = yaml_hex_digit(buf[i + k]);
+          if (d < 0) throw new YamlException("Invalid \\uXXXX escape", lineNo, colNo + i);
+          cp = (cp << 4u32) | (uint) d;
+        }
+        i += 4ul;
+        if (cp >= 0xD800u32 && cp <= 0xDBFFu32) {
+          if (i + 6ul > len || buf[i] != (ubyte) '\\' || buf[i + 1ul] != (ubyte) 'u') {
+            throw new YamlException("Unpaired UTF-16 high surrogate in YAML string", lineNo, colNo + i);
+          }
+          i += 2ul;
+          uint lo = 0u32;
+          for (ulong k = 0ul; k < 4ul; k++) {
+            int d = yaml_hex_digit(buf[i + k]);
+            if (d < 0) throw new YamlException("Invalid \\uXXXX low surrogate", lineNo, colNo + i);
+            lo = (lo << 4u32) | (uint) d;
+          }
+          i += 4ul;
+          if (lo < 0xDC00u32 || lo > 0xDFFFu32) {
+            throw new YamlException("Invalid UTF-16 low surrogate in YAML string", lineNo, colNo + i);
+          }
+          cp = 0x10000u32 + (((cp - 0xD800u32) << 10u32) | (lo - 0xDC00u32));
+        } else if (cp >= 0xDC00u32 && cp <= 0xDFFFu32) {
+          throw new YamlException("Unexpected lone UTF-16 low surrogate in YAML string", lineNo, colNo + i);
+        }
+        sb.append((char) cp);
+        break;
+      }
+      case (ubyte) 'U': {
+        if (i + 8ul > len) throw new YamlException("Incomplete \\UXXXXXXXX escape", lineNo, colNo + i);
+        uint cp = 0u32;
+        for (ulong k = 0ul; k < 8ul; k++) {
+          int d = yaml_hex_digit(buf[i + k]);
+          if (d < 0) throw new YamlException("Invalid \\UXXXXXXXX escape", lineNo, colNo + i);
+          cp = (cp << 4u32) | (uint) d;
+        }
+        i += 8ul;
+        if (cp > 0x10FFFFu32 || (cp >= 0xD800u32 && cp <= 0xDFFFu32)) {
+          throw new YamlException("Invalid Unicode code point in \\UXXXXXXXX escape", lineNo, colNo + i);
+        }
+        sb.append((char) cp);
+        break;
+      }
+      default:
+        throw new YamlException("Unknown escape sequence in double-quoted YAML string", lineNo, colNo + i);
+    }
+  }
+  return sb.toString();
+}
+
+private string yaml_unescape_single_quoted(string raw) {
+  const ubyte* buf = (const ubyte*) raw.buffer;
+  ulong len = raw.length;
+  StringBuilder sb = new StringBuilder(len);
+  ulong i = 0ul;
+  while (i < len) {
+    if (buf[i] == (ubyte) '\'' && i + 1ul < len && buf[i + 1ul] == (ubyte) '\'') {
+      sb.append('\'');
+      i += 2ul;
+    } else {
+      sb.appendBytes(buf, i, 1ul);
+      i++;
+    }
+  }
+  return sb.toString();
+}
+
+/** Parses an unquoted YAML 1.2 Core Schema scalar (strictly NO YAML 1.1 yes/no/on/off booleans). */
+private YamlValue yaml_parse_core_plain_scalar(string text, ulong lineNo, ulong colNo) {
+  yaml_reject_disallowed_prefix(text, lineNo, colNo);
+  if (text.length == 0ul || text == "~" || text == "null" || text == "Null" || text == "NULL") {
+    return YamlValue.nullValue();
+  }
+  if (text == "true" || text == "True" || text == "TRUE") {
+    return YamlValue.ofBool(true);
+  }
+  if (text == "false" || text == "False" || text == "FALSE") {
+    return YamlValue.ofBool(false);
+  }
+  if (text == ".inf" || text == ".Inf" || text == ".INF" || text == "+.inf" || text == "+.Inf" || text == "+.INF") {
+    return YamlValue.ofDouble(double.POS_INF);
+  }
+  if (text == "-.inf" || text == "-.Inf" || text == "-.INF") {
+    return YamlValue.ofDouble(double.NEG_INF);
+  }
+  if (text == ".nan" || text == ".NaN" || text == ".NAN") {
+    return YamlValue.ofDouble(double.NAN);
+  }
+
+  const ubyte* buf = (const ubyte*) text.buffer;
+  ulong len = text.length;
+
+  // Hex integer: 0x[0-9a-fA-F]+ (YAML 1.2 Core Schema)
+  if (len > 2ul && buf[0] == (ubyte) '0' && buf[1] == (ubyte) 'x') {
+    boolean allHex = true;
+    ulong acc = 0ul;
+    boolean overflow = false;
+    for (ulong i = 2ul; i < len; i++) {
+      int d = yaml_hex_digit(buf[i]);
+      if (d < 0) { allHex = false; break; }
+      if (acc > 0x07FF_FFFF_FFFF_FFFFul) { overflow = true; }
+      acc = (acc << 4ul) | (ulong) d;
+    }
+    if (allHex && !overflow) {
+      return YamlValue.ofInt((long) acc);
+    }
+  }
+
+  // Octal integer: 0o[0-7]+ (YAML 1.2 Core Schema)
+  if (len > 2ul && buf[0] == (ubyte) '0' && buf[1] == (ubyte) 'o') {
+    boolean allOct = true;
+    ulong acc = 0ul;
+    boolean overflow = false;
+    for (ulong i = 2ul; i < len; i++) {
+      ubyte c = buf[i];
+      if (c < (ubyte) '0' || c > (ubyte) '7') { allOct = false; break; }
+      if (acc > (0x7FFF_FFFF_FFFF_FFFFul >> 3ul)) { overflow = true; }
+      acc = (acc << 3ul) | (ulong) (c - (ubyte) '0');
+    }
+    if (allOct && !overflow) {
+      return YamlValue.ofInt((long) acc);
+    }
+  }
+
+  // Decimal integer: [-+]?[0-9]+
+  ulong idx = 0ul;
+  if (buf[0] == (ubyte) '+' || buf[0] == (ubyte) '-') {
+    idx = 1ul;
+  }
+  if (idx < len) {
+    boolean allDigits = true;
+    for (ulong i = idx; i < len; i++) {
+      if (!yaml_is_digit(buf[i])) {
+        allDigits = false;
+        break;
+      }
+    }
+    if (allDigits) {
+      string toParse = buf[0] == (ubyte) '+' ? slice_bytes(text, 1ul, len) : text;
+      try {
+        return YamlValue.ofInt(long.parse(toParse));
+      } catch (Throwable ignored) {
+        // Fall through to float / string
+      }
+    }
+
+    // Core Schema float: [-+]?(\.[0-9]+ | [0-9]+(\.[0-9]*)?)([eE][-+]?[0-9]+)?
+    ulong p = idx;
+    ulong intDigits = 0ul;
+    ulong fracDigits = 0ul;
+    boolean hasDot = false;
+    boolean hasExp = false;
+    while (p < len && yaml_is_digit(buf[p])) {
+      intDigits++;
+      p++;
+    }
+    if (p < len && buf[p] == (ubyte) '.') {
+      hasDot = true;
+      p++;
+      while (p < len && yaml_is_digit(buf[p])) {
+        fracDigits++;
+        p++;
+      }
+    }
+    if ((intDigits > 0ul || fracDigits > 0ul) && p < len && (buf[p] == (ubyte) 'e' || buf[p] == (ubyte) 'E')) {
+      hasExp = true;
+      p++;
+      if (p < len && (buf[p] == (ubyte) '+' || buf[p] == (ubyte) '-')) {
+        p++;
+      }
+      ulong expDigits = 0ul;
+      while (p < len && yaml_is_digit(buf[p])) {
+        expDigits++;
+        p++;
+      }
+      if (expDigits == 0ul) {
+        p = 0ul; // invalid exponent -> treat as plain string
+      }
+    }
+    if (p == len && (hasDot || hasExp) && (intDigits > 0ul || fracDigits > 0ul)) {
+      string numStr = buf[0] == (ubyte) '+' ? slice_bytes(text, 1ul, len) : text;
+      try {
+        return YamlValue.ofDouble(double.parse(numStr));
+      } catch (Throwable ignored) {
+      }
+    }
+  }
+
+  return YamlValue.ofString(text);
+}
+
+/**
+ * Finds the index of the mapping key separator `:` in `line` (outside quotes and flow brackets),
+ * requiring `:` to be at end-of-line or followed by whitespace (so `http://...` or `a:b` stays a scalar).
+ */
+private ulong? yaml_find_mapping_colon(string line) {
+  const ubyte* buf = (const ubyte*) line.buffer;
+  ulong len = line.length;
+  boolean inSingle = false;
+  boolean inDouble = false;
+  boolean escaped = false;
+  ulong bracketDepth = 0ul;
+  ulong braceDepth = 0ul;
+
+  for (ulong i = 0ul; i < len; i++) {
+    ubyte b = buf[i];
+    if (inDouble) {
+      if (escaped) escaped = false;
+      else if (b == (ubyte) '\\') escaped = true;
+      else if (b == (ubyte) '"') inDouble = false;
+      continue;
+    }
+    if (inSingle) {
+      if (b == (ubyte) '\'') {
+        if (i + 1ul < len && buf[i + 1ul] == (ubyte) '\'') i++;
+        else inSingle = false;
+      }
+      continue;
+    }
+    if (b == (ubyte) '"') { inDouble = true; continue; }
+    if (b == (ubyte) '\'') { inSingle = true; continue; }
+    if (b == (ubyte) '[') { bracketDepth++; continue; }
+    if (b == (ubyte) ']' && bracketDepth > 0ul) { bracketDepth--; continue; }
+    if (b == (ubyte) '{') { braceDepth++; continue; }
+    if (b == (ubyte) '}' && braceDepth > 0ul) { braceDepth--; continue; }
+    if (bracketDepth == 0ul && braceDepth == 0ul && b == (ubyte) ':') {
+      if (i + 1ul == len || yaml_is_ws_byte(buf[i + 1ul])) {
+        return i;
+      }
+    }
+  }
+  return null;
+}
+
+private string yaml_parse_key_token(string rawKey, ulong lineNo, ulong colNo) {
+  string k = trim(rawKey);
+  if (k.length == 0ul) {
+    throw new YamlException("Empty mapping key is not allowed", lineNo, colNo);
+  }
+  yaml_reject_disallowed_prefix(k, lineNo, colNo);
+  const ubyte* buf = (const ubyte*) k.buffer;
+  if (buf[0] == (ubyte) '"') {
+    if (k.length < 2ul || buf[k.length - 1ul] != (ubyte) '"') {
+      throw new YamlException("Unterminated double-quoted mapping key", lineNo, colNo);
+    }
+    return yaml_unescape_double_quoted(slice_bytes(k, 1ul, k.length - 1ul), lineNo, colNo);
+  }
+  if (buf[0] == (ubyte) '\'') {
+    if (k.length < 2ul || buf[k.length - 1ul] != (ubyte) '\'') {
+      throw new YamlException("Unterminated single-quoted mapping key", lineNo, colNo);
+    }
+    return yaml_unescape_single_quoted(slice_bytes(k, 1ul, k.length - 1ul));
+  }
+  return k;
+}
+
+// ==================== Inline Flow Collection Parser ([...], {...}) ====================
+
+private class YamlFlowReader {
+  private string src;
+  private const ubyte* buf;
+  private ulong len;
+  private ulong pos;
+  private ulong lineNo;
+  private ulong baseCol;
+  private ulong maxDepth;
+
+  public YamlFlowReader(string text, ulong lineNo, ulong baseCol, ulong maxDepth) {
+    this.src = text;
+    this.buf = (const ubyte*) text.buffer;
+    this.len = text.length;
+    this.pos = 0ul;
+    this.lineNo = lineNo;
+    this.baseCol = baseCol;
+    this.maxDepth = maxDepth;
+  }
+
+  private void skipWs() {
+    while (pos < len && (buf[pos] == 32u8 || buf[pos] == 9u8 || buf[pos] == 13u8 || buf[pos] == 10u8)) {
+      pos++;
+    }
+  }
+
+  public YamlValue parseRoot(ulong depth) {
+    skipWs();
+    YamlValue val = parseNode(depth);
+    skipWs();
+    if (pos < len) {
+      throw new YamlException("Unexpected trailing token in YAML flow collection", lineNo, baseCol + pos);
+    }
+    return val;
+  }
+
+  private YamlValue parseNode(ulong depth) {
+    skipWs();
+    if (pos >= len) {
+      throw new YamlException("Unexpected end of YAML flow value", lineNo, baseCol + pos);
+    }
+    ubyte b = buf[pos];
+    if (b == (ubyte) '&' || b == (ubyte) '*' || b == (ubyte) '!') {
+      yaml_reject_disallowed_prefix(slice_bytes(src, pos, len), lineNo, baseCol + pos);
+    }
+    if (b == (ubyte) '[') return parseFlowSeq(depth);
+    if (b == (ubyte) '{') return parseFlowMap(depth);
+    if (b == (ubyte) '"') return YamlValue.ofString(parseDoubleQuoted());
+    if (b == (ubyte) '\'') return YamlValue.ofString(parseSingleQuoted());
+
+    // Plain scalar inside flow context stops at `,`, `]`, `}`, or `:` followed by ws/delimiter
+    ulong start = pos;
+    while (pos < len) {
+      ubyte c = buf[pos];
+      if (c == (ubyte) ',' || c == (ubyte) ']' || c == (ubyte) '}') break;
+      if (c == (ubyte) ':' && (pos + 1ul == len || yaml_is_ws_byte(buf[pos + 1ul])
+          || buf[pos + 1ul] == (ubyte) ',' || buf[pos + 1ul] == (ubyte) ']' || buf[pos + 1ul] == (ubyte) '}')) {
+        break;
+      }
+      pos++;
+    }
+    string token = trim(slice_bytes(src, start, pos));
+    return yaml_parse_core_plain_scalar(token, lineNo, baseCol + start);
+  }
+
+  private string parseDoubleQuoted() {
+    ulong startCol = baseCol + pos;
+    pos++; // '"'
+    ulong start = pos;
+    boolean esc = false;
+    while (pos < len) {
+      ubyte c = buf[pos];
+      if (esc) {
+        esc = false;
+        pos++;
+        continue;
+      }
+      if (c == (ubyte) '\\') {
+        esc = true;
+        pos++;
+        continue;
+      }
+      if (c == (ubyte) '"') {
+        string inner = slice_bytes(src, start, pos);
+        pos++;
+        return yaml_unescape_double_quoted(inner, lineNo, startCol);
+      }
+      pos++;
+    }
+    throw new YamlException("Unterminated double-quoted string in YAML flow collection", lineNo, startCol);
+  }
+
+  private string parseSingleQuoted() {
+    ulong startCol = baseCol + pos;
+    pos++; // '\''
+    ulong start = pos;
+    while (pos < len) {
+      if (buf[pos] == (ubyte) '\'') {
+        if (pos + 1ul < len && buf[pos + 1ul] == (ubyte) '\'') {
+          pos += 2ul;
+          continue;
+        }
+        string inner = slice_bytes(src, start, pos);
+        pos++;
+        return yaml_unescape_single_quoted(inner);
+      }
+      pos++;
+    }
+    throw new YamlException("Unterminated single-quoted string in YAML flow collection", lineNo, startCol);
+  }
+
+  private YamlValue parseFlowSeq(ulong depth) {
+    if (depth >= maxDepth) {
+      throw new YamlException("Maximum YAML nesting depth (\{maxDepth}) exceeded", lineNo, baseCol + pos);
+    }
+    pos++; // '['
+    ArrayList<YamlValue> items = new ArrayList<YamlValue>(4ul);
+    skipWs();
+    if (pos < len && buf[pos] == (ubyte) ']') {
+      pos++;
+      return YamlValue.ofSequence(items);
+    }
+    while (true) {
+      items.add(parseNode(depth + 1ul));
+      skipWs();
+      if (pos >= len) {
+        throw new YamlException("Unterminated YAML flow sequence '['", lineNo, baseCol + pos);
+      }
+      if (buf[pos] == (ubyte) ']') {
+        pos++;
+        return YamlValue.ofSequence(items);
+      }
+      if (buf[pos] != (ubyte) ',') {
+        throw new YamlException("Expected ',' or ']' in YAML flow sequence", lineNo, baseCol + pos);
+      }
+      pos++;
+      skipWs();
+      if (pos < len && buf[pos] == (ubyte) ']') {
+        pos++;
+        return YamlValue.ofSequence(items);
+      }
+    }
+  }
+
+  private YamlValue parseFlowMap(ulong depth) {
+    if (depth >= maxDepth) {
+      throw new YamlException("Maximum YAML nesting depth (\{maxDepth}) exceeded", lineNo, baseCol + pos);
+    }
+    pos++; // '{'
+    LinkedHashMap<string, YamlValue> map = new LinkedHashMap<string, YamlValue>();
+    skipWs();
+    if (pos < len && buf[pos] == (ubyte) '}') {
+      pos++;
+      return YamlValue.ofMapping(map);
+    }
+    while (true) {
+      skipWs();
+      if (pos >= len) {
+        throw new YamlException("Unterminated YAML flow mapping '{'", lineNo, baseCol + pos);
+      }
+      string key;
+      if (buf[pos] == (ubyte) '"') {
+        key = parseDoubleQuoted();
+      } else if (buf[pos] == (ubyte) '\'') {
+        key = parseSingleQuoted();
+      } else {
+        ulong kStart = pos;
+        while (pos < len && buf[pos] != (ubyte) ':' && buf[pos] != (ubyte) ',' && buf[pos] != (ubyte) '}') {
+          pos++;
+        }
+        key = yaml_parse_key_token(slice_bytes(src, kStart, pos), lineNo, baseCol + kStart);
+      }
+      skipWs();
+      if (pos >= len || buf[pos] != (ubyte) ':') {
+        throw new YamlException("Expected ':' after key '\{key}' in YAML flow mapping", lineNo, baseCol + pos);
+      }
+      pos++;
+      skipWs();
+      YamlValue val;
+      if (pos < len && (buf[pos] == (ubyte) ',' || buf[pos] == (ubyte) '}')) {
+        val = YamlValue.nullValue();
+      } else {
+        val = parseNode(depth + 1ul);
+      }
+      map.put(key, val);
+      skipWs();
+      if (pos >= len) {
+        throw new YamlException("Unterminated YAML flow mapping '{'", lineNo, baseCol + pos);
+      }
+      if (buf[pos] == (ubyte) '}') {
+        pos++;
+        return YamlValue.ofMapping(map);
+      }
+      if (buf[pos] != (ubyte) ',') {
+        throw new YamlException("Expected ',' or '}' in YAML flow mapping", lineNo, baseCol + pos);
+      }
+      pos++;
+      skipWs();
+      if (pos < len && buf[pos] == (ubyte) '}') {
+        pos++;
+        return YamlValue.ofMapping(map);
+      }
+    }
+  }
+}
+
+// ==================== Block-Structured YAML 1.2 Parser ====================
+
+private class YamlLine {
+  public ulong lineNo;
+  public ulong indent;
+  public string rawText;
+  public string content; // trimmed of leading indent and trailing comment/spaces
+
+  public YamlLine(ulong lineNo, ulong indent, string rawText, string content) {
+    this.lineNo = lineNo;
+    this.indent = indent;
+    this.rawText = rawText;
+    this.content = content;
+  }
+}
+
+private class YamlParser {
+  private string[] rawLines;
+  private ArrayList<YamlLine> lines;
+  private ulong cursor;
+  private YamlParseOptions opts;
+
+  public YamlParser(string input, YamlParseOptions opts) {
+    this.opts = opts;
+    string text = input;
+    const ubyte* b = (const ubyte*) text.buffer;
+    if (text.length >= 3ul && b[0] == 0xEFu8 && b[1] == 0xBBu8 && b[2] == 0xBFu8) {
+      text = slice_bytes(text, 3ul, text.length);
+    }
+    this.rawLines = split_lines(text);
+    this.lines = new ArrayList<YamlLine>(this.rawLines.length);
+    this.cursor = 0ul;
+
+    boolean seenDocEnd = false;
+    for (var idx, var raw : this.rawLines) {
+      ulong lineNo = idx + 1ul;
+      const ubyte* lbuf = (const ubyte*) raw.buffer;
+      ulong llen = raw.length;
+      ulong ind = 0ul;
+      while (ind < llen) {
+        if (lbuf[ind] == 32u8) {
+          ind++;
+        } else if (lbuf[ind] == 9u8) {
+          throw new YamlException("Tab characters are not allowed in YAML indentation", lineNo, ind + 1ul);
+        } else {
+          break;
+        }
+      }
+      if (ind == llen) {
+        continue; // blank line
+      }
+      if (lbuf[ind] == (ubyte) '#') {
+        continue; // comment-only line
+      }
+      string afterIndent = slice_bytes(raw, ind, llen);
+      string cleaned = yaml_strip_comment_and_trim_end(afterIndent);
+      if (cleaned.length == 0ul) {
+        continue;
+      }
+      if (ind == 0ul && cleaned == "---") {
+        if (this.lines.isEmpty() && !seenDocEnd) {
+          continue; // optional leading document start marker
+        }
+        throw new YamlException("Multi-document YAML streams ('---') are not supported by yaml_parse", lineNo, 1ul);
+      }
+      if (ind == 0ul && cleaned == "...") {
+        seenDocEnd = true;
+        break; // document end marker
+      }
+      this.lines.add(new YamlLine(lineNo, ind, raw, cleaned));
+    }
+  }
+
+  public YamlValue parseDocument() {
+    if (lines.isEmpty()) {
+      return YamlValue.nullValue();
+    }
+    YamlValue root = parseBlock(lines[0].indent, 0ul);
+    if (cursor < lines.size()) {
+      YamlLine extra = lines[cursor];
+      throw new YamlException("Unexpected indentation or trailing YAML content", extra.lineNo, extra.indent + 1ul);
+    }
+    return root;
+  }
+
+  private boolean isSequenceLine(string content) {
+    if (content == "-") return true;
+    const ubyte* b = (const ubyte*) content.buffer;
+    return content.length >= 2ul && b[0] == (ubyte) '-' && yaml_is_ws_byte(b[1]);
+  }
+
+  private YamlValue parseInlineValue(string valStr, ulong lineNo, ulong colNo, ulong depth) {
+    string s = trim(valStr);
+    if (s.length == 0ul) {
+      return YamlValue.nullValue();
+    }
+    yaml_reject_disallowed_prefix(s, lineNo, colNo);
+    const ubyte* b = (const ubyte*) s.buffer;
+    if (b[0] == (ubyte) '[' || b[0] == (ubyte) '{') {
+      YamlFlowReader fr = new YamlFlowReader(s, lineNo, colNo, opts.maxDepth);
+      return fr.parseRoot(depth);
+    }
+    if (b[0] == (ubyte) '"') {
+      if (s.length < 2ul || b[s.length - 1ul] != (ubyte) '"') {
+        throw new YamlException("Unterminated double-quoted YAML string", lineNo, colNo);
+      }
+      return YamlValue.ofString(yaml_unescape_double_quoted(slice_bytes(s, 1ul, s.length - 1ul), lineNo, colNo));
+    }
+    if (b[0] == (ubyte) '\'') {
+      if (s.length < 2ul || b[s.length - 1ul] != (ubyte) '\'') {
+        throw new YamlException("Unterminated single-quoted YAML string", lineNo, colNo);
+      }
+      return YamlValue.ofString(yaml_unescape_single_quoted(slice_bytes(s, 1ul, s.length - 1ul)));
+    }
+    return yaml_parse_core_plain_scalar(s, lineNo, colNo);
+  }
+
+  private boolean isBlockScalarHeader(string s) {
+    return s == "|" || s == "|-" || s == "|+" || s == ">" || s == ">-" || s == ">+";
+  }
+
+  /** Reads a literal (`|`) or folded (`>`) multiline block scalar directly from `rawLines`. */
+  private YamlValue parseBlockScalar(string header, ulong parentIndent, ulong headerLineNo) {
+    boolean folded = starts_with(header, ">");
+    boolean stripChomp = ends_with(header, "-");
+    boolean keepChomp = ends_with(header, "+");
+
+    // Determine content indentation from the first non-empty raw line after headerLineNo
+    ulong rawIdx = headerLineNo; // 0-based index of line immediately following headerLineNo (which is 1-based)
+    ulong blockIndent = 0ul;
+    boolean foundContent = false;
+    ulong scan = rawIdx;
+    while (scan < rawLines.length) {
+      string rl = rawLines[scan];
+      const ubyte* rb = (const ubyte*) rl.buffer;
+      ulong sp = 0ul;
+      while (sp < rl.length && rb[sp] == 32u8) {
+        sp++;
+      }
+      if (sp == rl.length) {
+        scan++;
+        continue;
+      }
+      if (sp > parentIndent) {
+        blockIndent = sp;
+        foundContent = true;
+      }
+      break;
+    }
+
+    if (!foundContent) {
+      return YamlValue.ofString("");
+    }
+
+    ArrayList<string> collected = new ArrayList<string>(8ul);
+    ulong lastConsumedRawLineNo = headerLineNo;
+
+    while (rawIdx < rawLines.length) {
+      string rl = rawLines[rawIdx];
+      const ubyte* rb = (const ubyte*) rl.buffer;
+      ulong sp = 0ul;
+      while (sp < rl.length && rb[sp] == 32u8) {
+        sp++;
+      }
+      if (sp == rl.length) {
+        collected.add("");
+        rawIdx++;
+        continue;
+      }
+      if (sp < blockIndent) {
+        break;
+      }
+      collected.add(slice_bytes(rl, blockIndent, rl.length));
+      lastConsumedRawLineNo = rawIdx + 1ul;
+      rawIdx++;
+    }
+
+    // Advance parsed `lines` cursor past all lines belonging to this block scalar
+    while (cursor < lines.size() && lines[cursor].lineNo <= lastConsumedRawLineNo) {
+      cursor++;
+    }
+
+    // Count trailing blank lines collected after last content line
+    ulong trailingBlanks = 0ul;
+    while (collected.size() > 0ul && collected[collected.size() - 1ul].length == 0ul) {
+      collected.removeLast();
+      trailingBlanks++;
+    }
+
+    StringBuilder sb = new StringBuilder(64ul);
+    if (!folded) {
+      for (var i, var ln : collected) {
+        if (i > 0ul) sb.append('\n');
+        sb.append(ln);
+      }
+    } else {
+      // Folded scalar (>): single newlines between regular lines become spaces; blank lines become \n
+      ulong blankRun = 0ul;
+      boolean wroteAny = false;
+      for (var ln : collected) {
+        if (ln.length == 0ul) {
+          blankRun++;
+          continue;
+        }
+        if (wroteAny) {
+          if (blankRun > 0ul) {
+            for (ulong k = 0ul; k < blankRun; k++) sb.append('\n');
+          } else {
+            sb.append(' ');
+          }
+        }
+        sb.append(ln);
+        wroteAny = true;
+        blankRun = 0ul;
+      }
+    }
+
+    if (keepChomp) {
+      sb.append('\n');
+      for (ulong k = 0ul; k < trailingBlanks; k++) sb.append('\n');
+    } else if (!stripChomp && sb.byteLength > 0ul) {
+      sb.append('\n');
+    }
+    return YamlValue.ofString(sb.toString());
+  }
+
+  private YamlValue parseBlock(ulong expectedIndent, ulong depth) {
+    if (depth >= opts.maxDepth) {
+      YamlLine ln = lines[cursor];
+      throw new YamlException("Maximum YAML nesting depth (\{opts.maxDepth}) exceeded", ln.lineNo, ln.indent + 1ul);
+    }
+    YamlLine first = lines[cursor];
+    if (first.indent != expectedIndent) {
+      throw new YamlException("Unexpected indentation (expected \{expectedIndent}, got \{first.indent})", first.lineNo, first.indent + 1ul);
+    }
+    if (isSequenceLine(first.content)) {
+      return parseSequence(expectedIndent, depth);
+    }
+    if (yaml_find_mapping_colon(first.content) != null) {
+      return parseMapping(expectedIndent, depth);
+    }
+    cursor++;
+    if (isBlockScalarHeader(first.content)) {
+      return parseBlockScalar(first.content, first.indent, first.lineNo);
+    }
+    return parseInlineValue(first.content, first.lineNo, first.indent + 1ul, depth);
+  }
+
+  private YamlValue parseSequence(ulong seqIndent, ulong depth) {
+    ArrayList<YamlValue> items = new ArrayList<YamlValue>(4ul);
+    while (cursor < lines.size()) {
+      YamlLine ln = lines[cursor];
+      if (ln.indent < seqIndent) {
+        break;
+      }
+      if (ln.indent > seqIndent) {
+        throw new YamlException("Unexpected over-indented line inside YAML sequence", ln.lineNo, ln.indent + 1ul);
+      }
+      if (!isSequenceLine(ln.content)) {
+        break;
+      }
+      cursor++;
+
+      // Extract payload after '-'
+      string rest = ln.content.length <= 1ul ? "" : trim_start(slice_bytes(ln.content, 1ul, ln.content.length));
+      if (rest.length == 0ul) {
+        if (cursor < lines.size() && lines[cursor].indent > seqIndent) {
+          items.add(parseBlock(lines[cursor].indent, depth + 1ul));
+        } else {
+          items.add(YamlValue.nullValue());
+        }
+        continue;
+      }
+
+      if (isBlockScalarHeader(rest)) {
+        items.add(parseBlockScalar(rest, seqIndent, ln.lineNo));
+        continue;
+      }
+
+      // Compute column where `rest` begins so sibling keys of `- key: val` align cleanly
+      ulong leadingAfterDash = 1ul;
+      const ubyte* cb = (const ubyte*) ln.content.buffer;
+      while (leadingAfterDash < ln.content.length && yaml_is_ws_byte(cb[leadingAfterDash])) {
+        leadingAfterDash++;
+      }
+      ulong itemIndent = seqIndent + leadingAfterDash;
+
+      if (isSequenceLine(rest)) {
+        // Inline nested sequence: `- - a`
+        items.add(parseInlineNestedSequence(rest, ln.lineNo, itemIndent, depth + 1ul));
+        continue;
+      }
+
+      ulong? colonIdx = yaml_find_mapping_colon(rest);
+      if (colonIdx != null) {
+        // Sequence item starting an inline mapping: `- name: foo` followed by siblings at `itemIndent`
+        LinkedHashMap<string, YamlValue> itemMap = new LinkedHashMap<string, YamlValue>();
+        parseMappingEntryFromText(itemMap, rest, colonIdx!, ln.lineNo, itemIndent, depth + 1ul);
+        while (cursor < lines.size() && lines[cursor].indent == itemIndent && !isSequenceLine(lines[cursor].content)) {
+          YamlLine nextLn = lines[cursor];
+          ulong? nextColon = yaml_find_mapping_colon(nextLn.content);
+          if (nextColon == null) {
+            throw new YamlException("Expected 'key: value' entry inside YAML sequence mapping", nextLn.lineNo, nextLn.indent + 1ul);
+          }
+          cursor++;
+          parseMappingEntryFromText(itemMap, nextLn.content, nextColon!, nextLn.lineNo, itemIndent, depth + 1ul);
+        }
+        items.add(YamlValue.ofMapping(itemMap));
+        continue;
+      }
+
+      items.add(parseInlineValue(rest, ln.lineNo, itemIndent + 1ul, depth + 1ul));
+    }
+    return YamlValue.ofSequence(items);
+  }
+
+  private YamlValue parseInlineNestedSequence(string rest, ulong lineNo, ulong innerIndent, ulong depth) {
+    if (depth >= opts.maxDepth) {
+      throw new YamlException("Maximum YAML nesting depth (\{opts.maxDepth}) exceeded", lineNo, innerIndent + 1ul);
+    }
+    ArrayList<YamlValue> inner = new ArrayList<YamlValue>(2ul);
+    string payload = rest.length <= 1ul ? "" : trim_start(slice_bytes(rest, 1ul, rest.length));
+    if (payload.length == 0ul) {
+      inner.add(YamlValue.nullValue());
+    } else {
+      inner.add(parseInlineValue(payload, lineNo, innerIndent + 3ul, depth + 1ul));
+    }
+    if (cursor < lines.size() && lines[cursor].indent == innerIndent && isSequenceLine(lines[cursor].content)) {
+      YamlValue more = parseSequence(innerIndent, depth);
+      for (var elem : more.asSequence()) {
+        inner.add(elem);
+      }
+    }
+    return YamlValue.ofSequence(inner);
+  }
+
+  private YamlValue parseMapping(ulong mapIndent, ulong depth) {
+    LinkedHashMap<string, YamlValue> map = new LinkedHashMap<string, YamlValue>();
+    while (cursor < lines.size()) {
+      YamlLine ln = lines[cursor];
+      if (ln.indent < mapIndent) {
+        break;
+      }
+      if (ln.indent > mapIndent) {
+        throw new YamlException("Unexpected over-indented line inside YAML mapping", ln.lineNo, ln.indent + 1ul);
+      }
+      if (isSequenceLine(ln.content)) {
+        break;
+      }
+      ulong? colonIdx = yaml_find_mapping_colon(ln.content);
+      if (colonIdx == null) {
+        throw new YamlException("Expected 'key: value' mapping entry", ln.lineNo, ln.indent + 1ul);
+      }
+      cursor++;
+      parseMappingEntryFromText(map, ln.content, colonIdx!, ln.lineNo, mapIndent, depth);
+    }
+    return YamlValue.ofMapping(map);
+  }
+
+  private void parseMappingEntryFromText(
+      LinkedHashMap<string, YamlValue> map,
+      string lineText,
+      ulong colonIdx,
+      ulong lineNo,
+      ulong entryIndent,
+      ulong depth
+  ) {
+    string key = yaml_parse_key_token(slice_bytes(lineText, 0ul, colonIdx), lineNo, entryIndent + 1ul);
+    string valPart = colonIdx + 1ul < lineText.length
+        ? trim(slice_bytes(lineText, colonIdx + 1ul, lineText.length))
+        : "";
+
+    YamlValue val;
+    if (valPart.length == 0ul) {
+      if (cursor < lines.size()) {
+        YamlLine nextLn = lines[cursor];
+        if (nextLn.indent > entryIndent) {
+          val = parseBlock(nextLn.indent, depth + 1ul);
+        } else if (nextLn.indent == entryIndent && isSequenceLine(nextLn.content)) {
+          // YAML 1.2 permits zero-indented sequences directly under a mapping key
+          val = parseSequence(entryIndent, depth + 1ul);
+        } else {
+          val = YamlValue.nullValue();
+        }
+      } else {
+        val = YamlValue.nullValue();
+      }
+    } else if (isBlockScalarHeader(valPart)) {
+      val = parseBlockScalar(valPart, entryIndent, lineNo);
+    } else {
+      val = parseInlineValue(valPart, lineNo, entryIndent + colonIdx + 2ul, depth + 1ul);
+    }
+    map.put(key, val);
+  }
+}
+
+/** Parses `text` according to the strict safe YAML 1.2 Core Schema subset. */
+public YamlValue yaml_parse(string text) {
+  return yaml_parse(text, YamlParseOptions());
+}
+
+/** Parses `text` with custom `YamlParseOptions`. */
+public YamlValue yaml_parse(string text, YamlParseOptions options) {
+  YamlParser p = new YamlParser(text, options);
+  return p.parseDocument();
+}
+
+/** Attempts to parse `text` as strict YAML, returning `Maybe.none()` on error. */
+public Maybe<YamlValue> yaml_try_parse(string text) {
+  try {
+    return some(yaml_parse(text));
+  } catch (YamlException ignored) {
+    return Maybe<YamlValue>.none();
+  }
+}
+
+// ==================== Incremental Line-by-Line Streaming YAML Parser (TextSource / mario.Reader) ====================
+
+private class YamlStreamParser {
+  private TextSource source;
+  private YamlParseOptions opts;
+  private ulong rawLineNo;
+  private boolean hasPushedRaw;
+  private string pushedRawText;
+  private ulong pushedRawLineNo;
+  private YamlLine peekedLine;
+  private boolean seenAnyContent;
+  private boolean docEnded;
+
+  public YamlStreamParser(TextSource source, YamlParseOptions opts) {
+    if (source == null) {
+      throw new NullPointerException("source must not be null.");
+    }
+    this.source = source;
+    this.opts = opts;
+    this.rawLineNo = 0ul;
+    this.hasPushedRaw = false;
+    this.pushedRawText = "";
+    this.pushedRawLineNo = 0ul;
+    this.peekedLine = null;
+    this.seenAnyContent = false;
+    this.docEnded = false;
+  }
+
+  private string? nextRawLine(ulong* outLineNo) {
+    if (hasPushedRaw) {
+      hasPushedRaw = false;
+      *outLineNo = pushedRawLineNo;
+      return pushedRawText;
+    }
+    string? lineOpt = source.readLine();
+    if (lineOpt == null) {
+      return null;
+    }
+    rawLineNo++;
+    string raw = lineOpt!;
+    if (rawLineNo == 1ul && raw.length >= 3ul) {
+      const ubyte* b = (const ubyte*) raw.buffer;
+      if (b[0] == 0xEFu8 && b[1] == 0xBBu8 && b[2] == 0xBFu8) {
+        raw = slice_bytes(raw, 3ul, raw.length);
+      }
+    }
+    *outLineNo = rawLineNo;
+    return raw;
+  }
+
+  private void pushBackRawLine(string raw, ulong lineNo) {
+    this.hasPushedRaw = true;
+    this.pushedRawText = raw;
+    this.pushedRawLineNo = lineNo;
+  }
+
+  /** Lazily reads at most 1 significant (non-blank, non-comment) line ahead. */
+  private YamlLine peekLine() {
+    if (peekedLine != null) {
+      return peekedLine;
+    }
+    if (docEnded) {
+      return null;
+    }
+    while (true) {
+      ulong lnNo = 0ul;
+      string? rawOpt = nextRawLine(&lnNo);
+      if (rawOpt == null) {
+        return null;
+      }
+      string raw = rawOpt!;
+      const ubyte* lbuf = (const ubyte*) raw.buffer;
+      ulong llen = raw.length;
+      ulong ind = 0ul;
+      while (ind < llen) {
+        if (lbuf[ind] == 32u8) {
+          ind++;
+        } else if (lbuf[ind] == 9u8) {
+          throw new YamlException("Tab characters are not allowed in YAML indentation", lnNo, ind + 1ul);
+        } else {
+          break;
+        }
+      }
+      if (ind == llen || lbuf[ind] == (ubyte) '#') {
+        continue;
+      }
+      string afterIndent = slice_bytes(raw, ind, llen);
+      string cleaned = yaml_strip_comment_and_trim_end(afterIndent);
+      if (cleaned.length == 0ul) {
+        continue;
+      }
+      if (ind == 0ul && cleaned == "---") {
+        if (!seenAnyContent) {
+          continue;
+        }
+        throw new YamlException("Multi-document YAML streams ('---') are not supported by yaml_parse", lnNo, 1ul);
+      }
+      if (ind == 0ul && cleaned == "...") {
+        docEnded = true;
+        return null;
+      }
+      seenAnyContent = true;
+      peekedLine = new YamlLine(lnNo, ind, raw, cleaned);
+      return peekedLine;
+    }
+  }
+
+  private YamlLine consumeLine() {
+    YamlLine ln = peekLine();
+    peekedLine = null;
+    return ln;
+  }
+
+  public YamlValue parseDocument() {
+    YamlLine first = peekLine();
+    if (first == null) {
+      return YamlValue.nullValue();
+    }
+    YamlValue root = parseBlock(first.indent, 0ul);
+    YamlLine extra = peekLine();
+    if (extra != null) {
+      throw new YamlException("Unexpected indentation or trailing YAML content", extra.lineNo, extra.indent + 1ul);
+    }
+    return root;
+  }
+
+  private boolean isSequenceLine(string content) {
+    if (content == "-") return true;
+    const ubyte* b = (const ubyte*) content.buffer;
+    return content.length >= 2ul && b[0] == (ubyte) '-' && yaml_is_ws_byte(b[1]);
+  }
+
+  private boolean isBlockScalarHeader(string s) {
+    return s == "|" || s == "|-" || s == "|+" || s == ">" || s == ">-" || s == ">+";
+  }
+
+  private YamlValue parseInlineValue(string valStr, ulong lineNo, ulong colNo, ulong depth) {
+    string s = trim(valStr);
+    if (s.length == 0ul) {
+      return YamlValue.nullValue();
+    }
+    yaml_reject_disallowed_prefix(s, lineNo, colNo);
+    const ubyte* b = (const ubyte*) s.buffer;
+    if (b[0] == (ubyte) '[' || b[0] == (ubyte) '{') {
+      YamlFlowReader fr = new YamlFlowReader(s, lineNo, colNo, opts.maxDepth);
+      return fr.parseRoot(depth);
+    }
+    if (b[0] == (ubyte) '"') {
+      if (s.length < 2ul || b[s.length - 1ul] != (ubyte) '"') {
+        throw new YamlException("Unterminated double-quoted YAML string", lineNo, colNo);
+      }
+      return YamlValue.ofString(yaml_unescape_double_quoted(slice_bytes(s, 1ul, s.length - 1ul), lineNo, colNo));
+    }
+    if (b[0] == (ubyte) '\'') {
+      if (s.length < 2ul || b[s.length - 1ul] != (ubyte) '\'') {
+        throw new YamlException("Unterminated single-quoted YAML string", lineNo, colNo);
+      }
+      return YamlValue.ofString(yaml_unescape_single_quoted(slice_bytes(s, 1ul, s.length - 1ul)));
+    }
+    return yaml_parse_core_plain_scalar(s, lineNo, colNo);
+  }
+
+  /** Streams raw lines directly from `source.readLine()` for `|` and `>` block scalars. */
+  private YamlValue parseBlockScalar(string header, ulong parentIndent) {
+    boolean folded = starts_with(header, ">");
+    boolean stripChomp = ends_with(header, "-");
+    boolean keepChomp = ends_with(header, "+");
+
+    ArrayList<string> collected = new ArrayList<string>(8ul);
+    ulong blockIndent = 0ul;
+    boolean foundContent = false;
+
+    while (true) {
+      ulong lnNo = 0ul;
+      string? rawOpt = nextRawLine(&lnNo);
+      if (rawOpt == null) {
+        break;
+      }
+      string rl = rawOpt!;
+      const ubyte* rb = (const ubyte*) rl.buffer;
+      ulong sp = 0ul;
+      while (sp < rl.length && rb[sp] == 32u8) {
+        sp++;
+      }
+      if (sp == rl.length) {
+        if (foundContent) {
+          collected.add("");
+        }
+        continue;
+      }
+      if (!foundContent) {
+        if (sp <= parentIndent) {
+          pushBackRawLine(rl, lnNo);
+          break;
+        }
+        blockIndent = sp;
+        foundContent = true;
+        collected.add(slice_bytes(rl, blockIndent, rl.length));
+      } else {
+        if (sp < blockIndent) {
+          pushBackRawLine(rl, lnNo);
+          break;
+        }
+        collected.add(slice_bytes(rl, blockIndent, rl.length));
+      }
+    }
+
+    if (!foundContent) {
+      return YamlValue.ofString("");
+    }
+
+    ulong trailingBlanks = 0ul;
+    while (collected.size() > 0ul && collected[collected.size() - 1ul].length == 0ul) {
+      collected.removeLast();
+      trailingBlanks++;
+    }
+
+    StringBuilder sb = new StringBuilder(64ul);
+    if (!folded) {
+      for (var i, var ln : collected) {
+        if (i > 0ul) sb.append('\n');
+        sb.append(ln);
+      }
+    } else {
+      ulong blankRun = 0ul;
+      boolean wroteAny = false;
+      for (var ln : collected) {
+        if (ln.length == 0ul) {
+          blankRun++;
+          continue;
+        }
+        if (wroteAny) {
+          if (blankRun > 0ul) {
+            for (ulong k = 0ul; k < blankRun; k++) sb.append('\n');
+          } else {
+            sb.append(' ');
+          }
+        }
+        sb.append(ln);
+        wroteAny = true;
+        blankRun = 0ul;
+      }
+    }
+
+    if (keepChomp) {
+      sb.append('\n');
+      for (ulong k = 0ul; k < trailingBlanks; k++) sb.append('\n');
+    } else if (!stripChomp && sb.byteLength > 0ul) {
+      sb.append('\n');
+    }
+    return YamlValue.ofString(sb.toString());
+  }
+
+  private YamlValue parseBlock(ulong expectedIndent, ulong depth) {
+    YamlLine first = peekLine();
+    if (depth >= opts.maxDepth) {
+      throw new YamlException("Maximum YAML nesting depth (\{opts.maxDepth}) exceeded", first.lineNo, first.indent + 1ul);
+    }
+    if (first.indent != expectedIndent) {
+      throw new YamlException("Unexpected indentation (expected \{expectedIndent}, got \{first.indent})", first.lineNo, first.indent + 1ul);
+    }
+    if (isSequenceLine(first.content)) {
+      return parseSequence(expectedIndent, depth);
+    }
+    if (yaml_find_mapping_colon(first.content) != null) {
+      return parseMapping(expectedIndent, depth);
+    }
+    consumeLine();
+    if (isBlockScalarHeader(first.content)) {
+      return parseBlockScalar(first.content, first.indent);
+    }
+    return parseInlineValue(first.content, first.lineNo, first.indent + 1ul, depth);
+  }
+
+  private YamlValue parseSequence(ulong seqIndent, ulong depth) {
+    ArrayList<YamlValue> items = new ArrayList<YamlValue>(4ul);
+    while (true) {
+      YamlLine ln = peekLine();
+      if (ln == null || ln.indent < seqIndent) {
+        break;
+      }
+      if (ln.indent > seqIndent) {
+        throw new YamlException("Unexpected over-indented line inside YAML sequence", ln.lineNo, ln.indent + 1ul);
+      }
+      if (!isSequenceLine(ln.content)) {
+        break;
+      }
+      consumeLine();
+
+      string rest = ln.content.length <= 1ul ? "" : trim_start(slice_bytes(ln.content, 1ul, ln.content.length));
+      if (rest.length == 0ul) {
+        YamlLine nextLn = peekLine();
+        if (nextLn != null && nextLn.indent > seqIndent) {
+          items.add(parseBlock(nextLn.indent, depth + 1ul));
+        } else {
+          items.add(YamlValue.nullValue());
+        }
+        continue;
+      }
+
+      if (isBlockScalarHeader(rest)) {
+        items.add(parseBlockScalar(rest, seqIndent));
+        continue;
+      }
+
+      ulong leadingAfterDash = 1ul;
+      const ubyte* cb = (const ubyte*) ln.content.buffer;
+      while (leadingAfterDash < ln.content.length && yaml_is_ws_byte(cb[leadingAfterDash])) {
+        leadingAfterDash++;
+      }
+      ulong itemIndent = seqIndent + leadingAfterDash;
+
+      if (isSequenceLine(rest)) {
+        items.add(parseInlineNestedSequence(rest, ln.lineNo, itemIndent, depth + 1ul));
+        continue;
+      }
+
+      ulong? colonIdx = yaml_find_mapping_colon(rest);
+      if (colonIdx != null) {
+        LinkedHashMap<string, YamlValue> itemMap = new LinkedHashMap<string, YamlValue>();
+        parseMappingEntryFromText(itemMap, rest, colonIdx!, ln.lineNo, itemIndent, depth + 1ul);
+        while (true) {
+          YamlLine nextLn = peekLine();
+          if (nextLn == null || nextLn.indent != itemIndent || isSequenceLine(nextLn.content)) {
+            break;
+          }
+          ulong? nextColon = yaml_find_mapping_colon(nextLn.content);
+          if (nextColon == null) {
+            throw new YamlException("Expected 'key: value' entry inside YAML sequence mapping", nextLn.lineNo, nextLn.indent + 1ul);
+          }
+          consumeLine();
+          parseMappingEntryFromText(itemMap, nextLn.content, nextColon!, nextLn.lineNo, itemIndent, depth + 1ul);
+        }
+        items.add(YamlValue.ofMapping(itemMap));
+        continue;
+      }
+
+      items.add(parseInlineValue(rest, ln.lineNo, itemIndent + 1ul, depth + 1ul));
+    }
+    return YamlValue.ofSequence(items);
+  }
+
+  private YamlValue parseInlineNestedSequence(string rest, ulong lineNo, ulong innerIndent, ulong depth) {
+    if (depth >= opts.maxDepth) {
+      throw new YamlException("Maximum YAML nesting depth (\{opts.maxDepth}) exceeded", lineNo, innerIndent + 1ul);
+    }
+    ArrayList<YamlValue> inner = new ArrayList<YamlValue>(2ul);
+    string payload = rest.length <= 1ul ? "" : trim_start(slice_bytes(rest, 1ul, rest.length));
+    if (payload.length == 0ul) {
+      inner.add(YamlValue.nullValue());
+    } else {
+      inner.add(parseInlineValue(payload, lineNo, innerIndent + 3ul, depth + 1ul));
+    }
+    YamlLine nextLn = peekLine();
+    if (nextLn != null && nextLn.indent == innerIndent && isSequenceLine(nextLn.content)) {
+      YamlValue more = parseSequence(innerIndent, depth);
+      for (var elem : more.asSequence()) {
+        inner.add(elem);
+      }
+    }
+    return YamlValue.ofSequence(inner);
+  }
+
+  private YamlValue parseMapping(ulong mapIndent, ulong depth) {
+    LinkedHashMap<string, YamlValue> map = new LinkedHashMap<string, YamlValue>();
+    while (true) {
+      YamlLine ln = peekLine();
+      if (ln == null || ln.indent < mapIndent) {
+        break;
+      }
+      if (ln.indent > mapIndent) {
+        throw new YamlException("Unexpected over-indented line inside YAML mapping", ln.lineNo, ln.indent + 1ul);
+      }
+      if (isSequenceLine(ln.content)) {
+        break;
+      }
+      ulong? colonIdx = yaml_find_mapping_colon(ln.content);
+      if (colonIdx == null) {
+        throw new YamlException("Expected 'key: value' mapping entry", ln.lineNo, ln.indent + 1ul);
+      }
+      consumeLine();
+      parseMappingEntryFromText(map, ln.content, colonIdx!, ln.lineNo, mapIndent, depth);
+    }
+    return YamlValue.ofMapping(map);
+  }
+
+  private void parseMappingEntryFromText(
+      LinkedHashMap<string, YamlValue> map,
+      string lineText,
+      ulong colonIdx,
+      ulong lineNo,
+      ulong entryIndent,
+      ulong depth
+  ) {
+    string key = yaml_parse_key_token(slice_bytes(lineText, 0ul, colonIdx), lineNo, entryIndent + 1ul);
+    string valPart = colonIdx + 1ul < lineText.length
+        ? trim(slice_bytes(lineText, colonIdx + 1ul, lineText.length))
+        : "";
+
+    YamlValue val;
+    if (valPart.length == 0ul) {
+      YamlLine nextLn = peekLine();
+      if (nextLn != null) {
+        if (nextLn.indent > entryIndent) {
+          val = parseBlock(nextLn.indent, depth + 1ul);
+        } else if (nextLn.indent == entryIndent && isSequenceLine(nextLn.content)) {
+          val = parseSequence(entryIndent, depth + 1ul);
+        } else {
+          val = YamlValue.nullValue();
+        }
+      } else {
+        val = YamlValue.nullValue();
+      }
+    } else if (isBlockScalarHeader(valPart)) {
+      val = parseBlockScalar(valPart, entryIndent);
+    } else {
+      val = parseInlineValue(valPart, lineNo, entryIndent + colonIdx + 2ul, depth + 1ul);
+    }
+    map.put(key, val);
+  }
+}
+
+/** Incrementally parses strict safe YAML 1.2 line-by-line from a `TextSource` (any `mario.Reader`). */
+public YamlValue yaml_parse(TextSource source) {
+  return yaml_parse(source, YamlParseOptions());
+}
+
+/** Incrementally parses strict safe YAML 1.2 line-by-line from a `TextSource` with custom options. */
+public YamlValue yaml_parse(TextSource source, YamlParseOptions options) {
+  YamlStreamParser p = new YamlStreamParser(source, options);
+  return p.parseDocument();
+}
+
+/** Attempts to incrementally parse YAML from a `TextSource`, returning `Maybe.none()` on error. */
+public Maybe<YamlValue> yaml_try_parse(TextSource source) {
+  try {
+    return some(yaml_parse(source));
+  } catch (YamlException ignored) {
+    return Maybe<YamlValue>.none();
+  }
+}

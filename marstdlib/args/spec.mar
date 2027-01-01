@@ -1,0 +1,73 @@
+import parent args;
+
+/**
+ * Declarative specification for a CLI flag or value-taking option.
+ *
+ * @since 0.1.7
+ */
+public class ArgOptionSpec {
+  public const string name;
+  public const char shortName;
+  public const string longName;
+  public const string valueName;
+  public const string description;
+  public const boolean isFlag;
+  public const boolean required;
+  public const boolean repeatable;
+  public const string? defaultValue;
+  public string[] allowedValues;
+
+  public ArgOptionSpec(
+      string name,
+      char shortName,
+      string longName,
+      string valueName,
+      string description,
+      boolean isFlag,
+      boolean required,
+      boolean repeatable,
+      string? defaultValue,
+      string[] allowedValues
+  ) {
+    this.name = name;
+    this.shortName = shortName;
+    this.longName = longName;
+    this.valueName = valueName;
+    this.description = description;
+    this.isFlag = isFlag;
+    this.required = required;
+    this.repeatable = repeatable;
+    this.defaultValue = defaultValue;
+    this.allowedValues = allowedValues;
+  }
+
+  public boolean hasShort => shortName != '\0';
+  public boolean hasLong => longName.length > 0ul;
+}
+
+/**
+ * Declarative specification for a positional command-line argument.
+ *
+ * @since 0.1.7
+ */
+public class ArgPositionalSpec {
+  public const string name;
+  public const string description;
+  public const boolean required;
+  public const boolean variadic;
+  public const string? defaultValue;
+
+  public ArgPositionalSpec(
+      string name,
+      string description,
+      boolean required,
+      boolean variadic,
+      string? defaultValue
+  ) {
+    this.name = name;
+    this.description = description;
+    this.required = required;
+    this.variadic = variadic;
+    this.defaultValue = defaultValue;
+  }
+}

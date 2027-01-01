@@ -1,0 +1,66 @@
+import parent logging;
+
+/**
+ * Log severity level ordered from most verbose (`TRACE`) to completely disabled (`OFF`).
+ *
+ * @since 0.1.7
+ */
+public enum LogLevel {
+  TRACE,
+  DEBUG,
+  INFO,
+  WARN,
+  ERROR,
+  OFF;
+
+  /** Numeric severity weight (`TRACE=10`, `DEBUG=20`, `INFO=30`, `WARN=40`, `ERROR=50`, `OFF=100`). */
+  public int severity {
+    get {
+      switch (this) {
+        case TRACE: return 10;
+        case DEBUG: return 20;
+        case INFO:  return 30;
+        case WARN:  return 40;
+        case ERROR: return 50;
+        case OFF:   return 100;
+      }
+      return 100;
+    }
+  }
+
+  /** Fixed-width uppercase label for formatted log lines (`"TRACE"`, `"DEBUG"`, `"INFO "`, `"WARN "`, `"ERROR"`, `"OFF  "`). */
+  public string paddedLabel {
+    get {
+      switch (this) {
+        case TRACE: return "TRACE";
+        case DEBUG: return "DEBUG";
+        case INFO:  return "INFO ";
+        case WARN:  return "WARN ";
+        case ERROR: return "ERROR";
+        case OFF:   return "OFF  ";
+      }
+      return "OFF  ";
+    }
+  }
+
+  /** Attempts to parse a case-insensitive log level name (`"debug"`, `"WARNING"`, etc.). */
+  public static Maybe<LogLevel> tryParse(string name) {
+    string norm = to_upper_ascii(trim(name));
+    if (norm == "TRACE") return some(LogLevel.TRACE);
+    if (norm == "DEBUG") return some(LogLevel.DEBUG);
+    if (norm == "INFO") return some(LogLevel.INFO);
+    if (norm == "WARN" || norm == "WARNING") return some(LogLevel.WARN);
+    if (norm == "ERROR" || norm == "ERR") return some(LogLevel.ERROR);
+    if (norm == "OFF" || norm == "NONE") return some(LogLevel.OFF);
+    return Maybe<LogLevel>.none();
+  }
+
+  /** Parses `name` as a `LogLevel`, throwing `IllegalArgumentException` if unrecognized. */
+  public static LogLevel parse(string name) {
+    Maybe<LogLevel> res = tryParse(name);
+    if (res.isEmpty) {
+      throw new IllegalArgumentException("Unknown LogLevel: '\{name}'");
+    }
+    return res.unwrap();
+  }
+}

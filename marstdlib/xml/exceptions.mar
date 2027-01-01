@@ -1,0 +1,27 @@
+import parent xml;
+
+/**
+ * Thrown when XML parsing encounters malformed syntax, mismatched tags,
+ * unsupported `<!DOCTYPE>`/`<!ENTITY>` declarations, or excessive nesting depth.
+ *
+ * @since 0.1.7
+ */
+public class XmlException extends Exception {
+  private ulong lineVal;
+  private ulong columnVal;
+
+  public ulong line => lineVal;
+  public ulong column => columnVal;
+
+  public XmlException(string message) {
+    super(message);
+    this.lineVal = 0ul;
+    this.columnVal = 0ul;
+  }
+
+  public XmlException(string message, ulong line, ulong column) {
+    super("\{message} (at line \{line}, column \{column})");
+    this.lineVal = line;
+    this.columnVal = column;
+  }
+}

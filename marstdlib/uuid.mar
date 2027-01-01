@@ -1,0 +1,436 @@
+/**module
+ * Universally Unique Identifiers (RFC 9562) for Mar.
+ *
+ * Provides the zero-allocation 16-byte value type `Uuid` supporting:
+ * - **UUIDv4** (`Uuid.v4()`): 122 bits of OS cryptographic entropy (`security.secure_random_bytes`);
+ * - **UUIDv7** (`Uuid.v7()`, `Uuid.v7At(...)`): 48-bit Unix millisecond timestamp + thread-safe
+ *   sub-millisecond monotonicity + CSPRNG tail, naturally sortable chronologically;
+ * - **UUIDv5** (`Uuid.v5(namespace, name)`): deterministic SHA-1 name-based UUIDs with
+ *   standard namespaces (`NAMESPACE_DNS`, `NAMESPACE_URL`, `NAMESPACE_OID`, `NAMESPACE_X500`);
+ * - Parsing (`parse`, `tryParse` supporting hyphenated, compact 32-hex, `{...}`, and `urn:uuid:`),
+ *   formatting (`toString`, `toUpperString`, `toSimpleString`, `toUrn`), byte codecs,
+ *   `Comparable<Uuid>`, and `Hashable`.
+ *
+ * @since 0.1.7
+ */
+
+import bytes;
+import mem;
+import security;
+import strings;
+import time;
+
+/**
+ * RFC 9562 UUID version identifier (bits 48..51).
+ *
+ * @since 0.1.7
+ */
+public enum UuidVersion {
+  UNKNOWN,
+  V1,
+  V2,
+  V3,
+  V4,
+  V5,
+  V6,
+  V7,
+  V8
+}
+
+/**
+ * RFC 9562 UUID variant family (bits 64..66).
+ *
+ * @since 0.1.7
+ */
+public enum UuidVariant {
+  NCS,
+  RFC_9562,
+  MICROSOFT,
+  FUTURE
+}
+
+// Thread-safe monotonic clock state for UUIDv7 sub-millisecond ordering (RFC 9562 §6.2)
+private class UuidV7Clock {
+  private ulong lastMs;
+  private ushort lastSeq;
+
+  public UuidV7Clock() {
+    this.lastMs = 0ul;
+    this.lastSeq = 0u16;
+  }
+
+  public synchronized Uuid next(long nowMillis) {
+    ulong ms = nowMillis >= 0l ? (ulong) nowMillis : 0ul;
+    ms = ms & 0x0000_FFFF_FFFF_FFFFul;
+    ubyte[] rnd = secure_random_bytes(10ul);
+
+    ushort randA;
+    if (ms > lastMs) {
+      lastMs = ms;
+      // Start with top bit cleared (11 random bits) so 2048 increments fit without overflow
+      randA = (ushort) ((((ushort) rnd[0] << 8u16) | (ushort) rnd[1]) & 0x07FFu16);
+      lastSeq = randA;
+    } else {
+      // Same millisecond or slight backward clock drift: advance sequence monotonically
+      if (lastSeq < 0x0FFFu16) {
+        lastSeq++;
+      } else {
+        lastMs = (lastMs + 1ul) & 0x0000_FFFF_FFFF_FFFFul;
+        lastSeq = (ushort) ((((ushort) rnd[0] << 8u16) | (ushort) rnd[1]) & 0x07FFu16);
+      }
+      ms = lastMs;
+      randA = lastSeq;
+    }
+
+    ulong hi = (ms << 16ul) | 0x7000ul | (ulong) (randA & 0x0FFFu16);
+    ulong lo = read_u64_be(rnd.buffer + 2ul);
+    lo = (lo & 0x3FFF_FFFF_FFFF_FFFFul) | 0x8000_0000_0000_0000ul;
+    return Uuid(hi, lo);
+  }
+}
+
+private const UuidV7Clock UUID_V7_CLOCK = new UuidV7Clock();
+
+private const ubyte[16] UUID_HEX_LOWER = {
+  (ubyte) '0', (ubyte) '1', (ubyte) '2', (ubyte) '3',
+  (ubyte) '4', (ubyte) '5', (ubyte) '6', (ubyte) '7',
+  (ubyte) '8', (ubyte) '9', (ubyte) 'a', (ubyte) 'b',
+  (ubyte) 'c', (ubyte) 'd', (ubyte) 'e', (ubyte) 'f'
+};
+
+private const ubyte[16] UUID_HEX_UPPER = {
+  (ubyte) '0', (ubyte) '1', (ubyte) '2', (ubyte) '3',
+  (ubyte) '4', (ubyte) '5', (ubyte) '6', (ubyte) '7',
+  (ubyte) '8', (ubyte) '9', (ubyte) 'A', (ubyte) 'B',
+  (ubyte) 'C', (ubyte) 'D', (ubyte) 'E', (ubyte) 'F'
+};
+
+private int uuid_hex_nibble(ubyte c) {
+  if (c >= (ubyte) '0' && c <= (ubyte) '9') return (int) (c - (ubyte) '0');
+  if (c >= (ubyte) 'a' && c <= (ubyte) 'f') return 10 + (int) (c - (ubyte) 'a');
+  if (c >= (ubyte) 'A' && c <= (ubyte) 'F') return 10 + (int) (c - (ubyte) 'A');
+  return -1;
+}
+
+/**
+ * Immutable 128-bit RFC 9562 Universally Unique Identifier stored by value
+ * as two big-endian 64-bit halves (`hi`, `lo`).
+ *
+ * @since 0.1.7
+ */
+public struct Uuid implements Comparable<Uuid>, Hashable {
+  /** Nil UUID (`00000000-0000-0000-0000-000000000000`, RFC 9562 §5.9). */
+  public static const Uuid NIL = Uuid(0ul, 0ul);
+
+  /** Max UUID (`ffffffff-ffff-ffff-ffff-ffffffffffff`, RFC 9562 §5.10). */
+  public static const Uuid MAX = Uuid(0xFFFF_FFFF_FFFF_FFFFul, 0xFFFF_FFFF_FFFF_FFFFul);
+
+  /** Standard DNS namespace UUID (`6ba7b810-9dad-11d1-80b4-00c04fd430c8`). */
+  public static const Uuid NAMESPACE_DNS  = Uuid(0x6BA7B810_9DAD_11D1ul, 0x80B4_00C04FD430C8ul);
+
+  /** Standard URL namespace UUID (`6ba7b811-9dad-11d1-80b4-00c04fd430c8`). */
+  public static const Uuid NAMESPACE_URL  = Uuid(0x6BA7B811_9DAD_11D1ul, 0x80B4_00C04FD430C8ul);
+
+  /** Standard ISO OID namespace UUID (`6ba7b812-9dad-11d1-80b4-00c04fd430c8`). */
+  public static const Uuid NAMESPACE_OID  = Uuid(0x6BA7B812_9DAD_11D1ul, 0x80B4_00C04FD430C8ul);
+
+  /** Standard X.500 DN namespace UUID (`6ba7b814-9dad-11d1-80b4-00c04fd430c8`). */
+  public static const Uuid NAMESPACE_X500 = Uuid(0x6BA7B814_9DAD_11D1ul, 0x80B4_00C04FD430C8ul);
+
+  private ulong hi;
+  private ulong lo;
+
+  /** Constructs a `Uuid` from its most-significant (`hi`) and least-significant (`lo`) 64-bit halves. */
+  public Uuid(ulong hi, ulong lo) {
+    this.hi = hi;
+    this.lo = lo;
+  }
+
+  /** Constructs a `Uuid` from its two 64-bit big-endian halves. */
+  public static Uuid fromParts(ulong hi, ulong lo) {
+    return Uuid(hi, lo);
+  }
+
+  /**
+   * Constructs a `Uuid` from exactly 16 big-endian bytes.
+   *
+   * @throws IllegalArgumentException If `raw.length != 16`.
+   */
+  public static Uuid fromBytes(Slice<const ubyte> raw) {
+    if (raw.length != 16ul) {
+      throw new IllegalArgumentException("UUID requires exactly 16 bytes (got \{raw.length})");
+    }
+    return Uuid(read_u64_be(raw.buffer), read_u64_be(raw.buffer + 8ul));
+  }
+
+  /** Generates a random RFC 9562 **UUIDv4** backed by OS cryptographic entropy. */
+  public static Uuid v4() {
+    ubyte[] raw = secure_random_bytes(16ul);
+    ulong h = read_u64_be(raw.buffer);
+    ulong l = read_u64_be(raw.buffer + 8ul);
+    h = (h & 0xFFFF_FFFF_FFFF_0FFFul) | 0x0000_0000_0000_4000ul;
+    l = (l & 0x3FFF_FFFF_FFFF_FFFFul) | 0x8000_0000_0000_0000ul;
+    return Uuid(h, l);
+  }
+
+  /**
+   * Generates a time-ordered, thread-safe monotonic RFC 9562 **UUIDv7** using the
+   * current UTC wall-clock timestamp (`SystemTime.now()`).
+   */
+  public static Uuid v7() {
+    return UUID_V7_CLOCK.next(SystemTime.now().toEpochMillis());
+  }
+
+  /** Generates an RFC 9562 **UUIDv7** for an explicit `SystemTime` timestamp. */
+  public static Uuid v7At(SystemTime timestamp) {
+    return v7AtMillis(timestamp.toEpochMillis());
+  }
+
+  /** Generates an RFC 9562 **UUIDv7** for an explicit Unix timestamp in milliseconds. */
+  public static Uuid v7AtMillis(long unixMillis) {
+    if (unixMillis < 0l) {
+      throw new IllegalArgumentException("UUIDv7 timestamp cannot be negative: \{unixMillis}");
+    }
+    ulong ms = ((ulong) unixMillis) & 0x0000_FFFF_FFFF_FFFFul;
+    ubyte[] rnd = secure_random_bytes(10ul);
+    ulong randA = (ulong) ((((ushort) rnd[0] << 8u16) | (ushort) rnd[1]) & 0x0FFFu16);
+    ulong h = (ms << 16ul) | 0x7000ul | randA;
+    ulong l = (read_u64_be(rnd.buffer + 2ul) & 0x3FFF_FFFF_FFFF_FFFFul) | 0x8000_0000_0000_0000ul;
+    return Uuid(h, l);
+  }
+
+  /** Generates a deterministic RFC 9562 **UUIDv5** (SHA-1) from `namespace` and raw `name` bytes. */
+  public static Uuid v5(Uuid namespace, Slice<const ubyte> name) {
+    ubyte[] input = new ubyte[16ul + name.length];
+    write_u64_be(input.buffer, namespace.hi);
+    write_u64_be(input.buffer + 8ul, namespace.lo);
+    if (name.length > 0ul) {
+      mem.copy((void*) (input.buffer + 16ul), (const void*) name.buffer, name.length);
+    }
+    ubyte[] digest = sha1(input);
+    ulong h = read_u64_be(digest.buffer);
+    ulong l = read_u64_be(digest.buffer + 8ul);
+    h = (h & 0xFFFF_FFFF_FFFF_0FFFul) | 0x0000_0000_0000_5000ul;
+    l = (l & 0x3FFF_FFFF_FFFF_FFFFul) | 0x8000_0000_0000_0000ul;
+    return Uuid(h, l);
+  }
+
+  /** Generates a deterministic RFC 9562 **UUIDv5** (SHA-1) from `namespace` and UTF-8 `name`. */
+  public static Uuid v5(Uuid namespace, string name) {
+    return v5(namespace, name.toBytes());
+  }
+
+  /**
+   * Attempts to parse `text` as a UUID. Accepts canonical 36-char hyphenated form,
+   * 32-char compact hex form, braced `{...}` form, and `urn:uuid:...` form.
+   */
+  public static Maybe<Uuid> tryParse(string text) {
+    string s = trim(text);
+    if (starts_with_ignore_case_ascii(s, "urn:uuid:")) {
+      s = slice_bytes(s, 9ul, s.length);
+    } else if (s.length >= 2ul
+        && ((const ubyte*) s.buffer)[0] == (ubyte) '{'
+        && ((const ubyte*) s.buffer)[s.length - 1ul] == (ubyte) '}') {
+      s = slice_bytes(s, 1ul, s.length - 1ul);
+    }
+
+    const ubyte* buf = (const ubyte*) s.buffer;
+    ulong len = s.length;
+    boolean hyphenated;
+    if (len == 36ul) {
+      if (buf[8] != (ubyte) '-' || buf[13] != (ubyte) '-' || buf[18] != (ubyte) '-' || buf[23] != (ubyte) '-') {
+        return Maybe<Uuid>.none();
+      }
+      hyphenated = true;
+    } else if (len == 32ul) {
+      hyphenated = false;
+    } else {
+      return Maybe<Uuid>.none();
+    }
+
+    ulong h = 0ul;
+    ulong l = 0ul;
+    ulong nibbleIdx = 0ul;
+    for (ulong i = 0ul; i < len; i++) {
+      if (hyphenated && (i == 8ul || i == 13ul || i == 18ul || i == 23ul)) {
+        continue;
+      }
+      int d = uuid_hex_nibble(buf[i]);
+      if (d < 0) {
+        return Maybe<Uuid>.none();
+      }
+      if (nibbleIdx < 16ul) {
+        h = (h << 4ul) | (ulong) d;
+      } else {
+        l = (l << 4ul) | (ulong) d;
+      }
+      nibbleIdx++;
+    }
+    if (nibbleIdx != 32ul) {
+      return Maybe<Uuid>.none();
+    }
+    return some(Uuid(h, l));
+  }
+
+  /**
+   * Parses `text` as a UUID, throwing `IllegalArgumentException` if malformed.
+   *
+   * @throws IllegalArgumentException If `text` is not a valid UUID representation.
+   */
+  public static Uuid parse(string text) {
+    Maybe<Uuid> parsed = tryParse(text);
+    if (parsed.isEmpty) {
+      throw new IllegalArgumentException("Invalid UUID string: '\{text}'");
+    }
+    return parsed.unwrap();
+  }
+
+  // -------------------- Inspection Properties & Methods --------------------
+
+  /** Most-significant 64 bits (big-endian). */
+  public ulong mostSignificantBits => hi;
+
+  /** Least-significant 64 bits (big-endian). */
+  public ulong leastSignificantBits => lo;
+
+  /** `true` if this is the Nil UUID (`00000000-0000-0000-0000-000000000000`). */
+  public boolean isNil => hi == 0ul && lo == 0ul;
+
+  /** `true` if this is the Max UUID (`ffffffff-ffff-ffff-ffff-ffffffffffff`). */
+  public boolean isMax => hi == 0xFFFF_FFFF_FFFF_FFFFul && lo == 0xFFFF_FFFF_FFFF_FFFFul;
+
+  /** Raw 4-bit version nibble (`0..15`). */
+  public ubyte versionNumber => (ubyte) ((hi >> 12ul) & 0x0Ful);
+
+  /** Typed RFC 9562 version enum (`UuidVersion.UNKNOWN` for Nil/Max or unrecognized versions). */
+  public UuidVersion version {
+    get {
+      if (isNil || isMax) {
+        return UuidVersion.UNKNOWN;
+      }
+      switch (versionNumber) {
+        case 1u8: return UuidVersion.V1;
+        case 2u8: return UuidVersion.V2;
+        case 3u8: return UuidVersion.V3;
+        case 4u8: return UuidVersion.V4;
+        case 5u8: return UuidVersion.V5;
+        case 6u8: return UuidVersion.V6;
+        case 7u8: return UuidVersion.V7;
+        case 8u8: return UuidVersion.V8;
+        default:  return UuidVersion.UNKNOWN;
+      }
+    }
+  }
+
+  /** RFC 9562 variant family encoded in the top bits of `lo`. */
+  public UuidVariant variant {
+    get {
+      ulong top = (lo >> 61ul) & 0x07ul;
+      if ((top & 0x04ul) == 0ul) return UuidVariant.NCS;
+      if ((top & 0x06ul) == 0x04ul) return UuidVariant.RFC_9562;
+      if (top == 0x06ul) return UuidVariant.MICROSOFT;
+      return UuidVariant.FUTURE;
+    }
+  }
+
+  /**
+   * Extracts the embedded 48-bit Unix epoch millisecond timestamp for **UUIDv7**
+   * instances, or returns `null` for non-v7 UUIDs.
+   */
+  public long? timestampMillis() {
+    if (version != UuidVersion.V7) {
+      return null;
+    }
+    return (long) (hi >> 16ul);
+  }
+
+  // -------------------- Byte & String Serialization --------------------
+
+  /** Writes the 16 big-endian UUID bytes into `dst` starting at index `0`. */
+  public void writeBytes(Slice<ubyte> dst) {
+    if (dst.length < 16ul) {
+      throw new IndexOutOfBoundsException("Destination slice must have length >= 16 (got \{dst.length})");
+    }
+    write_u64_be(dst.buffer, hi);
+    write_u64_be(dst.buffer + 8ul, lo);
+  }
+
+  /** Returns a newly allocated 16-byte big-endian representation of this UUID. */
+  public ubyte[] toBytes() {
+    ubyte[] out = new ubyte[16];
+    write_u64_be(out.buffer, hi);
+    write_u64_be(out.buffer + 8ul, lo);
+    return out;
+  }
+
+  private string formatHex(boolean upper, boolean hyphens) {
+    const ubyte* table = upper ? &UUID_HEX_UPPER[0] : &UUID_HEX_LOWER[0];
+    ulong total = hyphens ? 36ul : 32ul;
+    ubyte[36] out;
+    ulong p = 0ul;
+    for (ulong i = 0ul; i < 16ul; i++) {
+      if (hyphens && (i == 8ul || i == 12ul)) {
+        out[p] = (ubyte) '-';
+        p++;
+      }
+      ulong shift = (15ul - i) * 4ul;
+      out[p] = table[(hi >> shift) & 0x0Ful];
+      p++;
+    }
+    if (hyphens) {
+      out[p] = (ubyte) '-';
+      p++;
+    }
+    for (ulong i = 0ul; i < 16ul; i++) {
+      if (hyphens && i == 4ul) {
+        out[p] = (ubyte) '-';
+        p++;
+      }
+      ulong shift = (15ul - i) * 4ul;
+      out[p] = table[(lo >> shift) & 0x0Ful];
+      p++;
+    }
+    return string.fromBytes(&out[0], total);
+  }
+
+  /** Formats this UUID in canonical lowercase RFC 9562 hyphenated form (`36` characters). */
+  public string toString() {
+    return formatHex(false, true);
+  }
+
+  /** Formats this UUID in uppercase hyphenated form (`36` characters). */
+  public string toUpperString() {
+    return formatHex(true, true);
+  }
+
+  /** Formats this UUID as `32` lowercase hexadecimal digits without hyphens. */
+  public string toSimpleString() {
+    return formatHex(false, false);
+  }
+
+  /** Formats this UUID as an RFC 9562 URN (`urn:uuid:...`). */
+  public string toUrn() {
+    return "urn:uuid:\{toString()}";
+  }
+
+  // -------------------- Equality, Ordering & Hashing --------------------
+
+  public boolean equals(Uuid other) {
+    return hi == other.hi && lo == other.lo;
+  }
+
+  @Override
+  public int compareTo(Uuid other) {
+    if (hi < other.hi) return -1;
+    if (hi > other.hi) return 1;
+    if (lo < other.lo) return -1;
+    if (lo > other.lo) return 1;
+    return 0;
+  }
+
+  @Override
+  public void hashInto(HashBuilder hasher) {
+    hasher.writeULong(hi);
+    hasher.writeULong(lo);
+  }
+}

@@ -1,0 +1,787 @@
+import parent args;
+
+/**
+ * Immutable result returned by `ArgumentParser.parse(string[] argv)`.
+ *
+ * @since 0.1.7
+ */
+public class ParsedArgs {
+  private string cmdName;
+  private string? subName;
+  private ParsedArgs subResult;
+  private boolean helpFlag;
+  private boolean versionFlag;
+  private string helpStr;
+  private string versionStr;
+  private HashMap<string, ulong> flagCounts;
+  private HashMap<string, ArrayList<string>> optionValues;
+  private HashMap<string, ArrayList<string>> positionalValues;
+  private string[] rawPositionals;
+
+  internal ParsedArgs(
+      string cmdName,
+      string? subName,
+      ParsedArgs subResult,
+      boolean helpFlag,
+      boolean versionFlag,
+      string helpStr,
+      string versionStr,
+      HashMap<string, ulong> flagCounts,
+      HashMap<string, ArrayList<string>> optionValues,
+      HashMap<string, ArrayList<string>> positionalValues,
+      string[] rawPositionals
+  ) {
+    this.cmdName = cmdName;
+    this.subName = subName;
+    this.subResult = subResult;
+    this.helpFlag = helpFlag;
+    this.versionFlag = versionFlag;
+    this.helpStr = helpStr;
+    this.versionStr = versionStr;
+    this.flagCounts = flagCounts;
+    this.optionValues = optionValues;
+    this.positionalValues = positionalValues;
+    this.rawPositionals = rawPositionals;
+  }
+
+  /** Name of the command that produced this `ParsedArgs`. */
+  public string commandName => cmdName;
+
+  /** Matched subcommand name, or `null` if none was invoked. */
+  public string? subcommandName => subName;
+
+  /** Parsed result of the matched subcommand, or `null` if none. */
+  public ParsedArgs subcommand => subResult;
+
+  /** `true` if `-h` / `--help` was requested on this command (or an active subcommand). */
+  public boolean helpRequested => helpFlag;
+
+  /** `true` if `-V` / `--version` was requested. */
+  public boolean versionRequested => versionFlag;
+
+  /** Pre-formatted help text for the command (or subcommand) where help was requested. */
+  public string helpText => helpStr;
+
+  /** Version text when `--version` was requested. */
+  public string versionText => versionStr;
+
+  /** Returns `true` if boolean flag `name` was specified at least once. */
+  public boolean hasFlag(string name) {
+    return flagCount(name) > 0ul;
+  }
+
+  /** Returns how many times flag `name` was specified (e.g. `-vvv` -> `3`). */
+  public ulong flagCount(string name) {
+    Maybe<ulong> c = flagCounts.tryGet(name);
+    return c.isPresent ? c.unwrap() : 0ul;
+  }
+
+  /** Returns `true` if option `name` has at least one value (provided or default). */
+  public boolean hasOption(string name) {
+    Maybe<ArrayList<string>> vals = optionValues.tryGet(name);
+    return vals.isPresent && !vals.unwrap().isEmpty();
+  }
+
+  /** Returns the last value bound to option `name`, or `null` if absent. */
+  public string? getString(string name) {
+    Maybe<ArrayList<string>> vals = optionValues.tryGet(name);
+    if (vals.isEmpty) {
+      return null;
+    }
+    ArrayList<string> list = vals.unwrap();
+    if (list.isEmpty()) {
+      return null;
+    }
+    return list[list.size() - 1ul];
+  }
+
+  /** Returns the string value of option `name`, or `fallback` if absent. */
+  public string getStringOr(string name, string fallback) {
+    string? v = getString(name);
+    return v != null ? v! : fallback;
+  }
+
+  /**
+   * Returns the string value of option `name`, throwing `ArgsException` if absent.
+   *
+   * @throws ArgsException If option `name` has no value.
+   */
+  public string requireString(string name) {
+    string? v = getString(name);
+    if (v == null) {
+      throw new ArgsException("Missing required option '\{name}'", name);
+    }
+    return v!;
+  }
+
+  /** Returns all values passed to repeatable option `name` in order (empty if absent). */
+  public string[] getStrings(string name) {
+    Maybe<ArrayList<string>> vals = optionValues.tryGet(name);
+    if (vals.isEmpty) {
+      return new string[0];
+    }
+    return vals.unwrap().toArray();
+  }
+
+  /** Parses option `name` as `int`, returning `null` if absent. */
+  public int? getInt(string name) {
+    string? v = getString(name);
+    if (v == null) return null;
+    try {
+      return int.parse(trim(v!));
+    } catch (Throwable ex) {
+      throw new ArgsException("Option '\{name}' expects an integer, got '\{v!}'", name);
+    }
+  }
+
+  public int getIntOr(string name, int fallback) {
+    int? v = getInt(name);
+    return v != null ? v! : fallback;
+  }
+
+  /** Parses option `name` as `long`, returning `null` if absent. */
+  public long? getLong(string name) {
+    string? v = getString(name);
+    if (v == null) return null;
+    try {
+      return long.parse(trim(v!));
+    } catch (Throwable ex) {
+      throw new ArgsException("Option '\{name}' expects a 64-bit integer, got '\{v!}'", name);
+    }
+  }
+
+  public long getLongOr(string name, long fallback) {
+    long? v = getLong(name);
+    return v != null ? v! : fallback;
+  }
+
+  /** Parses option `name` as `ulong`, returning `null` if absent. */
+  public ulong? getULong(string name) {
+    string? v = getString(name);
+    if (v == null) return null;
+    try {
+      return ulong.parse(trim(v!));
+    } catch (Throwable ex) {
+      throw new ArgsException("Option '\{name}' expects an unsigned integer, got '\{v!}'", name);
+    }
+  }
+
+  public ulong getULongOr(string name, ulong fallback) {
+    ulong? v = getULong(name);
+    return v != null ? v! : fallback;
+  }
+
+  /** Parses option `name` as `double`, returning `null` if absent. */
+  public double? getDouble(string name) {
+    string? v = getString(name);
+    if (v == null) return null;
+    try {
+      return double.parse(trim(v!));
+    } catch (Throwable ex) {
+      throw new ArgsException("Option '\{name}' expects a floating-point number, got '\{v!}'", name);
+    }
+  }
+
+  public double getDoubleOr(string name, double fallback) {
+    double? v = getDouble(name);
+    return v != null ? v! : fallback;
+  }
+
+  /** Parses option `name` as `boolean` (`true`/`false`/`1`/`0`/`yes`/`no`), or `null` if absent. */
+  public boolean? getBool(string name) {
+    string? v = getString(name);
+    if (v == null) return null;
+    string norm = to_lower_ascii(trim(v!));
+    if (norm == "true" || norm == "1" || norm == "yes" || norm == "on") return true;
+    if (norm == "false" || norm == "0" || norm == "no" || norm == "off") return false;
+    throw new ArgsException("Option '\{name}' expects a boolean value, got '\{v!}'", name);
+  }
+
+  public boolean getBoolOr(string name, boolean fallback) {
+    boolean? v = getBool(name);
+    return v != null ? v! : fallback;
+  }
+
+  /** Returns the first value bound to named positional `name`, or `null` if absent. */
+  public string? getPositional(string name) {
+    Maybe<ArrayList<string>> vals = positionalValues.tryGet(name);
+    if (vals.isEmpty) return null;
+    ArrayList<string> list = vals.unwrap();
+    if (list.isEmpty()) return null;
+    return list[0];
+  }
+
+  public string getPositionalOr(string name, string fallback) {
+    string? v = getPositional(name);
+    return v != null ? v! : fallback;
+  }
+
+  /** Returns all values bound to a named (possibly variadic) positional argument. */
+  public string[] getPositionals(string name) {
+    Maybe<ArrayList<string>> vals = positionalValues.tryGet(name);
+    if (vals.isEmpty) return new string[0];
+    return vals.unwrap().toArray();
+  }
+
+  /** Returns all positional arguments in the exact order received. */
+  public string[] allPositionals() {
+    return rawPositionals;
+  }
+}
+
+/**
+ * Declarative, subcommand-capable command-line argument parser.
+ *
+ * @since 0.1.7
+ */
+public class ArgumentParser {
+  private string progName;
+  private string desc;
+  private string versionText;
+  private boolean autoHelp;
+  private boolean subcommandRequired;
+  private ArrayList<ArgOptionSpec> options;
+  private ArrayList<ArgPositionalSpec> positionals;
+  private ArrayList<ArgumentParser> subcommands;
+  private HashMap<string, ArgOptionSpec> byName;
+  private HashMap<string, ArgOptionSpec> byLong;
+  private HashMap<char, ArgOptionSpec> byShort;
+  private HashMap<string, ArgumentParser> subByName;
+
+  public ArgumentParser(string programName) {
+    this(programName, "");
+  }
+
+  public ArgumentParser(string programName, string description) {
+    if (programName.length == 0ul) {
+      throw new IllegalArgumentException("Program name cannot be empty");
+    }
+    this.progName = programName;
+    this.desc = description;
+    this.versionText = "";
+    this.autoHelp = true;
+    this.subcommandRequired = false;
+    this.options = new ArrayList<ArgOptionSpec>(8ul);
+    this.positionals = new ArrayList<ArgPositionalSpec>(4ul);
+    this.subcommands = new ArrayList<ArgumentParser>(4ul);
+    this.byName = new HashMap<string, ArgOptionSpec>();
+    this.byLong = new HashMap<string, ArgOptionSpec>();
+    this.byShort = new HashMap<char, ArgOptionSpec>();
+    this.subByName = new HashMap<string, ArgumentParser>();
+  }
+
+  public string programName => progName;
+  public string description => desc;
+
+  /** Configures a version string and automatically enables `-V` / `--version`. */
+  public ArgumentParser withVersion(string version) {
+    this.versionText = version;
+    return this;
+  }
+
+  /** Enables or disables automatic `-h` / `--help` handling (enabled by default). */
+  public ArgumentParser withAutoHelp(boolean enabled) {
+    this.autoHelp = enabled;
+    return this;
+  }
+
+  /** Marks that one of the registered subcommands must be provided. */
+  public ArgumentParser withSubcommandRequired(boolean required) {
+    this.subcommandRequired = required;
+    return this;
+  }
+
+  /** Registers an arbitrary `ArgOptionSpec`. */
+  public ArgumentParser addSpec(ArgOptionSpec spec) {
+    if (spec == null) {
+      throw new NullPointerException("spec must not be null.");
+    }
+    if (spec.name.length == 0ul) {
+      throw new IllegalArgumentException("Option name cannot be empty");
+    }
+    if (!spec.hasShort && !spec.hasLong) {
+      throw new IllegalArgumentException("Option '\{spec.name}' must define at least a short or long name");
+    }
+    if (byName.containsKey(spec.name)) {
+      throw new IllegalArgumentException("Duplicate option name '\{spec.name}'");
+    }
+    if (spec.hasLong && byLong.containsKey(spec.longName)) {
+      throw new IllegalArgumentException("Duplicate long option '--\{spec.longName}'");
+    }
+    if (spec.hasShort && byShort.containsKey(spec.shortName)) {
+      throw new IllegalArgumentException("Duplicate short option '-\{spec.shortName}'");
+    }
+    options.add(spec);
+    byName.put(spec.name, spec);
+    if (spec.hasLong) byLong.put(spec.longName, spec);
+    if (spec.hasShort) byShort.put(spec.shortName, spec);
+    return this;
+  }
+
+  /** Registers a boolean flag (`-s`, `--long`). */
+  public ArgumentParser addFlag(string name, char shortName, string longName, string description) {
+    return addSpec(new ArgOptionSpec(name, shortName, longName, "", description, true, false, true, null, new string[0]));
+  }
+
+  /** Registers a long-only boolean flag (`--long`). */
+  public ArgumentParser addFlag(string name, string longName, string description) {
+    return addFlag(name, '\0', longName, description);
+  }
+
+  /** Registers an optional value-taking option with an optional default value. */
+  public ArgumentParser addOption(
+      string name,
+      char shortName,
+      string longName,
+      string valueName,
+      string description,
+      string? defaultValue
+  ) {
+    return addSpec(new ArgOptionSpec(name, shortName, longName, valueName, description, false, false, false, defaultValue, new string[0]));
+  }
+
+  /** Registers an optional value-taking option without a default value. */
+  public ArgumentParser addOption(string name, char shortName, string longName, string valueName, string description) {
+    return addOption(name, shortName, longName, valueName, description, null);
+  }
+
+  /** Registers a required value-taking option. */
+  public ArgumentParser addRequiredOption(string name, char shortName, string longName, string valueName, string description) {
+    return addSpec(new ArgOptionSpec(name, shortName, longName, valueName, description, false, true, false, null, new string[0]));
+  }
+
+  /** Registers a value-taking option restricted to a finite set of allowed values. */
+  public ArgumentParser addChoiceOption(
+      string name,
+      char shortName,
+      string longName,
+      string valueName,
+      string description,
+      string[] allowedValues,
+      string? defaultValue
+  ) {
+    return addSpec(new ArgOptionSpec(name, shortName, longName, valueName, description, false, false, false, defaultValue, allowedValues));
+  }
+
+  /** Registers a repeatable option that can be supplied multiple times (e.g. `-I a -I b`). */
+  public ArgumentParser addMultiOption(string name, char shortName, string longName, string valueName, string description) {
+    return addSpec(new ArgOptionSpec(name, shortName, longName, valueName, description, false, false, true, null, new string[0]));
+  }
+
+  /** Registers a single positional argument. */
+  public ArgumentParser addPositional(string name, string description, boolean required) {
+    return addPositional(name, description, required, null);
+  }
+
+  /** Registers a single positional argument with an optional default value. */
+  public ArgumentParser addPositional(string name, string description, boolean required, string? defaultValue) {
+    if (!positionals.isEmpty() && positionals[positionals.size() - 1ul].variadic) {
+      throw new IllegalArgumentException("Cannot add positional '\{name}' after a variadic positional argument");
+    }
+    positionals.add(new ArgPositionalSpec(name, description, required, false, defaultValue));
+    return this;
+  }
+
+  /** Registers a trailing variadic positional argument that captures all remaining positionals. */
+  public ArgumentParser addRestPositional(string name, string description, boolean required) {
+    if (!positionals.isEmpty() && positionals[positionals.size() - 1ul].variadic) {
+      throw new IllegalArgumentException("Only one variadic positional argument is allowed");
+    }
+    positionals.add(new ArgPositionalSpec(name, description, required, true, null));
+    return this;
+  }
+
+  /** Registers a nested subcommand parser (e.g. `mar build ...`). */
+  public ArgumentParser addSubcommand(ArgumentParser sub) {
+    if (sub == null) {
+      throw new NullPointerException("subcommand must not be null.");
+    }
+    if (subByName.containsKey(sub.progName)) {
+      throw new IllegalArgumentException("Duplicate subcommand '\{sub.progName}'");
+    }
+    subcommands.add(sub);
+    subByName.put(sub.progName, sub);
+    return this;
+  }
+
+  private static void validateChoice(ArgOptionSpec spec, string val) {
+    if (spec.allowedValues.length == 0ul) {
+      return;
+    }
+    for (var allowed : spec.allowedValues) {
+      if (allowed == val) {
+        return;
+      }
+    }
+    string joined = join(spec.allowedValues, ", ");
+    throw new ArgsException("Invalid value '\{val}' for option '\{spec.name}' (expected one of: \{joined})", spec.name);
+  }
+
+  private static void appendOptionValue(HashMap<string, ArrayList<string>> map, ArgOptionSpec spec, string val) {
+    validateChoice(spec, val);
+    Maybe<ArrayList<string>> existing = map.tryGet(spec.name);
+    if (existing.isPresent) {
+      ArrayList<string> list = existing.unwrap();
+      if (!spec.repeatable) {
+        list.clear();
+      }
+      list.add(val);
+    } else {
+      ArrayList<string> list = new ArrayList<string>(2ul);
+      list.add(val);
+      map.put(spec.name, list);
+    }
+  }
+
+  private static void incrementFlag(HashMap<string, ulong> map, string name) {
+    Maybe<ulong> cur = map.tryGet(name);
+    ulong next = cur.isPresent ? (cur.unwrap() + 1ul) : 1ul;
+    map.put(name, next);
+  }
+
+  /**
+   * Parses `argv` according to this parser's flags, options, positionals, and subcommands.
+   *
+   * @throws ArgsException On unknown options, missing values/required arguments, or invalid choices.
+   */
+  public ParsedArgs parse(string[] argv) {
+    return parseSlice(argv, 0ul, progName);
+  }
+
+  private ParsedArgs parseSlice(string[] argv, ulong startIdx, string fullCmdPath) {
+    HashMap<string, ulong> flags = new HashMap<string, ulong>();
+    HashMap<string, ArrayList<string>> optVals = new HashMap<string, ArrayList<string>>();
+    HashMap<string, ArrayList<string>> posVals = new HashMap<string, ArrayList<string>>();
+    ArrayList<string> rawPos = new ArrayList<string>(4ul);
+
+    boolean endOfOptions = false;
+    string? matchedSubName = null;
+    ParsedArgs matchedSub = null;
+    ulong i = startIdx;
+
+    while (i < argv.length) {
+      string tok = argv[i];
+
+      if (!endOfOptions && tok == "--") {
+        endOfOptions = true;
+        i++;
+        continue;
+      }
+
+      if (!endOfOptions && tok.length > 2ul && starts_with(tok, "--")) {
+        string body = slice_bytes(tok, 2ul, tok.length);
+        ulong? eqIdx = index_of(body, '=');
+        string optKey = eqIdx != null ? slice_bytes(body, 0ul, eqIdx!) : body;
+        boolean hasInlineVal = eqIdx != null;
+        string inlineVal = eqIdx != null ? slice_bytes(body, eqIdx! + 1ul, body.length) : "";
+
+        if (autoHelp && optKey == "help") {
+          return new ParsedArgs(
+            fullCmdPath, null, null, true, false, formatHelpWithPath(fullCmdPath), "",
+            flags, optVals, posVals, rawPos.toArray()
+          );
+        }
+        if (versionText.length > 0ul && optKey == "version") {
+          return new ParsedArgs(
+            fullCmdPath, null, null, false, true, "", "\{fullCmdPath} \{versionText}",
+            flags, optVals, posVals, rawPos.toArray()
+          );
+        }
+
+        Maybe<ArgOptionSpec> specOpt = byLong.tryGet(optKey);
+        if (specOpt.isEmpty) {
+          throw new ArgsException("Unknown option '--\{optKey}'", optKey);
+        }
+        ArgOptionSpec spec = specOpt.unwrap();
+        if (spec.isFlag) {
+          if (hasInlineVal) {
+            throw new ArgsException("Flag '--\{optKey}' does not accept a value", spec.name);
+          }
+          incrementFlag(flags, spec.name);
+          i++;
+        } else {
+          string val;
+          if (hasInlineVal) {
+            val = inlineVal;
+            i++;
+          } else {
+            if (i + 1ul >= argv.length) {
+              throw new ArgsException("Option '--\{optKey}' requires a value", spec.name);
+            }
+            val = argv[i + 1ul];
+            i += 2ul;
+          }
+          appendOptionValue(optVals, spec, val);
+        }
+        continue;
+      }
+
+      if (!endOfOptions && tok.length >= 2ul && ((const ubyte*) tok.buffer)[0] == (ubyte) '-') {
+        // Short option(s): -v, -vvf, -o file, -o=file, -vo file
+        string cluster = slice_bytes(tok, 1ul, tok.length);
+        ulong? eqIdx = index_of(cluster, '=');
+        if (eqIdx != null && eqIdx! == 1ul) {
+          char sc = (char) ((const ubyte*) cluster.buffer)[0];
+          string val = slice_bytes(cluster, 2ul, cluster.length);
+          Maybe<ArgOptionSpec> specOpt = byShort.tryGet(sc);
+          if (specOpt.isEmpty) {
+            throw new ArgsException("Unknown option '-\{sc}'", "\{sc}");
+          }
+          ArgOptionSpec spec = specOpt.unwrap();
+          if (spec.isFlag) {
+            throw new ArgsException("Flag '-\{sc}' does not accept a value", spec.name);
+          }
+          appendOptionValue(optVals, spec, val);
+          i++;
+          continue;
+        }
+
+        ulong cIdx = 0ul;
+        ulong consumedExtra = 0ul;
+        for (var ch : cluster) {
+          if (autoHelp && ch == 'h' && !byShort.containsKey('h')) {
+            return new ParsedArgs(
+              fullCmdPath, null, null, true, false, formatHelpWithPath(fullCmdPath), "",
+              flags, optVals, posVals, rawPos.toArray()
+            );
+          }
+          if (versionText.length > 0ul && ch == 'V' && !byShort.containsKey('V')) {
+            return new ParsedArgs(
+              fullCmdPath, null, null, false, true, "", "\{fullCmdPath} \{versionText}",
+              flags, optVals, posVals, rawPos.toArray()
+            );
+          }
+
+          Maybe<ArgOptionSpec> specOpt = byShort.tryGet(ch);
+          if (specOpt.isEmpty) {
+            throw new ArgsException("Unknown option '-\{ch}'", "\{ch}");
+          }
+          ArgOptionSpec spec = specOpt.unwrap();
+          if (spec.isFlag) {
+            incrementFlag(flags, spec.name);
+            cIdx++;
+          } else {
+            // Option taking a value: if remaining chars exist in cluster, require it to be last or use rest
+            if (cIdx + 1ul < cluster.length) {
+              // Treat remaining suffix in same token as attached value (e.g. -O2, -Isrc)
+              string attached = substring(cluster, cIdx + 1ul);
+              appendOptionValue(optVals, spec, attached);
+              break;
+            }
+            if (i + 1ul >= argv.length) {
+              throw new ArgsException("Option '-\{ch}' requires a value", spec.name);
+            }
+            appendOptionValue(optVals, spec, argv[i + 1ul]);
+            consumedExtra = 1ul;
+            break;
+          }
+        }
+        i += 1ul + consumedExtra;
+        continue;
+      }
+
+      // Positional or subcommand
+      if (!subcommands.isEmpty() && rawPos.isEmpty() && !endOfOptions) {
+        Maybe<ArgumentParser> subOpt = subByName.tryGet(tok);
+        if (subOpt.isPresent) {
+          ArgumentParser sub = subOpt.unwrap();
+          matchedSubName = tok;
+          matchedSub = sub.parseSlice(argv, i + 1ul, "\{fullCmdPath} \{tok}");
+          if (matchedSub.helpRequested) {
+            return new ParsedArgs(
+              fullCmdPath, matchedSubName, matchedSub, true, false, matchedSub.helpText, "",
+              flags, optVals, posVals, rawPos.toArray()
+            );
+          }
+          if (matchedSub.versionRequested) {
+            return new ParsedArgs(
+              fullCmdPath, matchedSubName, matchedSub, false, true, "", matchedSub.versionText,
+              flags, optVals, posVals, rawPos.toArray()
+            );
+          }
+          break;
+        }
+      }
+
+      rawPos.add(tok);
+      i++;
+    }
+
+    // Apply default values & validate required options
+    for (var spec : options) {
+      if (spec.isFlag) {
+        continue;
+      }
+      if (!optVals.containsKey(spec.name)) {
+        if (spec.defaultValue != null) {
+          appendOptionValue(optVals, spec, spec.defaultValue!);
+        } else if (spec.required) {
+          throw new ArgsException("Missing required option '--\{spec.longName}'", spec.name);
+        }
+      }
+    }
+
+    // Validate subcommand requirement
+    if (subcommandRequired && matchedSubName == null) {
+      if (!rawPos.isEmpty()) {
+        throw new ArgsException("Unknown subcommand '\{rawPos[0]}'", rawPos[0]);
+      }
+      throw new ArgsException("A subcommand is required for '\{fullCmdPath}'");
+    }
+
+    // Map positional values when no subcommand consumed the tail
+    if (matchedSubName == null) {
+      ulong posCursor = 0ul;
+      for (var pSpec : positionals) {
+        ArrayList<string> bound = new ArrayList<string>(1ul);
+        if (pSpec.variadic) {
+          while (posCursor < rawPos.size()) {
+            bound.add(rawPos[posCursor]);
+            posCursor++;
+          }
+          if (bound.isEmpty() && pSpec.required) {
+            throw new ArgsException("Missing required positional argument '<\{pSpec.name}>'", pSpec.name);
+          }
+        } else {
+          if (posCursor < rawPos.size()) {
+            bound.add(rawPos[posCursor]);
+            posCursor++;
+          } else if (pSpec.defaultValue != null) {
+            bound.add(pSpec.defaultValue!);
+          } else if (pSpec.required) {
+            throw new ArgsException("Missing required positional argument '<\{pSpec.name}>'", pSpec.name);
+          }
+        }
+        if (!bound.isEmpty()) {
+          posVals.put(pSpec.name, bound);
+        }
+      }
+      if (posCursor < rawPos.size()) {
+        throw new ArgsException("Unexpected extra positional argument '\{rawPos[posCursor]}'", rawPos[posCursor]);
+      }
+    }
+
+    return new ParsedArgs(
+      fullCmdPath,
+      matchedSubName,
+      matchedSub,
+      false,
+      false,
+      formatHelpWithPath(fullCmdPath),
+      versionText,
+      flags,
+      optVals,
+      posVals,
+      rawPos.toArray()
+    );
+  }
+
+  /** Renders formatted `--help` usage documentation for this command. */
+  public string formatHelp() {
+    return formatHelpWithPath(progName);
+  }
+
+  private string formatHelpWithPath(string fullPath) {
+    StringBuilder sb = new StringBuilder(256ul);
+    if (desc.length > 0ul) {
+      sb.append(desc);
+      sb.append("\n\n");
+    }
+    sb.append("Usage: ");
+    sb.append(fullPath);
+    if (!options.isEmpty() || autoHelp || versionText.length > 0ul) {
+      sb.append(" [OPTIONS]");
+    }
+    if (!subcommands.isEmpty()) {
+      sb.append(subcommandRequired ? " <COMMAND>" : " [COMMAND]");
+    }
+    for (var p : positionals) {
+      sb.append(' ');
+      if (p.required) {
+        sb.append('<');
+        sb.append(p.name);
+        if (p.variadic) sb.append("...");
+        sb.append('>');
+      } else {
+        sb.append('[');
+        sb.append(p.name);
+        if (p.variadic) sb.append("...");
+        sb.append(']');
+      }
+    }
+    sb.append('\n');
+
+    if (!subcommands.isEmpty()) {
+      sb.append("\nCommands:\n");
+      for (var sub : subcommands) {
+        sb.append("  ");
+        sb.append(pad_end(sub.progName, 18ul, ' '));
+        sb.append(' ');
+        sb.append(sub.desc);
+        sb.append('\n');
+      }
+    }
+
+    if (!positionals.isEmpty()) {
+      sb.append("\nArguments:\n");
+      for (var p : positionals) {
+        string lbl = p.variadic ? "<\{p.name}...>" : "<\{p.name}>";
+        sb.append("  ");
+        sb.append(pad_end(lbl, 18ul, ' '));
+        sb.append(' ');
+        sb.append(p.description);
+        if (p.defaultValue != null) {
+          sb.append(" [default: ");
+          sb.append(p.defaultValue!);
+          sb.append(']');
+        }
+        sb.append('\n');
+      }
+    }
+
+    sb.append("\nOptions:\n");
+    for (var opt : options) {
+      StringBuilder left = new StringBuilder(32ul);
+      if (opt.hasShort) {
+        left.append('-');
+        left.append(opt.shortName);
+        if (opt.hasLong) left.append(", ");
+      }
+      if (opt.hasLong) {
+        left.append("--");
+        left.append(opt.longName);
+      }
+      if (!opt.isFlag) {
+        left.append(" <");
+        left.append(opt.valueName.length > 0ul ? opt.valueName : "VALUE");
+        left.append('>');
+      }
+      sb.append("  ");
+      sb.append(pad_end(left.toString(), 24ul, ' '));
+      sb.append(' ');
+      sb.append(opt.description);
+      if (opt.defaultValue != null) {
+        sb.append(" [default: ");
+        sb.append(opt.defaultValue!);
+        sb.append(']');
+      }
+      if (opt.allowedValues.length > 0ul) {
+        sb.append(" [choices: ");
+        sb.append(join(opt.allowedValues, ", "));
+        sb.append(']');
+      }
+      sb.append('\n');
+    }
+    if (autoHelp && !byLong.containsKey("help")) {
+      sb.append("  ");
+      sb.append(pad_end("-h, --help", 24ul, ' '));
+      sb.append(" Show this help message\n");
+    }
+    if (versionText.length > 0ul && !byLong.containsKey("version")) {
+      sb.append("  ");
+      sb.append(pad_end("-V, --version", 24ul, ' '));
+      sb.append(" Show version information\n");
+    }
+    return sb.toString();
+  }
+}

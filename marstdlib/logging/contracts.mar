@@ -1,0 +1,148 @@
+import parent logging;
+
+/**
+ * Immutable structured log event passed from a `Logger` to `LogHandler` / `LogFormatter`.
+ *
+ * @since 0.1.7
+ */
+public class LogRecord {
+  public const SystemTime timestamp;
+  public const LogLevel level;
+  public const string loggerName;
+  public const string message;
+  public const Throwable error;
+  public const ulong threadId;
+
+  public LogRecord(
+      SystemTime timestamp,
+      LogLevel level,
+      string loggerName,
+      string message,
+      Throwable error,
+      ulong threadId
+  ) {
+    this.timestamp = timestamp;
+    this.level = level;
+    this.loggerName = loggerName;
+    this.message = message;
+    this.error = error;
+    this.threadId = threadId;
+  }
+}
+
+/**
+ * Strategy that renders a `LogRecord` into its final textual line(s).
+ *
+ * @since 0.1.7
+ */
+public interface LogFormatter {
+  string format(LogRecord rec);
+}
+
+/**
+ * Destination sink receiving emitted `LogRecord` events (console, file, JSON, remote, etc.).
+ *
+ * @since 0.1.7
+ */
+public interface LogHandler {
+  void handle(LogRecord rec);
+  default void flush() {}
+}
+
+/**
+ * SLF4J-inspired logger contract adapted to Mar's native string interpolation.
+ *
+ * Custom backends only need to implement `name()`, `isEnabled(LogLevel)`, and
+ * `emit(LogLevel, string, Throwable)`; all level convenience methods and lazy
+ * `Supplier<string>` overloads are provided as `default` methods.
+ *
+ * @since 0.1.7
+ */
+public interface Logger {
+  /** Hierarchical name of this logger (e.g. `"myapp.http.server"`). */
+  string name();
+
+  /** Returns `true` if records at `level` will be accepted by this logger. */
+  boolean isEnabled(LogLevel level);
+
+  /** Emits a log event at `level` with `message` and an optional `error` (`null` if none). */
+  void emit(LogLevel level, string message, Throwable error);
+
+  // -------------------- Level Predicates --------------------
+
+  default boolean isTraceEnabled() { return isEnabled(LogLevel.TRACE); }
+  default boolean isDebugEnabled() { return isEnabled(LogLevel.DEBUG); }
+  default boolean isInfoEnabled()  { return isEnabled(LogLevel.INFO);  }
+  default boolean isWarnEnabled()  { return isEnabled(LogLevel.WARN);  }
+  default boolean isErrorEnabled() { return isEnabled(LogLevel.ERROR); }
+
+  // -------------------- Generic Level Helpers --------------------
+
+  default void log(LogLevel level, string message) {
+    if (isEnabled(level)) {
+      emit(level, message, null);
+    }
+  }
+
+  default void log(LogLevel level, string message, Throwable error) {
+    if (isEnabled(level)) {
+      emit(level, message, error);
+    }
+  }
+
+  default void log(LogLevel level, Supplier<string> message) {
+    if (isEnabled(level)) {
+      emit(level, message.get(), null);
+    }
+  }
+
+  default void log(LogLevel level, Supplier<string> message, Throwable error) {
+    if (isEnabled(level)) {
+      emit(level, message.get(), error);
+    }
+  }
+
+  // -------------------- TRACE --------------------
+
+  default void trace(string message) { log(LogLevel.TRACE, message); }
+  default void trace(string message, Throwable error) { log(LogLevel.TRACE, message, error); }
+  default void trace(Supplier<string> message) { log(LogLevel.TRACE, message); }
+  default void trace(Supplier<string> message, Throwable error) { log(LogLevel.TRACE, message, error); }
+
+  // -------------------- DEBUG --------------------
+
+  default void debug(string message) { log(LogLevel.DEBUG, message); }
+  default void debug(string message, Throwable error) { log(LogLevel.DEBUG, message, error); }
+  default void debug(Supplier<string> message) { log(LogLevel.DEBUG, message); }
+  default void debug(Supplier<string> message, Throwable error) { log(LogLevel.DEBUG, message, error); }
+
+  // -------------------- INFO --------------------
+
+  default void info(string message) { log(LogLevel.INFO, message); }
+  default void info(string message, Throwable error) { log(LogLevel.INFO, message, error); }
+  default void info(Supplier<string> message) { log(LogLevel.INFO, message); }
+  default void info(Supplier<string> message, Throwable error) { log(LogLevel.INFO, message, error); }
+
+  // -------------------- WARN --------------------
+
+  default void warn(string message) { log(LogLevel.WARN, message); }
+  default void warn(string message, Throwable error) { log(LogLevel.WARN, message, error); }
+  default void warn(Supplier<string> message) { log(LogLevel.WARN, message); }
+  default void warn(Supplier<string> message, Throwable error) { log(LogLevel.WARN, message, error); }
+
+  // -------------------- ERROR --------------------
+
+  default void error(string message) { log(LogLevel.ERROR, message); }
+  default void error(string message, Throwable error) { log(LogLevel.ERROR, message, error); }
+  default void error(Supplier<string> message) { log(LogLevel.ERROR, message); }
+  default void error(Supplier<string> message, Throwable error) { log(LogLevel.ERROR, message, error); }
+}
+
+/**
+ * Service provider interface plugged into `LoggerFactory` to supply `Logger` instances.
+ *
+ * @since 0.1.7
+ */
+public interface LoggerProvider {
+  Logger getLogger(string name);
+}

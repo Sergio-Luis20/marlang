@@ -9,7 +9,7 @@ import parent mario;
  * @see StringReader
  * @since 0.1.2
  */
-public abstract class Reader implements Closeable {
+public abstract class Reader implements Closeable, TextSource {
   /** Unicode Replacement Character (`U+FFFD`) emitted for malformed byte sequences. */
   public static const char REPLACEMENT_CHAR = Charset.REPLACEMENT_CHAR;
 

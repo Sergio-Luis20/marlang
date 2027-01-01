@@ -1,0 +1,121 @@
+import collections;
+import logging;
+import mario;
+import strings;
+import testing;
+
+class RecordingHandler implements LogHandler {
+  public ArrayList<LogRecord> records;
+
+  public RecordingHandler() {
+    this.records = new ArrayList<LogRecord>(8ul);
+  }
+
+  @Override
+  public void handle(LogRecord rec) {
+    records.add(rec);
+  }
+}
+
+class CustomTestProvider implements LoggerProvider {
+  public ArrayList<string> requestedNames;
+
+  public CustomTestProvider() {
+    this.requestedNames = new ArrayList<string>(4ul);
+  }
+
+  @Override
+  public Logger getLogger(string name) {
+    requestedNames.add(name);
+    return new NoOpLogger(name);
+  }
+}
+
+void test_logging_slf4j_style_lazy_and_hierarchy() {
+  assert_equals(LogLevel.DEBUG, LogLevel.parse("debug"));
+  assert_equals(LogLevel.WARN, LogLevel.parse("WARNING"));
+  assert_true(LogLevel.tryParse("nonsense").isEmpty);
+
+  StringBuilder sink = new StringBuilder(256ul);
+  RecordingHandler rec = new RecordingHandler();
+  SimpleLoggerProvider prov = new SimpleLoggerProvider(
+    LogLevel.INFO,
+    new TextSinkLogHandler(sink, new DefaultLogFormatter(false, false), LogLevel.TRACE)
+  );
+  prov.addHandler(rec);
+  prov.setLevel("myapp.net", LogLevel.DEBUG);
+  prov.setLevel("myapp.net.quiet", LogLevel.ERROR);
+
+  Logger appLog = prov.getLogger("myapp.core");
+  Logger httpLog = prov.getLogger("myapp.net.http");
+  Logger quietLog = prov.getLogger("myapp.net.quiet.sub");
+
+  // 1. Lazy Supplier<string> MUST NOT evaluate when level is disabled
+  int lazyEvaluations = 0;
+  appLog.debug(() -> {
+    lazyEvaluations++;
+    return "should-not-run";
+  });
+  assert_equals(0, lazyEvaluations);
+
+  // 2. Native interpolation at INFO level
+  int port = 8080;
+  appLog.info("Listening on port \{port}");
+  assert_equals(1ul, rec.records.size());
+  assert_equals(LogLevel.INFO, rec.records[0].level);
+  assert_equals("Listening on port 8080", rec.records[0].message);
+  assert_null(rec.records[0].error);
+
+  // 3. Prefix override enables DEBUG for myapp.net.http
+  assert_true(httpLog.isDebugEnabled());
+  httpLog.debug(() -> {
+    lazyEvaluations++;
+    return "lazy-http-debug";
+  });
+  assert_equals(1, lazyEvaluations);
+  assert_equals(2ul, rec.records.size());
+  assert_equals("lazy-http-debug", rec.records[1].message);
+
+  // 4. More specific prefix myapp.net.quiet overrides myapp.net to ERROR
+  assert_false(quietLog.isWarnEnabled());
+  assert_true(quietLog.isErrorEnabled());
+  quietLog.warn("suppressed");
+  assert_equals(2ul, rec.records.size());
+
+  // 5. Throwable overload formats stack trace into TextSink
+  try {
+    throw new IllegalStateException("boom-db");
+  } catch (Throwable ex) {
+    quietLog.error("Operation failed", ex);
+  }
+  assert_equals(3ul, rec.records.size());
+  assert_not_null(rec.records[2].error);
+
+  string rendered = sink.toString();
+  assert_true(contains(rendered, "[INFO ] myapp.core - Listening on port 8080"));
+  assert_true(contains(rendered, "[DEBUG] myapp.net.http - lazy-http-debug"));
+  assert_true(contains(rendered, "[ERROR] myapp.net.quiet.sub - Operation failed"));
+  assert_true(contains(rendered, "boom-db"));
+}
+
+void test_logging_factory_pluggable_provider() {
+  CustomTestProvider custom = new CustomTestProvider();
+  LoggerFactory.setProvider(custom);
+  try {
+    Logger l = get_logger("svc.auth");
+    assert_equals("svc.auth", l.name());
+    assert_false(l.isErrorEnabled());
+    assert_equals(1ul, custom.requestedNames.size());
+    assert_equals("svc.auth", custom.requestedNames[0]);
+  } finally {
+    LoggerFactory.resetToDefault();
+  }
+  assert_same(LoggerFactory.defaultProvider(), LoggerFactory.provider());
+}
+
+int main() {
+  test_logging_slf4j_style_lazy_and_hierarchy();
+  test_logging_factory_pluggable_provider();
+  stdout.println("ALL logging tests passed!");
+  return 0;
+}

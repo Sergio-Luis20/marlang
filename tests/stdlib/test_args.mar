@@ -1,0 +1,106 @@
+import args;
+import mario;
+import strings;
+import testing;
+
+void test_args_flags_options_positionals_and_typed_getters() {
+  ArgumentParser p = new ArgumentParser("mar", "The Mar compiler CLI")
+    .withVersion("0.1.7")
+    .addFlag("verbose", 'v', "verbose", "Increase verbosity")
+    .addFlag("force", 'f', "force", "Overwrite existing outputs")
+    .addOption("output", 'o', "output", "FILE", "Output executable path", "a.out")
+    .addOption("offset", 'n', "offset", "NUM", "Signed numeric offset")
+    .addOption("ratio", 'r', "ratio", "FLOAT", "Scale ratio", "1.5")
+    .addOption("color", 'c', "color", "BOOL", "Enable color output", "yes")
+    .addChoiceOption("opt", 'O', "opt", "LEVEL", "Optimization level", (string[]) { "0", "1", "2", "3" }, "2")
+    .addMultiOption("include", 'I', "include", "DIR", "Additional module search directory")
+    .addPositional("entry", "Entry source file", true)
+    .addRestPositional("extra", "Extra files", false);
+
+  ParsedArgs res = p.parse((string[]) {
+    "-vvf",
+    "-O3",
+    "-I", "src",
+    "--include=vendor",
+    "--output=app.exe",
+    "-n", "-42",
+    "--color=false",
+    "main.mar",
+    "--",
+    "-weird-file.mar",
+    "-"
+  });
+
+  assert_false(res.helpRequested);
+  assert_false(res.versionRequested);
+  assert_true(res.hasFlag("verbose"));
+  assert_equals(2ul, res.flagCount("verbose"));
+  assert_true(res.hasFlag("force"));
+  assert_equals("app.exe", res.requireString("output"));
+  assert_equals(3, res.getInt("opt")!);
+  assert_equals(-42, res.getInt("offset")!);
+  assert_approx(1.5, res.getDouble("ratio")!, 1e-9);
+  assert_false(res.getBool("color")!);
+
+  string[] incs = res.getStrings("include");
+  assert_equals(2ul, incs.length);
+  assert_equals("src", incs[0]);
+  assert_equals("vendor", incs[1]);
+
+  assert_equals("main.mar", res.getPositional("entry")!);
+  string[] extras = res.getPositionals("extra");
+  assert_equals(2ul, extras.length);
+  assert_equals("-weird-file.mar", extras[0]);
+  assert_equals("-", extras[1]);
+
+  // Help & Version flags
+  ParsedArgs helpRes = p.parse((string[]) { "--help" });
+  assert_true(helpRes.helpRequested);
+  assert_true(contains(helpRes.helpText, "Usage: mar [OPTIONS] <entry> [extra...]"));
+  assert_true(contains(helpRes.helpText, "--output <FILE>"));
+  assert_true(contains(helpRes.helpText, "[choices: 0, 1, 2, 3]"));
+
+  ParsedArgs verRes = p.parse((string[]) { "-V" });
+  assert_true(verRes.versionRequested);
+  assert_equals("mar 0.1.7", verRes.versionText);
+}
+
+void test_args_subcommands_and_error_validation() {
+  ArgumentParser buildCmd = new ArgumentParser("build", "Compile project")
+    .addFlag("release", 'r', "release", "Enable release optimizations")
+    .addRequiredOption("target", 't', "target", "TRIPLE", "Target triple");
+
+  ArgumentParser root = new ArgumentParser("mar", "Mar toolchain")
+    .withSubcommandRequired(true)
+    .addFlag("quiet", 'q', "quiet", "Suppress logs")
+    .addSubcommand(buildCmd);
+
+  ParsedArgs r = root.parse((string[]) { "-q", "build", "--release", "--target=x86_64-linux" });
+  assert_true(r.hasFlag("quiet"));
+  assert_equals("build", r.subcommandName!);
+  assert_not_null(r.subcommand);
+  assert_true(r.subcommand.hasFlag("release"));
+  assert_equals("x86_64-linux", r.subcommand.requireString("target"));
+
+  // Subcommand --help propagates cleanly
+  ParsedArgs subHelp = root.parse((string[]) { "build", "--help" });
+  assert_true(subHelp.helpRequested);
+  assert_true(contains(subHelp.helpText, "Usage: mar build [OPTIONS]"));
+
+  // Validation errors
+  assert_throws<ArgsException>(() -> { root.parse(new string[0]); }); // missing required subcommand
+  assert_throws<ArgsException>(() -> { root.parse((string[]) { "unknown" }); });
+  assert_throws<ArgsException>(() -> { root.parse((string[]) { "build" }); }); // missing --target
+  assert_throws<ArgsException>(() -> { root.parse((string[]) { "--bogus" }); });
+
+  ArgumentParser choiceP = new ArgumentParser("tool")
+    .addChoiceOption("mode", 'm', "mode", "MODE", "Run mode", (string[]) { "fast", "safe" }, "safe");
+  assert_throws<ArgsException>(() -> { choiceP.parse((string[]) { "-m", "turbo" }); });
+}
+
+int main() {
+  test_args_flags_options_positionals_and_typed_getters();
+  test_args_subcommands_and_error_validation();
+  stdout.println("ALL args tests passed!");
+  return 0;
+}

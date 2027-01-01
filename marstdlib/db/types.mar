@@ -1,0 +1,286 @@
+import parent db;
+
+/**
+ * Portable SQL column / parameter data type classification.
+ *
+ * @since 0.1.7
+ */
+public enum SqlType {
+  NULL,
+  BOOLEAN,
+  INTEGER,
+  BIGINT,
+  FLOAT,
+  DOUBLE,
+  DECIMAL,
+  TEXT,
+  BLOB,
+  DATE,
+  TIME,
+  TIMESTAMP,
+  UUID,
+  OTHER
+}
+
+/**
+ * SQL transaction isolation level (ANSI/ISO SQL).
+ *
+ * @since 0.1.7
+ */
+public enum IsolationLevel {
+  DEFAULT,
+  READ_UNCOMMITTED,
+  READ_COMMITTED,
+  REPEATABLE_READ,
+  SERIALIZABLE
+}
+
+/**
+ * Metadata describing a single 0-based column in a `ResultSet`.
+ *
+ * @since 0.1.7
+ */
+public struct ColumnMeta {
+  /** Zero-based column index. */
+  public ulong index;
+  /** Original column name in the table/query. */
+  public string name;
+  /** Column alias (`AS label`), or `name` if unaliased. */
+  public string label;
+  /** Portable `SqlType` classification. */
+  public SqlType sqlType;
+  /** Driver/database native SQL type name (e.g. `"VARCHAR"`, `"TIMESTAMPTZ"`). */
+  public string nativeTypeName;
+  /** Whether the column may contain SQL `NULL`. */
+  public boolean nullable;
+
+  public ColumnMeta(
+      ulong index,
+      string name,
+      string label,
+      SqlType sqlType,
+      string nativeTypeName,
+      boolean nullable
+  ) {
+    this.index = index;
+    this.name = name;
+    this.label = label;
+    this.sqlType = sqlType;
+    this.nativeTypeName = nativeTypeName;
+    this.nullable = nullable;
+  }
+}
+
+/**
+ * Immutable tagged SQL scalar value for dynamic parameter binding (`SqlValue[]`)
+ * and generic `ResultSet.getValue(ulong)` inspection.
+ *
+ * @since 0.1.7
+ */
+public class SqlValue {
+  private SqlType kindVal;
+  private boolean boolVal;
+  private long longVal;
+  private double doubleVal;
+  private BigDec decVal;
+  private string textVal;
+  private ubyte[] blobVal;
+  private Date dateVal;
+  private LocalTime timeVal;
+  private DateTime dateTimeVal;
+  private SystemTime tsVal;
+  private Uuid uuidVal;
+
+  private SqlValue(SqlType kind) {
+    this.kindVal = kind;
+    this.boolVal = false;
+    this.longVal = 0l;
+    this.doubleVal = 0.0;
+    this.decVal = null;
+    this.textVal = "";
+    this.blobVal = new ubyte[0];
+    this.dateVal = Date.of(1970, 1, 1);
+    this.timeVal = LocalTime.MIDNIGHT;
+    this.dateTimeVal = DateTime.of(Date.of(1970, 1, 1), LocalTime.MIDNIGHT);
+    this.tsVal = SystemTime.UNIX_EPOCH;
+    this.uuidVal = Uuid.NIL;
+  }
+
+  public static SqlValue nullValue() { return new SqlValue(SqlType.NULL); }
+
+  public static SqlValue ofBool(boolean v) {
+    SqlValue sv = new SqlValue(SqlType.BOOLEAN);
+    sv.boolVal = v;
+    return sv;
+  }
+
+  public static SqlValue ofInt(int v) {
+    SqlValue sv = new SqlValue(SqlType.INTEGER);
+    sv.longVal = (long) v;
+    return sv;
+  }
+
+  public static SqlValue ofLong(long v) {
+    SqlValue sv = new SqlValue(SqlType.BIGINT);
+    sv.longVal = v;
+    return sv;
+  }
+
+  public static SqlValue ofDouble(double v) {
+    SqlValue sv = new SqlValue(SqlType.DOUBLE);
+    sv.doubleVal = v;
+    return sv;
+  }
+
+  public static SqlValue ofDecimal(BigDec v) {
+    if (v == null) return nullValue();
+    SqlValue sv = new SqlValue(SqlType.DECIMAL);
+    sv.decVal = v;
+    return sv;
+  }
+
+  public static SqlValue ofString(string v) {
+    SqlValue sv = new SqlValue(SqlType.TEXT);
+    sv.textVal = v;
+    return sv;
+  }
+
+  public static SqlValue ofBytes(Slice<const ubyte> v) {
+    SqlValue sv = new SqlValue(SqlType.BLOB);
+    ubyte[] copy = new ubyte[v.length];
+    for (ulong i = 0ul; i < v.length; i++) {
+      copy[i] = v[i];
+    }
+    sv.blobVal = copy;
+    return sv;
+  }
+
+  public static SqlValue ofDate(Date v) {
+    SqlValue sv = new SqlValue(SqlType.DATE);
+    sv.dateVal = v;
+    return sv;
+  }
+
+  public static SqlValue ofTime(LocalTime v) {
+    SqlValue sv = new SqlValue(SqlType.TIME);
+    sv.timeVal = v;
+    return sv;
+  }
+
+  public static SqlValue ofDateTime(DateTime v) {
+    SqlValue sv = new SqlValue(SqlType.OTHER);
+    sv.dateTimeVal = v;
+    return sv;
+  }
+
+  public static SqlValue ofTimestamp(SystemTime v) {
+    SqlValue sv = new SqlValue(SqlType.TIMESTAMP);
+    sv.tsVal = v;
+    return sv;
+  }
+
+  public static SqlValue ofUuid(Uuid v) {
+    SqlValue sv = new SqlValue(SqlType.UUID);
+    sv.uuidVal = v;
+    return sv;
+  }
+
+  public SqlType sqlType => kindVal;
+  public boolean isNull => kindVal == SqlType.NULL;
+
+  public boolean? asBool() {
+    if (kindVal == SqlType.NULL) return null;
+    if (kindVal == SqlType.BOOLEAN) return boolVal;
+    throw new SqlException("SqlValue is not a BOOLEAN");
+  }
+
+  public int? asInt() {
+    if (kindVal == SqlType.NULL) return null;
+    if (kindVal == SqlType.INTEGER || kindVal == SqlType.BIGINT) return (int) longVal;
+    throw new SqlException("SqlValue is not an integer");
+  }
+
+  public long? asLong() {
+    if (kindVal == SqlType.NULL) return null;
+    if (kindVal == SqlType.INTEGER || kindVal == SqlType.BIGINT) return longVal;
+    throw new SqlException("SqlValue is not an integer");
+  }
+
+  public double? asDouble() {
+    if (kindVal == SqlType.NULL) return null;
+    if (kindVal == SqlType.DOUBLE || kindVal == SqlType.FLOAT) return doubleVal;
+    if (kindVal == SqlType.INTEGER || kindVal == SqlType.BIGINT) return (double) longVal;
+    throw new SqlException("SqlValue is not numeric");
+  }
+
+  /** Returns the `BigDec` value, or `null` if SQL `NULL`. */
+  public BigDec asDecimal() {
+    if (kindVal == SqlType.NULL) return null;
+    if (kindVal == SqlType.DECIMAL) return decVal;
+    throw new SqlException("SqlValue is not a DECIMAL");
+  }
+
+  public string? asString() {
+    if (kindVal == SqlType.NULL) return null;
+    if (kindVal == SqlType.TEXT) return textVal;
+    if (kindVal == SqlType.UUID) return uuidVal.toString();
+    throw new SqlException("SqlValue is not TEXT");
+  }
+
+  public ubyte[]? asBytes() {
+    if (kindVal == SqlType.NULL) return null;
+    if (kindVal == SqlType.BLOB) return blobVal;
+    throw new SqlException("SqlValue is not BLOB");
+  }
+
+  public Date? asDate() {
+    if (kindVal == SqlType.NULL) return null;
+    if (kindVal == SqlType.DATE) return dateVal;
+    throw new SqlException("SqlValue is not DATE");
+  }
+
+  public LocalTime? asTime() {
+    if (kindVal == SqlType.NULL) return null;
+    if (kindVal == SqlType.TIME) return timeVal;
+    throw new SqlException("SqlValue is not TIME");
+  }
+
+  public DateTime? asDateTime() {
+    if (kindVal == SqlType.NULL) return null;
+    if (kindVal == SqlType.OTHER) return dateTimeVal;
+    throw new SqlException("SqlValue is not DateTime");
+  }
+
+  public SystemTime? asTimestamp() {
+    if (kindVal == SqlType.NULL) return null;
+    if (kindVal == SqlType.TIMESTAMP) return tsVal;
+    throw new SqlException("SqlValue is not TIMESTAMP");
+  }
+
+  public Uuid? asUuid() {
+    if (kindVal == SqlType.NULL) return null;
+    if (kindVal == SqlType.UUID) return uuidVal;
+    if (kindVal == SqlType.TEXT) return Uuid.parse(textVal);
+    throw new SqlException("SqlValue is not UUID");
+  }
+
+  public string toString() {
+    switch (kindVal) {
+      case NULL:      return "NULL";
+      case BOOLEAN:   return boolVal ? "true" : "false";
+      case INTEGER:   return "\{longVal}";
+      case BIGINT:    return "\{longVal}";
+      case FLOAT:     return "\{doubleVal}";
+      case DOUBLE:    return "\{doubleVal}";
+      case DECIMAL:   return decVal != null ? decVal.toString() : "NULL";
+      case TEXT:      return textVal;
+      case BLOB:      return "BLOB(\{blobVal.length} bytes)";
+      case DATE:      return dateVal.toString();
+      case TIME:      return timeVal.toString();
+      case TIMESTAMP: return tsVal.toString();
+      case UUID:      return uuidVal.toString();
+      case OTHER:     return dateTimeVal.toString();
+    }
+    return "NULL";
+  }
+}

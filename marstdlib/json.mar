@@ -1,0 +1,19 @@
+/**module
+ * RFC 8259 JSON DOM, strict parser, and serializer (`json`) for Mar.
+ *
+ * Provides:
+ * - `JsonKind`, `JsonValue` (preserving exact 64-bit integers and object key
+ *   insertion order via `LinkedHashMap`), and `JsonException` (with line/column/offset);
+ * - Strict RFC 8259 parsing (`json_parse`, `json_try_parse`, `JsonParseOptions`)
+ *   supporting full UTF-16 surrogate pair unescaping (`\uD83D\uDE80` -> `🚀`),
+ *   configurable `maxDepth` DoS protection, and optional JSONC comments/trailing commas;
+ * - Compact and pretty-printed serialization (`json_stringify`, `json_stringify_pretty`,
+ *   `json_write` to any `TextSink`).
+ *
+ * @since 0.1.7
+ */
+
+import collections;
+import strings;
+
+import child json.*;

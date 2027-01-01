@@ -257,3 +257,114 @@ interface Enum<T extends Enum<T>> extends Comparable<T> {
  */
 @Intrinsic("mar.is_unsafe")
 boolean is_unsafe();
+
+/**
+ * Minimal character input stream protocol implemented by `mario.Reader`
+ * (`FileReader`, `BufferedReader`, `InputStreamReader`, `StringReader`) and
+ * custom text sources.
+ *
+ * Dual of `TextSink`: enables incremental streaming parsers (`json`, `yaml`,
+ * `xml`, `TreeCodec<T>`) to consume `mario.Reader` instances without loading
+ * the entire input into a single `string` in memory and without coupling `core`
+ * or data-format modules to OS I/O.
+ *
+ * @see TextSink
+ * @see TreeCodec
+ * @since 0.1.7
+ */
+interface TextSource {
+  /** Reads the next Unicode character, or returns `null` at end-of-stream (EOF). */
+  char? read();
+
+  /**
+   * Reads up to `buffer.length` characters into `buffer`, returning the number
+   * of characters read (`0` on EOF).
+   */
+  default ulong read(char[] buffer) {
+    ulong n = 0ul;
+    while (n < buffer.length) {
+      char? ch = read();
+      if (ch == null) {
+        break;
+      }
+      buffer[n] = ch!;
+      n++;
+    }
+    return n;
+  }
+
+  /**
+   * Reads the next line of text without trailing line terminators (`\n`, `\r\n`,
+   * or `\r`), or returns `null` when EOF is reached before any character.
+   */
+  string? readLine();
+}
+
+/**
+ * Shared contract for structured text data formats (`json`, `yaml`, `xml`, and
+ * external `.marlib` formats such as TOML) supporting both strongly-typed tree
+ * DOMs (`T`) and ergonomic dynamic/static `dummy` round-tripping.
+ *
+ * Implementations provide instance-level configurability (options, indentation)
+ * alongside static convenience facades (`JSON`, `YAML`, `XML`).
+ *
+ * @see TextSource
+ * @see TextSink
+ * @since 0.1.7
+ */
+interface TreeCodec<T> {
+  /** Short format identifier (e.g. `"json"`, `"yaml"`, `"xml"`). */
+  string formatName();
+
+  /** Parses `text` directly into a dynamic `dummy` object (JS-like ergonomics). */
+  dummy parse(string text);
+
+  /** Parses `text` into the format's strongly-typed tree DOM (`T`). */
+  T parseTree(string text);
+
+  /** Attempts to parse `text` into `T`, returning `Maybe.none()` on format error. */
+  Maybe<T> tryParseTree(string text);
+
+  /** Incrementally parses from a `TextSource` (any `mario.Reader`) into a dynamic `dummy`. */
+  dummy parse(TextSource source);
+
+  /** Incrementally parses from a `TextSource` (any `mario.Reader`) into the typed tree DOM (`T`). */
+  T parseTree(TextSource source);
+
+  /** Attempts to incrementally parse from a `TextSource`, returning `Maybe.none()` on format error. */
+  Maybe<T> tryParseTree(TextSource source);
+
+  /** Serializes a dynamic or static `dummy` value into compact formatted text. */
+  string stringify(dummy value);
+
+  /** Serializes a typed tree node (`T`) into compact formatted text. */
+  string stringifyTree(T tree);
+
+  /** Serializes a dynamic or static `dummy` value with human-readable indentation. */
+  string stringifyPretty(dummy value);
+
+  /** Serializes a typed tree node (`T`) with human-readable indentation. */
+  string stringifyTreePretty(T tree);
+
+  /** Converts a typed tree node (`T`) into a dynamic `dummy` object. */
+  dummy toDummy(T tree);
+
+  /** Converts a dynamic or static `dummy` value into a typed tree node (`T`). */
+  T fromDummy(dummy value);
+
+  /** Writes serialized representation of `value` directly to `sink`. */
+  default void writeTo(dummy value, TextSink sink) {
+    if (sink == null) {
+      throw new NullPointerException("sink must not be null.");
+    }
+    sink.print(stringify(value));
+  }
+
+  /** Writes serialized representation of `tree` directly to `sink`. */
+  default void writeTreeTo(T tree, TextSink sink) {
+    if (sink == null) {
+      throw new NullPointerException("sink must not be null.");
+    }
+    sink.print(stringifyTree(tree));
+  }
+}

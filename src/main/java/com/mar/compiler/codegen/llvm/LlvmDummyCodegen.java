@@ -1050,6 +1050,33 @@ final class LlvmDummyCodegen {
                 fn.emit("store " + LlvmTypeMapper.DELEGATE_LLVM_TYPE + " " + delVal.operand() + ", ptr " + resSlot);
                 fn.emitTerminator("br label %" + doneLbl);
             }
+        } else if (targetType instanceof OptionalSemanticType(SemanticType optInner)) {
+            // Either an already-boxed T? (tag 10 with matching typeName, e.g. from a static dummy field)
+            // OR a direct value of T (e.g. string -> string?, long -> long?) wrapped as present { i1 true, val }.
+            runtime.requireCstrEq();
+            StringGlobal expTn = module.internString(targetType.displayName());
+            String isT10 = fn.nextTemp("uot10"), sameTn = fn.nextTemp("uostn"), isBoxedOpt = fn.nextTemp("uobx");
+            String boxedOptLbl = fn.nextLabel("ubx.bopt");
+            String wrapInnerLbl = fn.nextLabel("ubx.wopt");
+            fn.emit(isT10 + " = icmp eq i32 " + tag + ", 10");
+            fn.emit(sameTn + " = call i1 @" + LlvmRuntimeEmitter.CSTR_EQ_FN + "(ptr " + tn + ", ptr " + expTn.globalName() + ")");
+            fn.emit(isBoxedOpt + " = and i1 " + isT10 + ", " + sameTn);
+            fn.emitTerminator("br i1 " + isBoxedOpt + ", label %" + boxedOptLbl + ", label %" + wrapInnerLbl);
+
+            fn.startBlock(boxedOptLbl);
+            String cp = fn.nextTemp("uocp");
+            fn.emit(cp + " = inttoptr i64 " + lo + " to ptr");
+            LlvmValue loadedOpt = cg.loadSlot(cp, targetType, "uoval", fn);
+            fn.emit("store " + dstLlvm + " " + loadedOpt.operand() + ", ptr " + resSlot);
+            fn.emitTerminator("br label %" + doneLbl);
+
+            fn.startBlock(wrapInnerLbl);
+            LlvmValue innerVal = emitUnboxDynamicValue(dynVal, optInner, explicitCast, fn);
+            String w0 = fn.nextTemp("uow0"), w1 = fn.nextTemp("uow1");
+            fn.emit(w0 + " = insertvalue " + dstLlvm + " undef, i1 true, 0");
+            fn.emit(w1 + " = insertvalue " + dstLlvm + " " + w0 + ", " + innerVal.typed() + ", 1");
+            fn.emit("store " + dstLlvm + " " + w1 + ", ptr " + resSlot);
+            fn.emitTerminator("br label %" + doneLbl);
         } else {
             // Composite value type (tag 10, verified by typeName)
             runtime.requireCstrEq();
@@ -1068,8 +1095,10 @@ final class LlvmDummyCodegen {
             fn.emitTerminator("br label %" + doneLbl);
         }
 
-        fn.startBlock(trapLbl);
-        runtime.emitThrowBuiltin(BuiltinTypes.CAST_EXCEPTION, "Incompatible dynamic field type", fn);
+        if (!(targetType instanceof OptionalSemanticType)) {
+            fn.startBlock(trapLbl);
+            runtime.emitThrowBuiltin(BuiltinTypes.CAST_EXCEPTION, "Incompatible dynamic field type", fn);
+        }
 
         fn.startBlock(doneLbl);
         return cg.loadSlot(resSlot, targetType, "ubx.res", fn);

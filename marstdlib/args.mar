@@ -1,0 +1,20 @@
+/**module
+ * Command-line argument parsing (`args`) for Mar CLI applications.
+ *
+ * Provides `ArgumentParser`, `ParsedArgs`, `ArgOptionSpec`, `ArgPositionalSpec`,
+ * and `ArgsException`, supporting:
+ * - Short flags (`-v`), grouped short flags (`-vvf`), and long flags (`--verbose`);
+ * - Short/long value options (`-o file`, `-o=file`, `--output file`, `--output=file`),
+ *   negative numeric values (`-n -5`), repeatable options, defaults, required options,
+ *   and restricted choices;
+ * - Positional arguments (required, optional with default, and trailing variadic);
+ * - Double-dash (`--`) end-of-options separator and standalone `-` positional convention;
+ * - Nested subcommands with scoped options and auto-generated `--help` / `--version`.
+ *
+ * @since 0.1.7
+ */
+
+import collections;
+import strings;
+
+import child args.*;

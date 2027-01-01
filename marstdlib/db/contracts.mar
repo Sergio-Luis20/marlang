@@ -1,0 +1,279 @@
+import parent db;
+
+/**
+ * Driver-agnostic connection settings passed to `Driver.connect(ConnectionConfig)`
+ * or `DriverManager.connect(ConnectionConfig)`.
+ *
+ * @since 0.1.7
+ */
+public class ConnectionConfig {
+  public string url;
+  public string? username;
+  public string? password;
+  public Duration connectTimeout;
+  public Duration queryTimeout;
+  public HashMap<string, string> properties;
+
+  public ConnectionConfig(string url) {
+    if (url.length == 0ul) {
+      throw new IllegalArgumentException("Database URL cannot be empty");
+    }
+    this.url = url;
+    this.username = null;
+    this.password = null;
+    this.connectTimeout = Duration.ofSeconds(10l);
+    this.queryTimeout = Duration.ofSeconds(30l);
+    this.properties = new HashMap<string, string>();
+  }
+
+  public ConnectionConfig withCredentials(string username, string password) {
+    this.username = username;
+    this.password = password;
+    return this;
+  }
+
+  public ConnectionConfig withConnectTimeout(Duration timeout) {
+    this.connectTimeout = timeout;
+    return this;
+  }
+
+  public ConnectionConfig withQueryTimeout(Duration timeout) {
+    this.queryTimeout = timeout;
+    return this;
+  }
+
+  public ConnectionConfig withProperty(string key, string value) {
+    this.properties.put(key, value);
+    return this;
+  }
+}
+
+/**
+ * Forward-only cursor over rows returned by a SQL query (`0`-based column indices).
+ *
+ * Every typed getter returns `null` when the SQL column value is `NULL`.
+ *
+ * @since 0.1.7
+ */
+public interface ResultSet extends Closeable {
+  /** Advances the cursor to the next row; returns `false` when exhausted. */
+  boolean next();
+
+  /** Number of columns in each row of this result set. */
+  ulong columnCount();
+
+  /** Returns metadata for 0-based column `index`. */
+  ColumnMeta columnMeta(ulong index);
+
+  /** Finds the 0-based column index matching `name` (or label), or `null` if not found. */
+  ulong? findColumn(string name);
+
+  /** Returns `true` if column `index` is SQL `NULL` on the current row. */
+  boolean isNull(ulong index);
+
+  /** Returns the current row's value at column `index` as a tagged `SqlValue`. */
+  SqlValue getValue(ulong index);
+
+  boolean? getBool(ulong index);
+  int? getInt(ulong index);
+  long? getLong(ulong index);
+  double? getDouble(ulong index);
+  BigDec getDecimal(ulong index);
+  string? getString(ulong index);
+  ubyte[]? getBytes(ulong index);
+  SystemTime? getTimestamp(ulong index);
+  Date? getDate(ulong index);
+  LocalTime? getTime(ulong index);
+  DateTime? getDateTime(ulong index);
+  Uuid? getUuid(ulong index);
+
+  // -------------------- Default Name-Based Column Getters --------------------
+
+  default ulong requireColumnIndex(string name) {
+    ulong? idx = findColumn(name);
+    if (idx == null) {
+      throw new SqlException("Column '\{name}' not found in ResultSet", "42703");
+    }
+    return idx!;
+  }
+
+  default boolean isNull(string name) { return isNull(requireColumnIndex(name)); }
+  default SqlValue getValue(string name) { return getValue(requireColumnIndex(name)); }
+  default boolean? getBool(string name) { return getBool(requireColumnIndex(name)); }
+  default int? getInt(string name) { return getInt(requireColumnIndex(name)); }
+  default long? getLong(string name) { return getLong(requireColumnIndex(name)); }
+  default double? getDouble(string name) { return getDouble(requireColumnIndex(name)); }
+  default BigDec getDecimal(string name) { return getDecimal(requireColumnIndex(name)); }
+  default string? getString(string name) { return getString(requireColumnIndex(name)); }
+  default ubyte[]? getBytes(string name) { return getBytes(requireColumnIndex(name)); }
+  default SystemTime? getTimestamp(string name) { return getTimestamp(requireColumnIndex(name)); }
+  default Date? getDate(string name) { return getDate(requireColumnIndex(name)); }
+  default LocalTime? getTime(string name) { return getTime(requireColumnIndex(name)); }
+  default DateTime? getDateTime(string name) { return getDateTime(requireColumnIndex(name)); }
+  default Uuid? getUuid(string name) { return getUuid(requireColumnIndex(name)); }
+}
+
+/**
+ * Parameterized, precompiled SQL statement (`0`-based parameter indices).
+ *
+ * @since 0.1.7
+ */
+public interface PreparedStatement extends Closeable {
+  /** Original SQL text used to prepare this statement. */
+  string sql();
+
+  /** Number of bindable parameter placeholders in this statement. */
+  ulong parameterCount();
+
+  void bindNull(ulong index);
+  void bindBool(ulong index, boolean value);
+  void bindInt(ulong index, int value);
+  void bindLong(ulong index, long value);
+  void bindDouble(ulong index, double value);
+  void bindDecimal(ulong index, BigDec value);
+  void bindString(ulong index, string value);
+  void bindBytes(ulong index, Slice<const ubyte> value);
+  void bindTimestamp(ulong index, SystemTime value);
+  void bindDate(ulong index, Date value);
+  void bindTime(ulong index, LocalTime value);
+  void bindDateTime(ulong index, DateTime value);
+  void bindUuid(ulong index, Uuid value);
+
+  /** Resets all currently bound parameter values to unbound/`NULL`. */
+  void clearBindings();
+
+  /** Executes a query (`SELECT` / `RETURNING`) and returns a `ResultSet`. */
+  ResultSet query();
+
+  /** Executes a DML/DDL statement (`INSERT`, `UPDATE`, `DELETE`, `CREATE`) and returns affected rows. */
+  ulong execute();
+
+  /** Returns the driver-reported last inserted row/sequence ID, or `null` if unavailable. */
+  long? lastInsertId();
+
+  /** Binds a dynamic `SqlValue` at 0-based `index`. */
+  default void bindValue(ulong index, SqlValue value) {
+    if (value == null || value.isNull) {
+      bindNull(index);
+      return;
+    }
+    switch (value.sqlType) {
+      case NULL:      bindNull(index); break;
+      case BOOLEAN:   bindBool(index, value.asBool()!); break;
+      case INTEGER:   bindInt(index, value.asInt()!); break;
+      case BIGINT:    bindLong(index, value.asLong()!); break;
+      case FLOAT:     bindDouble(index, value.asDouble()!); break;
+      case DOUBLE:    bindDouble(index, value.asDouble()!); break;
+      case DECIMAL:   bindDecimal(index, value.asDecimal()); break;
+      case TEXT:      bindString(index, value.asString()!); break;
+      case BLOB:      bindBytes(index, value.asBytes()!); break;
+      case DATE:      bindDate(index, value.asDate()!); break;
+      case TIME:      bindTime(index, value.asTime()!); break;
+      case TIMESTAMP: bindTimestamp(index, value.asTimestamp()!); break;
+      case UUID:      bindUuid(index, value.asUuid()!); break;
+      case OTHER:     bindDateTime(index, value.asDateTime()!); break;
+    }
+  }
+
+  /** Binds every element of `params` sequentially starting at index `0`. */
+  default void bindAll(SqlValue[] params) {
+    for (var i, var p : params) {
+      bindValue(i, p);
+    }
+  }
+}
+
+/**
+ * Active database transaction handle with RAII semantics: calling `close()`
+ * while `isActive()` is still `true` must automatically roll back the transaction.
+ *
+ * @since 0.1.7
+ */
+public interface Transaction extends Closeable {
+  IsolationLevel isolationLevel();
+  boolean isActive();
+  void commit();
+  void rollback();
+  void savepoint(string name);
+  void rollbackTo(string name);
+  void releaseSavepoint(string name);
+}
+
+/**
+ * Active database connection contract.
+ *
+ * @since 0.1.7
+ */
+public interface Connection extends Closeable {
+  boolean isClosed();
+  boolean isValid(Duration timeout);
+
+  /** Prepares a parameterized SQL statement on this connection. */
+  PreparedStatement prepare(string sql);
+
+  /** Begins a transaction using the database's default isolation level. */
+  Transaction beginTransaction();
+
+  /** Begins a transaction with an explicit SQL `IsolationLevel`. */
+  Transaction beginTransaction(IsolationLevel level);
+
+  /** Convenience helper that prepares, executes, and closes a parameterless statement. */
+  default ulong execute(string sql) {
+    try (PreparedStatement ps = prepare(sql)) {
+      return ps.execute();
+    }
+  }
+
+  /** Convenience helper that prepares, binds `params`, executes, and closes a statement. */
+  default ulong execute(string sql, SqlValue[] params) {
+    try (PreparedStatement ps = prepare(sql)) {
+      ps.bindAll(params);
+      return ps.execute();
+    }
+  }
+
+  /**
+   * Executes `action` inside a transaction, committing on normal return and
+   * rolling back automatically if an exception is thrown.
+   */
+  default <R> R inTransaction(IsolationLevel level, Function<Transaction, R> action) {
+    try (Transaction tx = beginTransaction(level)) {
+      R result = action.apply(tx);
+      if (tx.isActive()) {
+        tx.commit();
+      }
+      return result;
+    }
+  }
+
+  /** Executes `action` inside a transaction using `IsolationLevel.DEFAULT`. */
+  default <R> R inTransaction(Function<Transaction, R> action) {
+    return inTransaction(IsolationLevel.DEFAULT, action);
+  }
+}
+
+/**
+ * Database driver service provider interface implemented by external `.marlib`
+ * packages (e.g. SQLite, PostgreSQL, MySQL) and registered with `DriverManager`.
+ *
+ * @since 0.1.7
+ */
+public interface Driver {
+  string name();
+  string version();
+  boolean acceptsUrl(string url);
+  Connection connect(ConnectionConfig config);
+}
+
+/**
+ * Contract for connection pool implementations managing reusable `Connection`s.
+ *
+ * @since 0.1.7
+ */
+public interface ConnectionPool extends Closeable {
+  Connection acquire();
+  Connection acquireTimeout(Duration timeout);
+  ulong activeConnections();
+  ulong idleConnections();
+  ulong maxConnections();
+}

@@ -1,0 +1,436 @@
+import parent yaml;
+
+// ==================== YamlValue <-> dummy Bridge ====================
+
+private void yaml_set_dummy_field(dummy dst, string key, YamlValue val) {
+  if (val == null || val.isNull) {
+    dst.forceSet(key, null);
+    return;
+  }
+  switch (val.kind) {
+    case NULL:
+      dst.forceSet(key, null);
+      break;
+    case BOOL:
+      dst.forceSet(key, val.asBool());
+      break;
+    case INT:
+      dst.forceSet(key, val.asLong());
+      break;
+    case FLOAT:
+      dst.forceSet(key, val.asDouble());
+      break;
+    case STRING:
+      dst.forceSet(key, val.asString());
+      break;
+    case MAPPING:
+      dst.forceSet(key, yaml_to_dummy(val));
+      break;
+    case SEQUENCE: {
+      ArrayList<YamlValue> seq = val.asSequence();
+      ulong n = seq.size();
+      if (n == 0ul) {
+        dst.forceSet(key, new YamlValue[0]);
+        break;
+      }
+      boolean allStr = true;
+      boolean allInt = true;
+      boolean allNum = true;
+      boolean allBool = true;
+      boolean allMap = true;
+      for (var item : seq) {
+        if (!item.isString) allStr = false;
+        if (!item.isInt) allInt = false;
+        if (!item.isNumber) allNum = false;
+        if (!item.isBool) allBool = false;
+        if (!item.isMapping) allMap = false;
+      }
+      if (allStr) {
+        string[] out = new string[n];
+        for (var i, var item : seq) out[i] = item.asString();
+        dst.forceSet(key, out);
+      } else if (allInt) {
+        long[] out = new long[n];
+        for (var i, var item : seq) out[i] = item.asLong();
+        dst.forceSet(key, out);
+      } else if (allNum) {
+        double[] out = new double[n];
+        for (var i, var item : seq) out[i] = item.asDouble();
+        dst.forceSet(key, out);
+      } else if (allBool) {
+        boolean[] out = new boolean[n];
+        for (var i, var item : seq) out[i] = item.asBool();
+        dst.forceSet(key, out);
+      } else if (allMap) {
+        dummy[] out = new dummy[n];
+        for (var i, var item : seq) out[i] = yaml_to_dummy(item);
+        dst.forceSet(key, out);
+      } else {
+        dst.forceSet(key, seq.toArray());
+      }
+      break;
+    }
+  }
+}
+
+/**
+ * Converts a `YamlValue` mapping into a dynamic `dummy` whose fields hold native
+ * Mar types (`string`, `long`, `double`, `boolean`, `null`, nested `dummy`, and
+ * homogeneous slices `string[]`/`long[]`/`double[]`/`boolean[]`/`dummy[]`).
+ *
+ * @throws YamlException If `value` is `null` or not a YAML mapping.
+ */
+public dummy yaml_to_dummy(YamlValue value) {
+  if (value == null || !value.isMapping) {
+    throw new YamlException("yaml_to_dummy requires a YAML mapping (use yaml_parse / YAML.parseTree for scalar or sequence roots)");
+  }
+  dummy d = {};
+  for (var entry : value.asMapping()) {
+    yaml_set_dummy_field(d, entry.key, entry.value);
+  }
+  return d;
+}
+
+private YamlValue yaml_convert_dummy_field(dummy d, string key, ValueHashSet<object> active) {
+  string t = d.typeOf(key);
+  if (t == "null") return YamlValue.nullValue();
+  if (t == "boolean") return YamlValue.ofBool((boolean) d.get(key));
+  if (t == "byte" || t == "short" || t == "int" || t == "long"
+      || t == "ubyte" || t == "ushort" || t == "uint" || t == "ulong") {
+    return YamlValue.ofInt((long) d.get(key));
+  }
+  if (t == "half" || t == "float" || t == "double" || t == "decimal") {
+    return YamlValue.ofDouble((double) d.get(key));
+  }
+  if (t == "char") {
+    char c = (char) d.get(key);
+    return YamlValue.ofString("\{c}");
+  }
+  if (t == "string") return YamlValue.ofString((string) d.get(key));
+
+  if (t == "string?") {
+    string? v = (string?) d.get(key);
+    return v != null ? YamlValue.ofString(v!) : YamlValue.nullValue();
+  }
+  if (t == "boolean?") {
+    boolean? v = (boolean?) d.get(key);
+    return v != null ? YamlValue.ofBool(v!) : YamlValue.nullValue();
+  }
+  if (t == "int?") {
+    int? v = (int?) d.get(key);
+    return v != null ? YamlValue.ofInt(v!) : YamlValue.nullValue();
+  }
+  if (t == "long?") {
+    long? v = (long?) d.get(key);
+    return v != null ? YamlValue.ofInt(v!) : YamlValue.nullValue();
+  }
+  if (t == "double?") {
+    double? v = (double?) d.get(key);
+    return v != null ? YamlValue.ofDouble(v!) : YamlValue.nullValue();
+  }
+  if (t == "float?") {
+    float? v = (float?) d.get(key);
+    return v != null ? YamlValue.ofDouble((double) v!) : YamlValue.nullValue();
+  }
+
+  if (t == "string[]") {
+    string[] arr = (string[]) d.get(key);
+    YamlValue out = YamlValue.emptySequence();
+    for (var s : arr) out.add(s);
+    return out;
+  }
+  if (t == "long[]") {
+    long[] arr = (long[]) d.get(key);
+    YamlValue out = YamlValue.emptySequence();
+    for (var n : arr) out.add(n);
+    return out;
+  }
+  if (t == "int[]") {
+    int[] arr = (int[]) d.get(key);
+    YamlValue out = YamlValue.emptySequence();
+    for (var n : arr) out.add(n);
+    return out;
+  }
+  if (t == "double[]") {
+    double[] arr = (double[]) d.get(key);
+    YamlValue out = YamlValue.emptySequence();
+    for (var x : arr) out.add(x);
+    return out;
+  }
+  if (t == "float[]") {
+    float[] arr = (float[]) d.get(key);
+    YamlValue out = YamlValue.emptySequence();
+    for (var x : arr) out.add((double) x);
+    return out;
+  }
+  if (t == "boolean[]") {
+    boolean[] arr = (boolean[]) d.get(key);
+    YamlValue out = YamlValue.emptySequence();
+    for (var b : arr) out.add(b);
+    return out;
+  }
+  if (t == "dummy[]") {
+    dummy[] arr = (dummy[]) d.get(key);
+    YamlValue out = YamlValue.emptySequence();
+    for (var item : arr) out.add(yaml_from_dummy_guarded(item, active));
+    return out;
+  }
+  if (t == "YamlValue[]") {
+    YamlValue[] arr = (YamlValue[]) d.get(key);
+    YamlValue out = YamlValue.emptySequence();
+    for (var item : arr) out.add(item);
+    return out;
+  }
+  if (t == "dummy") {
+    dummy sub = (dummy) d.get(key);
+    return yaml_from_dummy_guarded(sub, active);
+  }
+  if (t == "YamlValue") {
+    YamlValue yv = (YamlValue) d.get(key);
+    return yv != null ? yv : YamlValue.nullValue();
+  }
+
+  try {
+    object obj = (object) d.get(key);
+    if (obj == null) return YamlValue.nullValue();
+    if (obj is dummy sub) return yaml_from_dummy_guarded(sub, active);
+    if (obj is YamlValue yv) return yv;
+    return YamlValue.ofString(obj.toString());
+  } catch (CastException ignored) {
+    throw new YamlException("Unsupported dummy field type '\{t}' for YAML serialization (field '\{key}')");
+  }
+}
+
+private YamlValue yaml_from_dummy_guarded(dummy value, ValueHashSet<object> active) {
+  if (value == null) {
+    return YamlValue.nullValue();
+  }
+  if (!active.add(value)) {
+    throw new YamlException("Cannot serialize cyclic dummy reference to YAML");
+  }
+  try {
+    YamlValue map = YamlValue.emptyMapping();
+    for (var key : value.fields) {
+      map.put(key, yaml_convert_dummy_field(value, key, active));
+    }
+    return map;
+  } finally {
+    active.remove(value);
+  }
+}
+
+/**
+ * Converts any dynamic or static `dummy` into a `YamlValue` mapping tree
+ * (throwing `YamlException` on cyclic references).
+ */
+public YamlValue yaml_from_dummy(dummy value) {
+  ValueHashSet<object> active = new ValueHashSet<object>(8ul);
+  return yaml_from_dummy_guarded(value, active);
+}
+
+// ==================== TreeCodec<YamlValue> Implementation & Static YAML Facade ====================
+
+/**
+ * Configurable `TreeCodec<YamlValue>` implementation for the strict safe YAML 1.2
+ * Core Schema subset.
+ *
+ * @since 0.1.7
+ */
+public class YamlCodec implements TreeCodec<YamlValue> {
+  private YamlParseOptions parseOpts;
+
+  public YamlCodec() {
+    this(YamlParseOptions());
+  }
+
+  public YamlCodec(YamlParseOptions options) {
+    this.parseOpts = options;
+  }
+
+  @Override
+  public string formatName() {
+    return "yaml";
+  }
+
+  @Override
+  public dummy parse(string text) {
+    return yaml_to_dummy(yaml_parse(text, parseOpts));
+  }
+
+  @Override
+  public YamlValue parseTree(string text) {
+    return yaml_parse(text, parseOpts);
+  }
+
+  @Override
+  public Maybe<YamlValue> tryParseTree(string text) {
+    try {
+      return some(yaml_parse(text, parseOpts));
+    } catch (YamlException ignored) {
+      return Maybe<YamlValue>.none();
+    }
+  }
+
+  @Override
+  public dummy parse(TextSource source) {
+    return yaml_to_dummy(yaml_parse(source, parseOpts));
+  }
+
+  @Override
+  public YamlValue parseTree(TextSource source) {
+    return yaml_parse(source, parseOpts);
+  }
+
+  @Override
+  public Maybe<YamlValue> tryParseTree(TextSource source) {
+    try {
+      return some(yaml_parse(source, parseOpts));
+    } catch (YamlException ignored) {
+      return Maybe<YamlValue>.none();
+    }
+  }
+
+  @Override
+  public string stringify(dummy value) {
+    return yaml_stringify(yaml_from_dummy(value));
+  }
+
+  @Override
+  public string stringifyTree(YamlValue tree) {
+    return yaml_stringify(tree);
+  }
+
+  @Override
+  public string stringifyPretty(dummy value) {
+    return yaml_stringify(yaml_from_dummy(value));
+  }
+
+  @Override
+  public string stringifyTreePretty(YamlValue tree) {
+    return yaml_stringify(tree);
+  }
+
+  @Override
+  public dummy toDummy(YamlValue tree) {
+    return yaml_to_dummy(tree);
+  }
+
+  @Override
+  public YamlValue fromDummy(dummy value) {
+    return yaml_from_dummy(value);
+  }
+}
+
+private const YamlCodec DEFAULT_YAML_CODEC = new YamlCodec();
+
+/**
+ * Static convenience facade (`YAML.parse(str)`, `YAML.stringify(obj)`) backed by
+ * Mar dynamic/static `dummy` values and `YamlValue` trees.
+ *
+ * @since 0.1.7
+ */
+public class YAML {
+  /** Returns the shared default `YamlCodec` (`TreeCodec<YamlValue>`). */
+  public static YamlCodec codec() {
+    return DEFAULT_YAML_CODEC;
+  }
+
+  /** Parses a YAML mapping document directly into a dynamic `dummy`. */
+  public static dummy parse(string text) {
+    return DEFAULT_YAML_CODEC.parse(text);
+  }
+
+  /** Parses a YAML mapping document with custom options into a dynamic `dummy`. */
+  public static dummy parse(string text, YamlParseOptions options) {
+    return yaml_to_dummy(yaml_parse(text, options));
+  }
+
+  /** Parses a root YAML sequence of mappings directly into `dummy[]`. */
+  public static dummy[] parseList(string text) {
+    return parseList(text, YamlParseOptions());
+  }
+
+  public static dummy[] parseList(string text, YamlParseOptions options) {
+    YamlValue root = yaml_parse(text, options);
+    if (!root.isSequence) {
+      throw new YamlException("YAML.parseList requires a YAML sequence at the root");
+    }
+    ArrayList<YamlValue> seq = root.asSequence();
+    dummy[] out = new dummy[seq.size()];
+    for (var i, var item : seq) {
+      out[i] = yaml_to_dummy(item);
+    }
+    return out;
+  }
+
+  /** Parses any YAML document into a `YamlValue` tree. */
+  public static YamlValue parseTree(string text) {
+    return yaml_parse(text);
+  }
+
+  public static YamlValue parseTree(string text, YamlParseOptions options) {
+    return yaml_parse(text, options);
+  }
+
+  public static Maybe<YamlValue> tryParseTree(string text) {
+    return yaml_try_parse(text);
+  }
+
+  /** Incrementally parses a YAML mapping from a `TextSource` (`mario.Reader`) into a dynamic `dummy`. */
+  public static dummy parse(TextSource source) {
+    return DEFAULT_YAML_CODEC.parse(source);
+  }
+
+  public static dummy parse(TextSource source, YamlParseOptions options) {
+    return yaml_to_dummy(yaml_parse(source, options));
+  }
+
+  /** Incrementally parses a root YAML sequence of mappings from a `TextSource` into `dummy[]`. */
+  public static dummy[] parseList(TextSource source) {
+    return parseList(source, YamlParseOptions());
+  }
+
+  public static dummy[] parseList(TextSource source, YamlParseOptions options) {
+    YamlValue root = yaml_parse(source, options);
+    if (!root.isSequence) {
+      throw new YamlException("YAML.parseList requires a YAML sequence at the root");
+    }
+    ArrayList<YamlValue> seq = root.asSequence();
+    dummy[] out = new dummy[seq.size()];
+    for (var i, var item : seq) {
+      out[i] = yaml_to_dummy(item);
+    }
+    return out;
+  }
+
+  /** Incrementally parses any YAML document from a `TextSource` (`mario.Reader`) into a `YamlValue` tree. */
+  public static YamlValue parseTree(TextSource source) {
+    return yaml_parse(source);
+  }
+
+  public static YamlValue parseTree(TextSource source, YamlParseOptions options) {
+    return yaml_parse(source, options);
+  }
+
+  public static Maybe<YamlValue> tryParseTree(TextSource source) {
+    return yaml_try_parse(source);
+  }
+
+  /** Serializes a dynamic or static `dummy` into YAML 1.2 text. */
+  public static string stringify(dummy value) {
+    return yaml_stringify(yaml_from_dummy(value));
+  }
+
+  /** Serializes a `YamlValue` tree into YAML 1.2 text. */
+  public static string stringify(YamlValue value) {
+    return yaml_stringify(value);
+  }
+
+  public static dummy toDummy(YamlValue value) {
+    return yaml_to_dummy(value);
+  }
+
+  public static YamlValue fromDummy(dummy value) {
+    return yaml_from_dummy(value);
+  }
+}

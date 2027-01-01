@@ -876,6 +876,9 @@ final class LlvmOperatorCodegen {
             if (srcType == NullType.INSTANCE) {
                 return new LlvmValue(optLlvm, "zeroinitializer", targetType);
             }
+            if (srcType == DynamicValueType.INSTANCE) {
+                return cg.dummyGen.emitUnboxDynamicValue(val, targetType, false, fn);
+            }
             if (srcType instanceof OptionalSemanticType(SemanticType srcInner)) {
                 String hv = fn.nextTemp("oc.hv");
                 String someLbl = fn.nextLabel("oc.some");

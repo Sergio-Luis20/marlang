@@ -1,0 +1,21 @@
+/**module
+ * Strict, safe YAML 1.2 Core Schema subset (`yaml`) for Mar configuration files
+ * (including `mar.yml` project manifests).
+ *
+ * Security & correctness invariants:
+ * - **YAML 1.2 Core Schema:** only `true`/`True`/`TRUE` and `false`/`False`/`FALSE`
+ *   are booleans (no YAML 1.1 *Norway problem* with `yes`/`no`/`on`/`off`);
+ * - **No anchors (`&`), aliases (`*`), or custom tags (`!`/`!!`):** immune to
+ *   exponential alias-expansion (*Billion Laughs*) DoS attacks;
+ * - Supports indented block mappings & sequences, sequence-of-mappings (`- key: val`),
+ *   inline flow collections (`[a, b]`, `{k: v}`), single/double-quoted strings,
+ *   literal (`|`, `|-`, `|+`) and folded (`>`, `>-`, `>+`) multiline block scalars,
+ *   `---`/`...` document markers, comments (`#`), and `maxDepth` protection.
+ *
+ * @since 0.1.7
+ */
+
+import collections;
+import strings;
+
+import child yaml.*;

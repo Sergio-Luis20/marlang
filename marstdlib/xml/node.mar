@@ -1,0 +1,271 @@
+import parent xml;
+
+/**
+ * Discriminator for an `XmlNode` in an XML document tree.
+ *
+ * @since 0.1.7
+ */
+public enum XmlNodeKind {
+  ELEMENT,
+  TEXT,
+  CDATA,
+  COMMENT,
+  PROCESSING_INSTRUCTION
+}
+
+/**
+ * Single XML DOM node (`ELEMENT`, `TEXT`, `CDATA`, `COMMENT`, or `PROCESSING_INSTRUCTION`).
+ *
+ * @since 0.1.7
+ */
+public class XmlNode {
+  private XmlNodeKind kindVal;
+  private string nameVal;
+  private string textVal;
+  private LinkedHashMap<string, string> attrs;
+  private ArrayList<XmlNode> childList;
+
+  private XmlNode(XmlNodeKind kind, string name, string text) {
+    this.kindVal = kind;
+    this.nameVal = name;
+    this.textVal = text;
+    if (kind == XmlNodeKind.ELEMENT) {
+      this.attrs = new LinkedHashMap<string, string>();
+      this.childList = new ArrayList<XmlNode>(4ul);
+    } else {
+      this.attrs = null;
+      this.childList = null;
+    }
+  }
+
+  // -------------------- Static Factories --------------------
+
+  public static XmlNode element(string tagName) {
+    if (tagName.length == 0ul) {
+      throw new XmlException("XML element tag name cannot be empty");
+    }
+    return new XmlNode(XmlNodeKind.ELEMENT, tagName, "");
+  }
+
+  public static XmlNode text(string content) {
+    return new XmlNode(XmlNodeKind.TEXT, "", content);
+  }
+
+  public static XmlNode cdata(string content) {
+    if (contains(content, "]]>")) {
+      throw new XmlException("CDATA section cannot contain ']]>'");
+    }
+    return new XmlNode(XmlNodeKind.CDATA, "", content);
+  }
+
+  public static XmlNode comment(string content) {
+    if (contains(content, "--")) {
+      throw new XmlException("XML comment cannot contain '--'");
+    }
+    return new XmlNode(XmlNodeKind.COMMENT, "", content);
+  }
+
+  public static XmlNode processingInstruction(string target, string data) {
+    if (target.length == 0ul) {
+      throw new XmlException("XML processing instruction target cannot be empty");
+    }
+    return new XmlNode(XmlNodeKind.PROCESSING_INSTRUCTION, target, data);
+  }
+
+  // -------------------- Properties & Namespace Helpers --------------------
+
+  public XmlNodeKind kind => kindVal;
+  public boolean isElement => kindVal == XmlNodeKind.ELEMENT;
+  public boolean isText => kindVal == XmlNodeKind.TEXT;
+  public boolean isCdata => kindVal == XmlNodeKind.CDATA;
+  public boolean isComment => kindVal == XmlNodeKind.COMMENT;
+  public boolean isProcessingInstruction => kindVal == XmlNodeKind.PROCESSING_INSTRUCTION;
+
+  /** Element tag name or processing instruction target (empty for text/CDATA/comment). */
+  public string name => nameVal;
+
+  /** Raw payload of text, CDATA, comment, or processing instruction data. */
+  public string value => textVal;
+
+  /** Namespace prefix of `prefix:localName`, or `null` if unprefixed. */
+  public string? prefix {
+    get {
+      ulong? colon = index_of(nameVal, ':');
+      if (colon == null) return null;
+      return slice_bytes(nameVal, 0ul, colon!);
+    }
+  }
+
+  /** Local name after `prefix:` (or `name` itself if unprefixed). */
+  public string localName {
+    get {
+      ulong? colon = index_of(nameVal, ':');
+      if (colon == null) return nameVal;
+      return slice_bytes(nameVal, colon! + 1ul, nameVal.length);
+    }
+  }
+
+  // -------------------- Attributes --------------------
+
+  public LinkedHashMap<string, string> attributes {
+    get {
+      if (kindVal != XmlNodeKind.ELEMENT) {
+        throw new XmlException("Only XML elements have attributes");
+      }
+      return attrs;
+    }
+  }
+
+  public boolean hasAttr(string attrName) {
+    if (kindVal != XmlNodeKind.ELEMENT) return false;
+    return attrs.containsKey(attrName);
+  }
+
+  public string? attr(string attrName) {
+    if (kindVal != XmlNodeKind.ELEMENT) return null;
+    Maybe<string> v = attrs.tryGet(attrName);
+    if (v.isEmpty) return null;
+    return v.unwrap();
+  }
+
+  public string attrOr(string attrName, string fallback) {
+    string? v = attr(attrName);
+    return v != null ? v! : fallback;
+  }
+
+  public XmlNode setAttr(string attrName, string attrValue) {
+    attributes.put(attrName, attrValue);
+    return this;
+  }
+
+  public boolean removeAttr(string attrName) {
+    return attributes.remove(attrName).isPresent;
+  }
+
+  // -------------------- Children & Queries --------------------
+
+  public ArrayList<XmlNode> children {
+    get {
+      if (kindVal != XmlNodeKind.ELEMENT) {
+        throw new XmlException("Only XML elements have children");
+      }
+      return childList;
+    }
+  }
+
+  public XmlNode addChild(XmlNode child) {
+    if (child == null) throw new NullPointerException("child must not be null.");
+    children.add(child);
+    return this;
+  }
+
+  public XmlNode addText(string content) {
+    return addChild(XmlNode.text(content));
+  }
+
+  /** Returns all direct child nodes whose kind is `XmlNodeKind.ELEMENT`. */
+  public XmlNode[] childElements() {
+    ArrayList<XmlNode> out = new ArrayList<XmlNode>(4ul);
+    for (var ch : children) {
+      if (ch.isElement) out.add(ch);
+    }
+    return out.toArray();
+  }
+
+  /** Returns the first direct child element matching `tagName`, or `null` if absent. */
+  public XmlNode firstChild(string tagName) {
+    for (var ch : children) {
+      if (ch.isElement && ch.name == tagName) {
+        return ch;
+      }
+    }
+    return null;
+  }
+
+  /** Returns all direct child elements matching `tagName`. */
+  public XmlNode[] childrenByTag(string tagName) {
+    ArrayList<XmlNode> out = new ArrayList<XmlNode>(4ul);
+    for (var ch : children) {
+      if (ch.isElement && ch.name == tagName) {
+        out.add(ch);
+      }
+    }
+    return out.toArray();
+  }
+
+  /** Concatenates all descendant `TEXT` and `CDATA` payloads within this node. */
+  public string textContent() {
+    if (kindVal == XmlNodeKind.TEXT || kindVal == XmlNodeKind.CDATA) {
+      return textVal;
+    }
+    if (kindVal != XmlNodeKind.ELEMENT) {
+      return "";
+    }
+    StringBuilder sb = new StringBuilder(32ul);
+    collectText(sb);
+    return sb.toString();
+  }
+
+  private void collectText(StringBuilder sb) {
+    for (var ch : childList) {
+      if (ch.kindVal == XmlNodeKind.TEXT || ch.kindVal == XmlNodeKind.CDATA) {
+        sb.append(ch.textVal);
+      } else if (ch.kindVal == XmlNodeKind.ELEMENT) {
+        ch.collectText(sb);
+      }
+    }
+  }
+
+  public string toXml() {
+    return xml_stringify_node(this);
+  }
+
+  public string toPrettyXml() {
+    return xml_stringify_node_pretty(this, 2ul);
+  }
+
+  public string toString() {
+    return toXml();
+  }
+}
+
+/**
+ * Complete XML 1.0 document containing optional XML declaration metadata,
+ * prolog nodes, and a single root `XmlNode` element.
+ *
+ * @since 0.1.7
+ */
+public class XmlDocument {
+  public boolean hasXmlDeclaration;
+  public string version;
+  public string encoding;
+  public ArrayList<XmlNode> prolog;
+  public XmlNode root;
+
+  public XmlDocument(XmlNode root) {
+    if (root == null || !root.isElement) {
+      throw new XmlException("XmlDocument root must be an ELEMENT node");
+    }
+    this.hasXmlDeclaration = true;
+    this.version = "1.0";
+    this.encoding = "UTF-8";
+    this.prolog = new ArrayList<XmlNode>(2ul);
+    this.root = root;
+  }
+
+  public string toXml() {
+    return xml_stringify(this);
+  }
+
+  public string toPrettyXml() {
+    return xml_stringify_pretty(this, 2ul);
+  }
+
+  public string toPrettyXml(ulong indentSpaces) {
+    return xml_stringify_pretty(this, indentSpaces);
+  }
+
+  public string toString() {
+    return toXml();
+  }
+}

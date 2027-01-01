@@ -1,0 +1,152 @@
+import parent yaml;
+
+private boolean yaml_needs_quotes(string s) {
+  if (s.length == 0ul) return true;
+  if (s == "~" || s == "null" || s == "Null" || s == "NULL") return true;
+  if (s == "true" || s == "True" || s == "TRUE" || s == "false" || s == "False" || s == "FALSE") return true;
+  if (s == ".inf" || s == "-.inf" || s == "+.inf" || s == ".nan" || s == ".NaN" || s == ".INF" || s == ".NAN") return true;
+  if (s == "---" || s == "...") return true;
+
+  const ubyte* buf = (const ubyte*) s.buffer;
+  ulong len = s.length;
+  ubyte first = buf[0];
+  ubyte last = buf[len - 1ul];
+  if (first == 32u8 || last == 32u8) return true;
+  if (first == (ubyte) '-' || first == (ubyte) '?' || first == (ubyte) ':'
+      || first == (ubyte) '[' || first == (ubyte) ']' || first == (ubyte) '{' || first == (ubyte) '}'
+      || first == (ubyte) '#' || first == (ubyte) '&' || first == (ubyte) '*' || first == (ubyte) '!'
+      || first == (ubyte) '|' || first == (ubyte) '>' || first == (ubyte) '\'' || first == (ubyte) '"'
+      || first == (ubyte) '%' || first == (ubyte) '@' || first == (ubyte) '`') {
+    return true;
+  }
+
+  // Quote strings that would parse as numbers in Core Schema
+  if ((first >= (ubyte) '0' && first <= (ubyte) '9') || first == (ubyte) '+' || first == (ubyte) '.') {
+    YamlValue probe = yaml_parse_core_plain_scalar(s, 0ul, 0ul);
+    if (!probe.isString) return true;
+  }
+
+  for (ulong i = 0ul; i < len; i++) {
+    ubyte b = buf[i];
+    if (b < 0x20u8 || b == 0x7Fu8) return true;
+    if (b == (ubyte) ':' && (i + 1ul == len || buf[i + 1ul] == 32u8)) return true;
+    if (b == (ubyte) '#' && i > 0ul && buf[i - 1ul] == 32u8) return true;
+  }
+  return false;
+}
+
+private void yaml_write_quoted(string s, StringBuilder sb) {
+  sb.append('"');
+  const ubyte* buf = (const ubyte*) s.buffer;
+  ulong len = s.length;
+  for (ulong i = 0ul; i < len; i++) {
+    ubyte b = buf[i];
+    if (b == (ubyte) '"') sb.append("\\\"");
+    else if (b == (ubyte) '\\') sb.append("\\\\");
+    else if (b == 10u8) sb.append("\\n");
+    else if (b == 13u8) sb.append("\\r");
+    else if (b == 9u8) sb.append("\\t");
+    else sb.appendBytes(buf, i, 1ul);
+  }
+  sb.append('"');
+}
+
+private void yaml_write_scalar(YamlValue value, StringBuilder sb) {
+  if (value == null || value.isNull) {
+    sb.append("null");
+    return;
+  }
+  switch (value.kind) {
+    case NULL:   sb.append("null"); break;
+    case BOOL:   sb.append(value.asBool() ? "true" : "false"); break;
+    case INT:    sb.append("\{value.asLong()}"); break;
+    case FLOAT: {
+      double d = value.asDouble();
+      if (double.isNaN(d)) sb.append(".nan");
+      else if (double.isInfinite(d)) sb.append(d < 0.0 ? "-.inf" : ".inf");
+      else sb.append("\{d}");
+      break;
+    }
+    case STRING: {
+      string s = value.asString();
+      if (yaml_needs_quotes(s)) {
+        yaml_write_quoted(s, sb);
+      } else {
+        sb.append(s);
+      }
+      break;
+    }
+    case SEQUENCE: sb.append("[]"); break;
+    case MAPPING:  sb.append("{}"); break;
+  }
+}
+
+private void yaml_emit_node(YamlValue value, StringBuilder sb, ulong indent) {
+  if (value == null || value.isNull || (!value.isSequence && !value.isMapping)) {
+    yaml_write_scalar(value, sb);
+    return;
+  }
+  if (value.isSequence) {
+    ArrayList<YamlValue> seq = value.asSequence();
+    if (seq.isEmpty()) {
+      sb.append("[]");
+      return;
+    }
+    for (var i, var item : seq) {
+      if (i > 0ul) {
+        sb.append('\n');
+        sb.appendRepeat(' ', indent);
+      }
+      if ((item.isMapping && !item.isEmpty()) || (item.isSequence && !item.isEmpty())) {
+        sb.append("-\n");
+        sb.appendRepeat(' ', indent + 2ul);
+        yaml_emit_node(item, sb, indent + 2ul);
+      } else {
+        sb.append("- ");
+        yaml_write_scalar(item, sb);
+      }
+    }
+    return;
+  }
+  LinkedHashMap<string, YamlValue> map = value.asMapping();
+  if (map.isEmpty()) {
+    sb.append("{}");
+    return;
+  }
+  ulong idx = 0ul;
+  for (var entry : map) {
+    if (idx > 0ul) {
+      sb.append('\n');
+      sb.appendRepeat(' ', indent);
+    }
+    if (yaml_needs_quotes(entry.key)) {
+      yaml_write_quoted(entry.key, sb);
+    } else {
+      sb.append(entry.key);
+    }
+    YamlValue v = entry.value;
+    if ((v.isMapping && !v.isEmpty()) || (v.isSequence && !v.isEmpty())) {
+      sb.append(":\n");
+      sb.appendRepeat(' ', indent + 2ul);
+      yaml_emit_node(v, sb, indent + 2ul);
+    } else {
+      sb.append(": ");
+      yaml_write_scalar(v, sb);
+    }
+    idx++;
+  }
+}
+
+/** Serializes `value` into clean block-style YAML 1.2 text. */
+public string yaml_stringify(YamlValue value) {
+  StringBuilder sb = new StringBuilder(128ul);
+  yaml_emit_node(value, sb, 0ul);
+  sb.append('\n');
+  return sb.toString();
+}
+
+/** Writes YAML text for `value` directly to `sink`. */
+public void yaml_write(YamlValue value, TextSink sink) {
+  if (sink == null) throw new NullPointerException("sink must not be null.");
+  sink.print(yaml_stringify(value));
+}

@@ -1,0 +1,108 @@
+import collections;
+import mario;
+import testing;
+import time;
+import uuid;
+
+void test_uuid_constants_and_v5_official_vectors() {
+  assert_true(Uuid.NIL.isNil);
+  assert_false(Uuid.NIL.isMax);
+  assert_equals("00000000-0000-0000-0000-000000000000", Uuid.NIL.toString());
+  assert_equals(UuidVersion.UNKNOWN, Uuid.NIL.version);
+
+  assert_true(Uuid.MAX.isMax);
+  assert_false(Uuid.MAX.isNil);
+  assert_equals("ffffffff-ffff-ffff-ffff-ffffffffffff", Uuid.MAX.toString());
+
+  // RFC 9562 / RFC 4122 official UUIDv5 SHA-1 test vectors
+  Uuid v5Example = Uuid.v5(Uuid.NAMESPACE_DNS, "www.example.com");
+  assert_equals("2ed6657d-e927-568b-95e1-2665a8aea6a2", v5Example.toString());
+  assert_equals(UuidVersion.V5, v5Example.version);
+  assert_equals(UuidVariant.RFC_9562, v5Example.variant);
+  assert_true(v5Example.timestampMillis() == null);
+
+  Uuid v5Python = Uuid.v5(Uuid.NAMESPACE_DNS, "python.org");
+  assert_equals("886313e1-3b8a-5372-9b90-0c9aee199e5d", v5Python.toString());
+
+  Uuid v5Url = Uuid.v5(Uuid.NAMESPACE_URL, "https://marlang.dev");
+  assert_equals("19f210c0-34b3-5ec5-93da-a6df5fc9ab8a", v5Url.toString());
+  assert_equals(v5Url, Uuid.v5(Uuid.NAMESPACE_URL, "https://marlang.dev"));
+}
+
+void test_uuid_v4_and_v7_monotonicity_and_timestamp() {
+  Uuid a = Uuid.v4();
+  Uuid b = Uuid.v4();
+  assert_equals(UuidVersion.V4, a.version);
+  assert_equals(UuidVariant.RFC_9562, a.variant);
+  assert_not_equals(a, b);
+  assert_equals(36ul, a.toString().length);
+  assert_equals(32ul, a.toSimpleString().length);
+
+  // UUIDv7 explicit timestamp
+  long ts = 1767225600123l; // 2026-01-01T00:00:00.123Z
+  Uuid t1 = Uuid.v7AtMillis(ts);
+  Uuid t2 = Uuid.v7AtMillis(ts + 5l);
+  assert_equals(UuidVersion.V7, t1.version);
+  assert_equals(UuidVariant.RFC_9562, t1.variant);
+  assert_equals(ts, t1.timestampMillis()!);
+  assert_true(t1.compareTo(t2) < 0);
+
+  // Monotonicity across 64 rapid calls in same millisecond
+  Uuid prev = Uuid.v7();
+  for (int i = 0; i < 64; i++) {
+    Uuid cur = Uuid.v7();
+    assert_equals(UuidVersion.V7, cur.version);
+    assert_equals(UuidVariant.RFC_9562, cur.variant);
+    assert_true(prev.compareTo(cur) < 0);
+    prev = cur;
+  }
+}
+
+void test_uuid_parsing_bytes_and_collections() {
+  Uuid orig = Uuid.parse("2ED6657D-E927-568B-95E1-2665A8AEA6A2");
+  assert_equals("2ed6657d-e927-568b-95e1-2665a8aea6a2", orig.toString());
+  assert_equals("2ED6657D-E927-568B-95E1-2665A8AEA6A2", orig.toUpperString());
+  assert_equals("2ed6657de927568b95e12665a8aea6a2", orig.toSimpleString());
+  assert_equals("urn:uuid:2ed6657d-e927-568b-95e1-2665a8aea6a2", orig.toUrn());
+
+  // Alternative accepted parse formats
+  assert_equals(orig, Uuid.parse("2ed6657de927568b95e12665a8aea6a2"));
+  assert_equals(orig, Uuid.parse("{2ed6657d-e927-568b-95e1-2665a8aea6a2}"));
+  assert_equals(orig, Uuid.parse("urn:uuid:2ed6657d-e927-568b-95e1-2665a8aea6a2"));
+  assert_equals(orig, Uuid.parse("  2ed6657d-e927-568b-95e1-2665a8aea6a2  "));
+
+  // Invalid inputs
+  assert_true(Uuid.tryParse("").isEmpty);
+  assert_true(Uuid.tryParse("not-a-uuid").isEmpty);
+  assert_true(Uuid.tryParse("2ed6657d-e927-568b-95e1-2665a8aea6aZ").isEmpty);
+  assert_true(Uuid.tryParse("2ed6657d_e927_568b_95e1_2665a8aea6a2").isEmpty);
+  assert_throws<IllegalArgumentException>(() -> { Uuid.parse("invalid"); });
+
+  // Byte round-trip
+  ubyte[] raw = orig.toBytes();
+  assert_equals(16ul, raw.length);
+  assert_equals(orig, Uuid.fromBytes(raw));
+  assert_throws<IllegalArgumentException>(() -> { Uuid.fromBytes(new ubyte[15]); });
+
+  // HashMap + TreeSet integration (Hashable + Comparable)
+  HashMap<Uuid, string> map = new HashMap<Uuid, string>();
+  map.put(orig, "example");
+  map.put(Uuid.NIL, "nil");
+  assert_equals("example", map[orig]);
+  assert_equals("nil", map[Uuid.NIL]);
+
+  TreeSet<Uuid> sorted = new TreeSet<Uuid>();
+  sorted.add(Uuid.MAX);
+  sorted.add(orig);
+  sorted.add(Uuid.NIL);
+  assert_equals(Uuid.NIL, sorted.first());
+  assert_equals(Uuid.MAX, sorted.last());
+}
+
+int main() {
+  test_uuid_constants_and_v5_official_vectors();
+  test_uuid_v4_and_v7_monotonicity_and_timestamp();
+  test_uuid_parsing_bytes_and_collections();
+  stdout.println("ALL uuid tests passed!");
+  return 0;
+}

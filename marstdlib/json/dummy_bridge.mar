@@ -1,0 +1,466 @@
+import parent json;
+
+// ==================== JsonValue <-> dummy Bridge ====================
+
+private void json_set_dummy_field(dummy dst, string key, JsonValue val) {
+  if (val == null || val.isNull) {
+    dst.forceSet(key, null);
+    return;
+  }
+  switch (val.kind) {
+    case NULL:
+      dst.forceSet(key, null);
+      break;
+    case BOOL:
+      dst.forceSet(key, val.asBool());
+      break;
+    case INT:
+      dst.forceSet(key, val.asLong());
+      break;
+    case FLOAT:
+      dst.forceSet(key, val.asDouble());
+      break;
+    case STRING:
+      dst.forceSet(key, val.asString());
+      break;
+    case OBJECT:
+      dst.forceSet(key, json_to_dummy(val));
+      break;
+    case ARRAY: {
+      ArrayList<JsonValue> arr = val.asArray();
+      ulong n = arr.size();
+      if (n == 0ul) {
+        dst.forceSet(key, new JsonValue[0]);
+        break;
+      }
+      boolean allStr = true;
+      boolean allInt = true;
+      boolean allNum = true;
+      boolean allBool = true;
+      boolean allObj = true;
+      for (var item : arr) {
+        if (!item.isString) allStr = false;
+        if (!item.isInt) allInt = false;
+        if (!item.isNumber) allNum = false;
+        if (!item.isBool) allBool = false;
+        if (!item.isObject) allObj = false;
+      }
+      if (allStr) {
+        string[] out = new string[n];
+        for (var i, var item : arr) out[i] = item.asString();
+        dst.forceSet(key, out);
+      } else if (allInt) {
+        long[] out = new long[n];
+        for (var i, var item : arr) out[i] = item.asLong();
+        dst.forceSet(key, out);
+      } else if (allNum) {
+        double[] out = new double[n];
+        for (var i, var item : arr) out[i] = item.asDouble();
+        dst.forceSet(key, out);
+      } else if (allBool) {
+        boolean[] out = new boolean[n];
+        for (var i, var item : arr) out[i] = item.asBool();
+        dst.forceSet(key, out);
+      } else if (allObj) {
+        dummy[] out = new dummy[n];
+        for (var i, var item : arr) out[i] = json_to_dummy(item);
+        dst.forceSet(key, out);
+      } else {
+        dst.forceSet(key, arr.toArray());
+      }
+      break;
+    }
+  }
+}
+
+/**
+ * Converts a `JsonValue` object into a dynamic `dummy` whose fields hold native
+ * Mar types (`string`, `long`, `double`, `boolean`, `null`, nested `dummy`, and
+ * homogeneous slices `string[]`/`long[]`/`double[]`/`boolean[]`/`dummy[]`).
+ *
+ * @throws JsonException If `value` is `null` or not a JSON object.
+ */
+public dummy json_to_dummy(JsonValue value) {
+  if (value == null || !value.isObject) {
+    throw new JsonException("json_to_dummy requires a JSON object (use json_parse / JSON.parseTree for scalar or array roots)");
+  }
+  dummy d = {};
+  for (var entry : value.asObject()) {
+    json_set_dummy_field(d, entry.key, entry.value);
+  }
+  return d;
+}
+
+private JsonValue json_convert_dummy_field(dummy d, string key, ValueHashSet<object> active) {
+  string t = d.typeOf(key);
+  if (t == "null") return JsonValue.nullValue();
+  if (t == "boolean") return JsonValue.ofBool((boolean) d.get(key));
+  if (t == "byte" || t == "short" || t == "int" || t == "long"
+      || t == "ubyte" || t == "ushort" || t == "uint" || t == "ulong") {
+    return JsonValue.ofInt((long) d.get(key));
+  }
+  if (t == "half" || t == "float" || t == "double" || t == "decimal") {
+    return JsonValue.ofDouble((double) d.get(key));
+  }
+  if (t == "char") {
+    char c = (char) d.get(key);
+    return JsonValue.ofString("\{c}");
+  }
+  if (t == "string") return JsonValue.ofString((string) d.get(key));
+
+  // Optional scalar types (from static dummies)
+  if (t == "string?") {
+    string? v = (string?) d.get(key);
+    return v != null ? JsonValue.ofString(v!) : JsonValue.nullValue();
+  }
+  if (t == "boolean?") {
+    boolean? v = (boolean?) d.get(key);
+    return v != null ? JsonValue.ofBool(v!) : JsonValue.nullValue();
+  }
+  if (t == "int?") {
+    int? v = (int?) d.get(key);
+    return v != null ? JsonValue.ofInt(v!) : JsonValue.nullValue();
+  }
+  if (t == "long?") {
+    long? v = (long?) d.get(key);
+    return v != null ? JsonValue.ofInt(v!) : JsonValue.nullValue();
+  }
+  if (t == "double?") {
+    double? v = (double?) d.get(key);
+    return v != null ? JsonValue.ofDouble(v!) : JsonValue.nullValue();
+  }
+  if (t == "float?") {
+    float? v = (float?) d.get(key);
+    return v != null ? JsonValue.ofDouble((double) v!) : JsonValue.nullValue();
+  }
+
+  // Homogeneous native slices
+  if (t == "string[]") {
+    string[] arr = (string[]) d.get(key);
+    JsonValue out = JsonValue.emptyArray();
+    for (var s : arr) out.add(s);
+    return out;
+  }
+  if (t == "long[]") {
+    long[] arr = (long[]) d.get(key);
+    JsonValue out = JsonValue.emptyArray();
+    for (var n : arr) out.add(n);
+    return out;
+  }
+  if (t == "int[]") {
+    int[] arr = (int[]) d.get(key);
+    JsonValue out = JsonValue.emptyArray();
+    for (var n : arr) out.add(n);
+    return out;
+  }
+  if (t == "double[]") {
+    double[] arr = (double[]) d.get(key);
+    JsonValue out = JsonValue.emptyArray();
+    for (var x : arr) out.add(x);
+    return out;
+  }
+  if (t == "float[]") {
+    float[] arr = (float[]) d.get(key);
+    JsonValue out = JsonValue.emptyArray();
+    for (var x : arr) out.add((double) x);
+    return out;
+  }
+  if (t == "boolean[]") {
+    boolean[] arr = (boolean[]) d.get(key);
+    JsonValue out = JsonValue.emptyArray();
+    for (var b : arr) out.add(b);
+    return out;
+  }
+  if (t == "dummy[]") {
+    dummy[] arr = (dummy[]) d.get(key);
+    JsonValue out = JsonValue.emptyArray();
+    for (var item : arr) out.add(json_from_dummy_guarded(item, active));
+    return out;
+  }
+  if (t == "JsonValue[]") {
+    JsonValue[] arr = (JsonValue[]) d.get(key);
+    JsonValue out = JsonValue.emptyArray();
+    for (var item : arr) out.add(item);
+    return out;
+  }
+  if (t == "dummy") {
+    dummy sub = (dummy) d.get(key);
+    return json_from_dummy_guarded(sub, active);
+  }
+  if (t == "JsonValue") {
+    JsonValue jv = (JsonValue) d.get(key);
+    return jv != null ? jv : JsonValue.nullValue();
+  }
+
+  // Fallback for static dummy subtypes (`User <: dummy <: object`) and arbitrary objects
+  try {
+    object obj = (object) d.get(key);
+    if (obj == null) return JsonValue.nullValue();
+    if (obj is dummy sub) return json_from_dummy_guarded(sub, active);
+    if (obj is JsonValue jv) return jv;
+    return JsonValue.ofString(obj.toString());
+  } catch (CastException ignored) {
+    throw new JsonException("Unsupported dummy field type '\{t}' for JSON serialization (field '\{key}')");
+  }
+}
+
+private JsonValue json_from_dummy_guarded(dummy value, ValueHashSet<object> active) {
+  if (value == null) {
+    return JsonValue.nullValue();
+  }
+  if (!active.add(value)) {
+    throw new JsonException("Cannot serialize cyclic dummy reference to JSON");
+  }
+  try {
+    JsonValue obj = JsonValue.emptyObject();
+    for (var key : value.fields) {
+      obj.put(key, json_convert_dummy_field(value, key, active));
+    }
+    return obj;
+  } finally {
+    active.remove(value);
+  }
+}
+
+/**
+ * Converts any dynamic or static `dummy` into a `JsonValue` object tree
+ * (throwing `JsonException` on cyclic references).
+ */
+public JsonValue json_from_dummy(dummy value) {
+  ValueHashSet<object> active = new ValueHashSet<object>(8ul);
+  return json_from_dummy_guarded(value, active);
+}
+
+// ==================== TreeCodec<JsonValue> Implementation & Static JSON Facade ====================
+
+/**
+ * Configurable `TreeCodec<JsonValue>` implementation supporting both typed
+ * `JsonValue` trees and JS-like dynamic/static `dummy` round-tripping.
+ *
+ * @since 0.1.7
+ */
+public class JsonCodec implements TreeCodec<JsonValue> {
+  private JsonParseOptions parseOpts;
+  private ulong prettyIndent;
+
+  public JsonCodec() {
+    this(JsonParseOptions.strict(), 2ul);
+  }
+
+  public JsonCodec(JsonParseOptions options) {
+    this(options, 2ul);
+  }
+
+  public JsonCodec(JsonParseOptions options, ulong prettyIndent) {
+    this.parseOpts = options;
+    this.prettyIndent = prettyIndent == 0ul ? 2ul : prettyIndent;
+  }
+
+  @Override
+  public string formatName() {
+    return "json";
+  }
+
+  @Override
+  public dummy parse(string text) {
+    return json_to_dummy(json_parse(text, parseOpts));
+  }
+
+  @Override
+  public JsonValue parseTree(string text) {
+    return json_parse(text, parseOpts);
+  }
+
+  @Override
+  public Maybe<JsonValue> tryParseTree(string text) {
+    try {
+      return some(json_parse(text, parseOpts));
+    } catch (JsonException ignored) {
+      return Maybe<JsonValue>.none();
+    }
+  }
+
+  @Override
+  public dummy parse(TextSource source) {
+    return json_to_dummy(json_parse(source, parseOpts));
+  }
+
+  @Override
+  public JsonValue parseTree(TextSource source) {
+    return json_parse(source, parseOpts);
+  }
+
+  @Override
+  public Maybe<JsonValue> tryParseTree(TextSource source) {
+    try {
+      return some(json_parse(source, parseOpts));
+    } catch (JsonException ignored) {
+      return Maybe<JsonValue>.none();
+    }
+  }
+
+  @Override
+  public string stringify(dummy value) {
+    return json_stringify(json_from_dummy(value));
+  }
+
+  @Override
+  public string stringifyTree(JsonValue tree) {
+    return json_stringify(tree);
+  }
+
+  @Override
+  public string stringifyPretty(dummy value) {
+    return json_stringify_pretty(json_from_dummy(value), prettyIndent);
+  }
+
+  @Override
+  public string stringifyTreePretty(JsonValue tree) {
+    return json_stringify_pretty(tree, prettyIndent);
+  }
+
+  @Override
+  public dummy toDummy(JsonValue tree) {
+    return json_to_dummy(tree);
+  }
+
+  @Override
+  public JsonValue fromDummy(dummy value) {
+    return json_from_dummy(value);
+  }
+}
+
+private const JsonCodec DEFAULT_JSON_CODEC = new JsonCodec();
+
+/**
+ * Static JS-like convenience facade (`JSON.parse(str)`, `JSON.stringify(obj)`)
+ * backed by Mar dynamic/static `dummy` values and `JsonValue` trees.
+ *
+ * @since 0.1.7
+ */
+public class JSON {
+  /** Returns the shared default strict RFC 8259 `JsonCodec` (`TreeCodec<JsonValue>`). */
+  public static JsonCodec codec() {
+    return DEFAULT_JSON_CODEC;
+  }
+
+  /** Parses a JSON object string directly into a dynamic `dummy`. */
+  public static dummy parse(string text) {
+    return DEFAULT_JSON_CODEC.parse(text);
+  }
+
+  /** Parses a JSON object string using custom `JsonParseOptions` into a dynamic `dummy`. */
+  public static dummy parse(string text, JsonParseOptions options) {
+    return json_to_dummy(json_parse(text, options));
+  }
+
+  /** Parses a root JSON array of objects directly into `dummy[]`. */
+  public static dummy[] parseArray(string text) {
+    return parseArray(text, JsonParseOptions.strict());
+  }
+
+  /** Parses a root JSON array of objects with custom options into `dummy[]`. */
+  public static dummy[] parseArray(string text, JsonParseOptions options) {
+    JsonValue root = json_parse(text, options);
+    if (!root.isArray) {
+      throw new JsonException("JSON.parseArray requires a JSON array at the root");
+    }
+    ArrayList<JsonValue> items = root.asArray();
+    dummy[] out = new dummy[items.size()];
+    for (var i, var item : items) {
+      out[i] = json_to_dummy(item);
+    }
+    return out;
+  }
+
+  /** Parses any JSON value (scalar, array, or object) into a `JsonValue` tree. */
+  public static JsonValue parseTree(string text) {
+    return json_parse(text);
+  }
+
+  public static JsonValue parseTree(string text, JsonParseOptions options) {
+    return json_parse(text, options);
+  }
+
+  public static Maybe<JsonValue> tryParseTree(string text) {
+    return json_try_parse(text);
+  }
+
+  /** Incrementally parses a JSON object from a `TextSource` (`mario.Reader`) into a dynamic `dummy`. */
+  public static dummy parse(TextSource source) {
+    return DEFAULT_JSON_CODEC.parse(source);
+  }
+
+  public static dummy parse(TextSource source, JsonParseOptions options) {
+    return json_to_dummy(json_parse(source, options));
+  }
+
+  /** Incrementally parses a root JSON array of objects from a `TextSource` into `dummy[]`. */
+  public static dummy[] parseArray(TextSource source) {
+    return parseArray(source, JsonParseOptions.strict());
+  }
+
+  public static dummy[] parseArray(TextSource source, JsonParseOptions options) {
+    JsonValue root = json_parse(source, options);
+    if (!root.isArray) {
+      throw new JsonException("JSON.parseArray requires a JSON array at the root");
+    }
+    ArrayList<JsonValue> items = root.asArray();
+    dummy[] out = new dummy[items.size()];
+    for (var i, var item : items) {
+      out[i] = json_to_dummy(item);
+    }
+    return out;
+  }
+
+  /** Incrementally parses any JSON value from a `TextSource` (`mario.Reader`) into a `JsonValue` tree. */
+  public static JsonValue parseTree(TextSource source) {
+    return json_parse(source);
+  }
+
+  public static JsonValue parseTree(TextSource source, JsonParseOptions options) {
+    return json_parse(source, options);
+  }
+
+  public static Maybe<JsonValue> tryParseTree(TextSource source) {
+    return json_try_parse(source);
+  }
+
+  /** Serializes a dynamic or static `dummy` into compact RFC 8259 JSON. */
+  public static string stringify(dummy value) {
+    return json_stringify(json_from_dummy(value));
+  }
+
+  /** Serializes a `JsonValue` tree into compact RFC 8259 JSON. */
+  public static string stringify(JsonValue value) {
+    return json_stringify(value);
+  }
+
+  /** Serializes a dynamic or static `dummy` into pretty-printed JSON (2 spaces). */
+  public static string stringifyPretty(dummy value) {
+    return json_stringify_pretty(json_from_dummy(value), 2ul);
+  }
+
+  /** Serializes a dynamic or static `dummy` into pretty-printed JSON (`indentSpaces`). */
+  public static string stringifyPretty(dummy value, ulong indentSpaces) {
+    return json_stringify_pretty(json_from_dummy(value), indentSpaces);
+  }
+
+  /** Serializes a `JsonValue` tree into pretty-printed JSON (2 spaces). */
+  public static string stringifyPretty(JsonValue value) {
+    return json_stringify_pretty(value, 2ul);
+  }
+
+  /** Serializes a `JsonValue` tree into pretty-printed JSON (`indentSpaces`). */
+  public static string stringifyPretty(JsonValue value, ulong indentSpaces) {
+    return json_stringify_pretty(value, indentSpaces);
+  }
+
+  public static dummy toDummy(JsonValue value) {
+    return json_to_dummy(value);
+  }
+
+  public static JsonValue fromDummy(dummy value) {
+    return json_from_dummy(value);
+  }
+}

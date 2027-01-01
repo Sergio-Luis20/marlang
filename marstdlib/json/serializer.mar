@@ -1,0 +1,151 @@
+import parent json;
+
+private const ubyte[16] JSON_HEX = {
+  (ubyte) '0', (ubyte) '1', (ubyte) '2', (ubyte) '3',
+  (ubyte) '4', (ubyte) '5', (ubyte) '6', (ubyte) '7',
+  (ubyte) '8', (ubyte) '9', (ubyte) 'a', (ubyte) 'b',
+  (ubyte) 'c', (ubyte) 'd', (ubyte) 'e', (ubyte) 'f'
+};
+
+private void json_write_escaped_string(string s, StringBuilder sb) {
+  sb.append('"');
+  const ubyte* buf = (const ubyte*) s.buffer;
+  ulong len = s.length;
+  ulong segStart = 0ul;
+  for (ulong i = 0ul; i < len; i++) {
+    ubyte b = buf[i];
+    if (b == (ubyte) '"' || b == (ubyte) '\\' || b < 0x20u8) {
+      if (i > segStart) {
+        sb.appendBytes(buf, segStart, i - segStart);
+      }
+      if (b == (ubyte) '"') {
+        sb.append("\\\"");
+      } else if (b == (ubyte) '\\') {
+        sb.append("\\\\");
+      } else if (b == 8u8) {
+        sb.append("\\b");
+      } else if (b == 12u8) {
+        sb.append("\\f");
+      } else if (b == 10u8) {
+        sb.append("\\n");
+      } else if (b == 13u8) {
+        sb.append("\\r");
+      } else if (b == 9u8) {
+        sb.append("\\t");
+      } else {
+        sb.append("\\u00");
+        sb.append((char) JSON_HEX[(b >> 4u8) & 0x0Fu8]);
+        sb.append((char) JSON_HEX[b & 0x0Fu8]);
+      }
+      segStart = i + 1ul;
+    }
+  }
+  if (len > segStart) {
+    sb.appendBytes(buf, segStart, len - segStart);
+  }
+  sb.append('"');
+}
+
+private void json_append_value(JsonValue value, StringBuilder sb, ulong indentStep, ulong depth) {
+  if (value == null || value.isNull) {
+    sb.append("null");
+    return;
+  }
+  switch (value.kind) {
+    case NULL:
+      sb.append("null");
+      break;
+    case BOOL:
+      sb.append(value.asBool() ? "true" : "false");
+      break;
+    case INT:
+      sb.append("\{value.asLong()}");
+      break;
+    case FLOAT: {
+      double dv = value.asDouble();
+      if (!double.isFinite(dv)) {
+        throw new JsonException("Cannot serialize non-finite IEEE 754 float to JSON");
+      }
+      sb.append("\{dv}");
+      break;
+    }
+    case STRING:
+      json_write_escaped_string(value.asString(), sb);
+      break;
+    case ARRAY: {
+      ArrayList<JsonValue> arr = value.asArray();
+      if (arr.isEmpty()) {
+        sb.append("[]");
+        break;
+      }
+      sb.append('[');
+      for (var i, var item : arr) {
+        if (i > 0ul) sb.append(',');
+        if (indentStep > 0ul) {
+          sb.append('\n');
+          sb.appendRepeat(' ', (depth + 1ul) * indentStep);
+        }
+        json_append_value(item, sb, indentStep, depth + 1ul);
+      }
+      if (indentStep > 0ul) {
+        sb.append('\n');
+        sb.appendRepeat(' ', depth * indentStep);
+      }
+      sb.append(']');
+      break;
+    }
+    case OBJECT: {
+      LinkedHashMap<string, JsonValue> obj = value.asObject();
+      if (obj.isEmpty()) {
+        sb.append("{}");
+        break;
+      }
+      sb.append('{');
+      ulong idx = 0ul;
+      for (var entry : obj) {
+        if (idx > 0ul) sb.append(',');
+        if (indentStep > 0ul) {
+          sb.append('\n');
+          sb.appendRepeat(' ', (depth + 1ul) * indentStep);
+        }
+        json_write_escaped_string(entry.key, sb);
+        sb.append(indentStep > 0ul ? ": " : ":");
+        json_append_value(entry.value, sb, indentStep, depth + 1ul);
+        idx++;
+      }
+      if (indentStep > 0ul) {
+        sb.append('\n');
+        sb.appendRepeat(' ', depth * indentStep);
+      }
+      sb.append('}');
+      break;
+    }
+  }
+}
+
+/** Serializes `value` to a compact RFC 8259 JSON string. */
+public string json_stringify(JsonValue value) {
+  StringBuilder sb = new StringBuilder(64ul);
+  json_append_value(value, sb, 0ul, 0ul);
+  return sb.toString();
+}
+
+/** Serializes `value` to a pretty-printed JSON string with `indentSpaces` indentation. */
+public string json_stringify_pretty(JsonValue value, ulong indentSpaces) {
+  StringBuilder sb = new StringBuilder(128ul);
+  json_append_value(value, sb, indentSpaces == 0ul ? 2ul : indentSpaces, 0ul);
+  return sb.toString();
+}
+
+/** Serializes `value` to a pretty-printed JSON string with 2-space indentation. */
+public string json_stringify_pretty(JsonValue value) {
+  return json_stringify_pretty(value, 2ul);
+}
+
+/** Writes compact JSON representation of `value` directly to `sink`. */
+public void json_write(JsonValue value, TextSink sink) {
+  if (sink == null) {
+    throw new NullPointerException("sink must not be null.");
+  }
+  sink.print(json_stringify(value));
+}

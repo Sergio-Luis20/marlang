@@ -1,0 +1,35 @@
+import parent json;
+
+/**
+ * Thrown when JSON parsing or strict RFC 8259 serialization fails.
+ *
+ * @since 0.1.7
+ */
+public class JsonException extends Exception {
+  private ulong lineVal;
+  private ulong columnVal;
+  private ulong offsetVal;
+
+  /** 1-based line number where the error occurred (`0` if non-positional). */
+  public ulong line => lineVal;
+
+  /** 1-based column number where the error occurred (`0` if non-positional). */
+  public ulong column => columnVal;
+
+  /** 0-based byte offset in the source text (`0` if non-positional). */
+  public ulong offset => offsetVal;
+
+  public JsonException(string message) {
+    super(message);
+    this.lineVal = 0ul;
+    this.columnVal = 0ul;
+    this.offsetVal = 0ul;
+  }
+
+  public JsonException(string message, ulong line, ulong column, ulong offset) {
+    super("\{message} (at line \{line}, column \{column})");
+    this.lineVal = line;
+    this.columnVal = column;
+    this.offsetVal = offset;
+  }
+}

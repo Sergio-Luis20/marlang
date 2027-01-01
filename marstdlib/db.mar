@@ -1,0 +1,19 @@
+/**module
+ * Pure database access contracts (`db`) inspired by JDBC, idiomatically adapted
+ * for Mar (0-based column/parameter indices, `Closeable` RAII, optionals `T?` for
+ * SQL `NULL`, `SqlValue`, `BigDec`, `time`, and `Uuid`).
+ *
+ * This module defines **only** the shared interfaces, value types, exception
+ * hierarchy, and `DriverManager` registry — concrete database drivers (SQLite,
+ * PostgreSQL, MySQL, etc.) live in external `.marlib` packages.
+ *
+ * @since 0.1.7
+ */
+
+import collections;
+import math;
+import strings;
+import time;
+import uuid;
+
+import child db.*;

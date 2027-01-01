@@ -1,0 +1,263 @@
+import collections;
+import db;
+import mario;
+import math;
+import strings;
+import testing;
+import time;
+import uuid;
+
+// ==================== Test-Only In-Memory Mock Driver (proving pure db contracts) ====================
+
+class MockRow {
+  public SqlValue[] cols;
+  public MockRow(SqlValue[] cols) { this.cols = cols; }
+}
+
+class MockResultSet implements ResultSet {
+  private ColumnMeta[] metas;
+  private ArrayList<MockRow> rows;
+  private long cursor;
+  private boolean closed;
+
+  public MockResultSet(ColumnMeta[] metas, ArrayList<MockRow> rows) {
+    this.metas = metas;
+    this.rows = rows;
+    this.cursor = -1l;
+    this.closed = false;
+  }
+
+  private MockRow currentRow() {
+    if (closed) throw new SqlException("ResultSet is closed");
+    if (cursor < 0l || (ulong) cursor >= rows.size()) {
+      throw new SqlException("ResultSet cursor not positioned on a valid row");
+    }
+    return rows[(ulong) cursor];
+  }
+
+  @Override public boolean next() {
+    if (closed) return false;
+    cursor++;
+    return (ulong) cursor < rows.size();
+  }
+
+  @Override public ulong columnCount() { return metas.length; }
+  @Override public ColumnMeta columnMeta(ulong index) { return metas[index]; }
+
+  @Override public ulong? findColumn(string name) {
+    for (var i, var m : metas) {
+      if (equals_ignore_case_ascii(m.label, name) || equals_ignore_case_ascii(m.name, name)) {
+        return i;
+      }
+    }
+    return null;
+  }
+
+  @Override public boolean isNull(ulong index) { return currentRow().cols[index].isNull; }
+  @Override public SqlValue getValue(ulong index) { return currentRow().cols[index]; }
+  @Override public boolean? getBool(ulong index) { return getValue(index).asBool(); }
+  @Override public int? getInt(ulong index) { return getValue(index).asInt(); }
+  @Override public long? getLong(ulong index) { return getValue(index).asLong(); }
+  @Override public double? getDouble(ulong index) { return getValue(index).asDouble(); }
+  @Override public BigDec getDecimal(ulong index) { return getValue(index).asDecimal(); }
+  @Override public string? getString(ulong index) { return getValue(index).asString(); }
+  @Override public ubyte[]? getBytes(ulong index) { return getValue(index).asBytes(); }
+  @Override public SystemTime? getTimestamp(ulong index) { return getValue(index).asTimestamp(); }
+  @Override public Date? getDate(ulong index) { return getValue(index).asDate(); }
+  @Override public LocalTime? getTime(ulong index) { return getValue(index).asTime(); }
+  @Override public DateTime? getDateTime(ulong index) { return getValue(index).asDateTime(); }
+  @Override public Uuid? getUuid(ulong index) { return getValue(index).asUuid(); }
+  @Override public void close() { closed = true; }
+}
+
+class MockTransaction implements Transaction {
+  private MockConnection owner;
+  private IsolationLevel iso;
+  private boolean active;
+  private ulong snapshotSize;
+
+  public MockTransaction(MockConnection owner, IsolationLevel iso) {
+    this.owner = owner;
+    this.iso = iso;
+    this.active = true;
+    this.snapshotSize = owner.store.size();
+  }
+
+  @Override public IsolationLevel isolationLevel() { return iso; }
+  @Override public boolean isActive() { return active; }
+
+  @Override public void commit() {
+    if (!active) throw new SqlException("Transaction is no longer active");
+    active = false;
+  }
+
+  @Override public void rollback() {
+    if (!active) return;
+    while (owner.store.size() > snapshotSize) {
+      owner.store.removeLast();
+    }
+    active = false;
+  }
+
+  @Override public void savepoint(string name) {}
+  @Override public void rollbackTo(string name) {}
+  @Override public void releaseSavepoint(string name) {}
+
+  @Override public void close() {
+    if (active) {
+      rollback();
+    }
+  }
+}
+
+class MockPreparedStatement implements PreparedStatement {
+  private MockConnection conn;
+  private string sqlText;
+  private HashMap<ulong, SqlValue> bindings;
+  private long? lastId;
+
+  public MockPreparedStatement(MockConnection conn, string sqlText) {
+    this.conn = conn;
+    this.sqlText = sqlText;
+    this.bindings = new HashMap<ulong, SqlValue>();
+    this.lastId = null;
+  }
+
+  @Override public string sql() { return sqlText; }
+  @Override public ulong parameterCount() { return bindings.size(); }
+  @Override public void bindNull(ulong index) { bindings.put(index, SqlValue.nullValue()); }
+  @Override public void bindBool(ulong index, boolean value) { bindings.put(index, SqlValue.ofBool(value)); }
+  @Override public void bindInt(ulong index, int value) { bindings.put(index, SqlValue.ofInt(value)); }
+  @Override public void bindLong(ulong index, long value) { bindings.put(index, SqlValue.ofLong(value)); }
+  @Override public void bindDouble(ulong index, double value) { bindings.put(index, SqlValue.ofDouble(value)); }
+  @Override public void bindDecimal(ulong index, BigDec value) { bindings.put(index, SqlValue.ofDecimal(value)); }
+  @Override public void bindString(ulong index, string value) { bindings.put(index, SqlValue.ofString(value)); }
+  @Override public void bindBytes(ulong index, Slice<const ubyte> value) { bindings.put(index, SqlValue.ofBytes(value)); }
+  @Override public void bindTimestamp(ulong index, SystemTime value) { bindings.put(index, SqlValue.ofTimestamp(value)); }
+  @Override public void bindDate(ulong index, Date value) { bindings.put(index, SqlValue.ofDate(value)); }
+  @Override public void bindTime(ulong index, LocalTime value) { bindings.put(index, SqlValue.ofTime(value)); }
+  @Override public void bindDateTime(ulong index, DateTime value) { bindings.put(index, SqlValue.ofDateTime(value)); }
+  @Override public void bindUuid(ulong index, Uuid value) { bindings.put(index, SqlValue.ofUuid(value)); }
+  @Override public void clearBindings() { bindings.clear(); }
+  @Override public long? lastInsertId() { return lastId; }
+
+  @Override public ulong execute() {
+    if (starts_with(sqlText, "INSERT")) {
+      SqlValue id = bindings.getOrDefault(0ul, SqlValue.nullValue());
+      SqlValue name = bindings.getOrDefault(1ul, SqlValue.nullValue());
+      SqlValue note = bindings.getOrDefault(2ul, SqlValue.nullValue());
+      conn.store.add(new MockRow((SqlValue[]) { id, name, note }));
+      lastId = (long) conn.store.size();
+      return 1ul;
+    }
+    return 0ul;
+  }
+
+  @Override public ResultSet query() {
+    ColumnMeta[] metas = (ColumnMeta[]) {
+      ColumnMeta(0ul, "id", "id", SqlType.UUID, "UUID", false),
+      ColumnMeta(1ul, "name", "user_name", SqlType.TEXT, "TEXT", false),
+      ColumnMeta(2ul, "note", "note", SqlType.TEXT, "TEXT", true)
+    };
+    return new MockResultSet(metas, conn.store);
+  }
+
+  @Override public void close() {}
+}
+
+class MockConnection implements Connection {
+  internal ArrayList<MockRow> store;
+  private boolean closed;
+
+  public MockConnection() {
+    this.store = new ArrayList<MockRow>(4ul);
+    this.closed = false;
+  }
+
+  @Override public boolean isClosed() { return closed; }
+  @Override public boolean isValid(Duration timeout) { return !closed; }
+  @Override public PreparedStatement prepare(string sql) { return new MockPreparedStatement(this, sql); }
+  @Override public Transaction beginTransaction() { return beginTransaction(IsolationLevel.DEFAULT); }
+  @Override public Transaction beginTransaction(IsolationLevel level) { return new MockTransaction(this, level); }
+  @Override public void close() { closed = true; }
+}
+
+class MockDriver implements Driver {
+  @Override public string name() { return "mock-mem"; }
+  @Override public string version() { return "1.0.0"; }
+  @Override public boolean acceptsUrl(string url) { return starts_with(url, "mock://"); }
+  @Override public Connection connect(ConnectionConfig config) { return new MockConnection(); }
+}
+
+void test_db_contracts_driver_manager_and_transactions() {
+  MockDriver drv = new MockDriver();
+  DriverManager.registerDriver(drv);
+  try {
+    assert_true(DriverManager.findDriver("mock://local").isPresent);
+    assert_throws<SqlException>(() -> { DriverManager.connect("unknown://host"); });
+
+    Uuid id1 = Uuid.v7();
+    Uuid id2 = Uuid.v7();
+
+    try (Connection conn = DriverManager.connect("mock://local")) {
+      assert_false(conn.isClosed());
+      assert_true(conn.isValid(Duration.ofSeconds(1l)));
+
+      // Parameterized execute via SqlValue[]
+      ulong n = conn.execute("INSERT INTO users VALUES (?, ?, ?)", (SqlValue[]) {
+        SqlValue.ofUuid(id1),
+        SqlValue.ofString("Alice"),
+        SqlValue.nullValue()
+      });
+      assert_equals(1ul, n);
+
+      // Transaction commit via inTransaction(...)
+      ulong inserted = conn.inTransaction<ulong>(IsolationLevel.SERIALIZABLE, (Transaction tx) -> {
+        assert_equals(IsolationLevel.SERIALIZABLE, tx.isolationLevel());
+        return conn.execute("INSERT INTO users VALUES (?, ?, ?)", (SqlValue[]) {
+          SqlValue.ofUuid(id2),
+          SqlValue.ofString("Bob"),
+          SqlValue.ofString("vip")
+        });
+      });
+      assert_equals(1ul, inserted);
+
+      // Uncommitted transaction rolls back automatically on RAII close()
+      try (Transaction tx = conn.beginTransaction()) {
+        conn.execute("INSERT INTO users VALUES (?, ?, ?)", (SqlValue[]) {
+          SqlValue.ofUuid(Uuid.v4()),
+          SqlValue.ofString("Ghost"),
+          SqlValue.nullValue()
+        });
+      }
+
+      // Query & typed/named ResultSet getters including SQL NULL -> optionals
+      try (PreparedStatement ps = conn.prepare("SELECT id, name AS user_name, note FROM users")) {
+        try (ResultSet rs = ps.query()) {
+          assert_equals(3ul, rs.columnCount());
+          assert_true(rs.next());
+          assert_equals(id1, rs.getUuid(0ul)!);
+          assert_equals("Alice", rs.getString("user_name")!);
+          assert_true(rs.isNull("note"));
+          assert_true(rs.getString("note") == null);
+
+          assert_true(rs.next());
+          assert_equals(id2, rs.getUuid("id")!);
+          assert_equals("Bob", rs.getString(1ul)!);
+          assert_equals("vip", rs.getString("note")!);
+
+          // Rolled-back "Ghost" row must not exist
+          assert_false(rs.next());
+        }
+      }
+    }
+  } finally {
+    DriverManager.unregisterDriver(drv);
+  }
+}
+
+int main() {
+  test_db_contracts_driver_manager_and_transactions();
+  stdout.println("ALL db contract tests passed!");
+  return 0;
+}

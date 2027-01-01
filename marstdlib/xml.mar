@@ -1,0 +1,19 @@
+/**module
+ * Basic, XXE-safe XML 1.0 DOM parser and serializer (`xml`) for Mar.
+ *
+ * Security & scope:
+ * - **XXE-immune by design:** `<!DOCTYPE ...>` and `<!ENTITY ...>` declarations are
+ *   explicitly rejected; XSD/XSLT are out of scope;
+ * - Supports XML declarations (`<?xml ...?>`), elements, self-closing tags (`<tag/>`),
+ *   ordered attributes (`LinkedHashMap`), basic namespace prefixes (`prefix:localName`),
+ *   text nodes, `<![CDATA[...]]>`, comments (`<!-- ... -->`), processing instructions,
+ *   predefined XML 1.0 entities (`&lt;`, `&gt;`, `&amp;`, `&quot;`, `&apos;`), and
+ *   decimal/hex numeric character references (`&#65;`, `&#x1F680;`).
+ *
+ * @since 0.1.7
+ */
+
+import collections;
+import strings;
+
+import child xml.*;
