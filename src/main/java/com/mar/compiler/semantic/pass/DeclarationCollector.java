@@ -2043,6 +2043,14 @@ public final class DeclarationCollector {
                 }
                 yield stmtUsesContextualField(fs.body(), false);
             }
+            case ForEachStatement fe -> {
+                if (exprUsesContextualField(fe.iterable())) {
+                    yield true;
+                }
+                boolean feShadow = (fe.hasIndex() && "field".equals(fe.indexDeclarator().name().lexeme()))
+                        || "field".equals(fe.elementDeclarator().name().lexeme());
+                yield !feShadow && stmtUsesContextualField(fe.body(), false);
+            }
             case SwitchStatement ss -> {
                 if (exprUsesContextualField(ss.condition())) {
                     yield true;

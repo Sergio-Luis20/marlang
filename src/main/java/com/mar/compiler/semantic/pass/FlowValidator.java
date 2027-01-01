@@ -206,6 +206,7 @@ public final class FlowValidator {
                 case ForStatement forStmt -> isAlwaysTrue(forStmt.condition())
                         && !containsBreakTargeting(forStmt.body(), null, 0)
                         ? FlowOutcome.RETURNS : FlowOutcome.CONTINUES;
+                case ForEachStatement _ -> FlowOutcome.CONTINUES;
                 case DoWhileStatement doWhile -> {
                     FlowOutcome bodyOut = analyzeReturnsStatic(model, List.of(doWhile.body()));
                     boolean infinite = isAlwaysTrue(doWhile.condition()) && !containsBreakTargeting(doWhile.body(), null, 0);
@@ -278,6 +279,10 @@ public final class FlowValidator {
             case LabeledStatement labeled -> analyzeLabeled(labeled, emitWarnings);
             case WhileStatement whileStmt -> analyzeWhile(whileStmt, null, emitWarnings);
             case ForStatement forStmt -> analyzeFor(forStmt, null, emitWarnings);
+            case ForEachStatement fe -> {
+                analyzeStatement(fe.body(), emitWarnings);
+                yield FlowOutcome.CONTINUES;
+            }
             default -> FlowOutcome.CONTINUES;
         };
     }
@@ -503,6 +508,7 @@ public final class FlowValidator {
         Statement inner = labeled.statement();
         if (inner instanceof WhileStatement w) return analyzeWhile(w, lbl, emitWarnings);
         if (inner instanceof ForStatement f) return analyzeFor(f, lbl, emitWarnings);
+        if (inner instanceof ForEachStatement fe) { analyzeStatement(fe.body(), emitWarnings); return FlowOutcome.CONTINUES; }
         if (inner instanceof DoWhileStatement d) return analyzeDoWhile(d, lbl, emitWarnings);
         FlowOutcome out = analyzeStatement(inner, emitWarnings);
         return out == FlowOutcome.RETURNS && !containsBreakTargeting(inner, lbl, 0)
@@ -519,6 +525,9 @@ public final class FlowValidator {
         if (inner instanceof ForStatement f) {
             return isAlwaysTrue(f.condition()) && !containsBreakTargeting(f.body(), lbl, 0)
                     ? FlowOutcome.RETURNS : FlowOutcome.CONTINUES;
+        }
+        if (inner instanceof ForEachStatement) {
+            return FlowOutcome.CONTINUES;
         }
         if (inner instanceof DoWhileStatement d) {
             FlowOutcome bodyOut = analyzeReturnsStatic(model, List.of(d.body()));
@@ -583,6 +592,7 @@ public final class FlowValidator {
                     || (w.elseBody() != null && containsBreakTargeting(w.elseBody(), targetLabel, innerLoopDepth));
             case DoWhileStatement d -> containsBreakTargeting(d.body(), targetLabel, innerLoopDepth + 1);
             case ForStatement f -> containsBreakTargeting(f.body(), targetLabel, innerLoopDepth + 1);
+            case ForEachStatement fe -> containsBreakTargeting(fe.body(), targetLabel, innerLoopDepth + 1);
             case SwitchStatement sw -> sw.cases().stream().anyMatch(c ->
                     c.statements().stream().anyMatch(s -> containsBreakTargeting(s, targetLabel, innerLoopDepth + 1)));
             case TryStatement tryStmt -> containsBreakTargeting(tryStmt.tryBlock(), targetLabel, innerLoopDepth)

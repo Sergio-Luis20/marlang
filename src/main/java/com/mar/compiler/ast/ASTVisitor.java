@@ -97,6 +97,9 @@ public interface ASTVisitor<R, C> {
     R visitWhileStatement(WhileStatement whileStatement, C context);
     R visitDoWhileStatement(DoWhileStatement doWhileStatement, C context);
     R visitForStatement(ForStatement forStatement, C context);
+    default R visitForEachStatement(ForEachStatement forEachStatement, C context) {
+        throw new UnsupportedOperationException("visitForEachStatement is not implemented in " + getClass().getSimpleName());
+    }
     R visitBreakStatement(BreakStatement breakStatement, C context);
     R visitContinueStatement(ContinueStatement continueStatement, C context);
     R visitYieldStatement(YieldStatement yieldStatement, C context);

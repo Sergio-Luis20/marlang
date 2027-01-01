@@ -500,6 +500,20 @@ final class SemanticMemberResolver {
 
         // Caso 3: membros e métodos embutidos (string, slices, equals/hashCode/toString).
         ResolvedMember member = resolveBuiltInMember(baseType, memberName, autoDeref);
+        if (member != null
+                && member.kind() == MemberKind.SLICE_BUFFER
+                && baseType instanceof FixedArraySemanticType(SemanticType faElem, long _)
+                && viaConstRef
+                && !QualifiedSemanticType.isConst(faElem)) {
+            member = new ResolvedMember(
+                    MemberKind.SLICE_BUFFER,
+                    "buffer",
+                    new PointerSemanticType(new QualifiedSemanticType(faElem, true, false)),
+                    false,
+                    true,
+                    autoDeref
+            );
+        }
         if (member == null) {
             if (autoDeref && (baseType instanceof PointerSemanticType || baseType instanceof ManagedRefSemanticType)) {
                 model.diagnostics().error(
@@ -1366,6 +1380,9 @@ final class SemanticMemberResolver {
             };
         } else if (baseType instanceof FixedArraySemanticType(SemanticType elementType, long _)) {
             specific = switch (memberName) {
+                case "buffer" -> new ResolvedMember(
+                        MemberKind.SLICE_BUFFER, "buffer", new PointerSemanticType(elementType), false, true, autoDeref
+                );
                 case "length" -> new ResolvedMember(
                         MemberKind.SLICE_LENGTH, "length", PrimitiveType.ULONG, false, true, autoDeref
                 );

@@ -317,6 +317,10 @@ public final class DevirtualizationAnalyzer {
                 for (Expression u : f.updates()) collectFieldWritesInExpr(u, field, rhsOut, unsafeOut);
                 collectFieldWritesInStmt(f.body(), field, rhsOut, unsafeOut);
             }
+            case ForEachStatement fe -> {
+                collectFieldWritesInExpr(fe.iterable(), field, rhsOut, unsafeOut);
+                collectFieldWritesInStmt(fe.body(), field, rhsOut, unsafeOut);
+            }
             case SwitchStatement sw -> {
                 collectFieldWritesInExpr(sw.condition(), field, rhsOut, unsafeOut);
                 for (SwitchCase c : sw.cases()) {
@@ -600,6 +604,14 @@ public final class DevirtualizationAnalyzer {
                 collectLocalsAndMutationsInExpr(f.condition(), localInits, mutated);
                 for (Expression u : f.updates()) collectLocalsAndMutationsInExpr(u, localInits, mutated);
                 collectLocalsAndMutationsInStmt(f.body(), localInits, mutated);
+            }
+            case ForEachStatement fe -> {
+                collectLocalsAndMutationsInExpr(fe.iterable(), localInits, mutated);
+                if (fe.hasIndex()) {
+                    model.getVariableDeclaration(fe.indexDeclarator()).ifPresent(mutated::add);
+                }
+                model.getVariableDeclaration(fe.elementDeclarator()).ifPresent(mutated::add);
+                collectLocalsAndMutationsInStmt(fe.body(), localInits, mutated);
             }
             case SwitchStatement sw -> {
                 collectLocalsAndMutationsInExpr(sw.condition(), localInits, mutated);

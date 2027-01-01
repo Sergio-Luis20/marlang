@@ -148,7 +148,7 @@ final class LlvmAsyncCodegen {
 
     // ==================== Field GEP & Spill Helpers ====================
 
-    private String emitFieldGep(AsyncStateContext st, int fieldIdx, String hint, FunctionBuilder fn) {
+    String emitFieldGep(AsyncStateContext st, int fieldIdx, String hint, FunctionBuilder fn) {
         String p = fn.nextTemp(hint);
         fn.emit(p + " = getelementptr " + st.smStructName + ", ptr %sm, i32 0, i32 " + fieldIdx);
         return p;
@@ -1503,6 +1503,14 @@ final class LlvmAsyncCodegen {
                 for (Expression u : f.updates()) collectExprLocals(u, locals, twrResources);
                 collectBodyLocals(f.body(), locals, twrResources);
             }
+            case ForEachStatement fe -> {
+                collectExprLocals(fe.iterable(), locals, twrResources);
+                if (fe.hasIndex()) {
+                    model.getVariableDeclaration(fe.indexDeclarator()).ifPresent(locals::add);
+                }
+                model.getVariableDeclaration(fe.elementDeclarator()).ifPresent(locals::add);
+                collectBodyLocals(fe.body(), locals, twrResources);
+            }
             case SwitchStatement sw -> {
                 collectExprLocals(sw.condition(), locals, twrResources);
                 for (SwitchCase c : sw.cases()) {
@@ -1661,6 +1669,7 @@ final class LlvmAsyncCodegen {
             case DoWhileStatement d -> containsAwaitStmt(d.body()) || containsAwait(d.condition());
             case ForStatement f -> containsAwaitStmt(f.initializer()) || containsAwait(f.condition())
                     || f.updates().stream().anyMatch(LlvmAsyncCodegen::containsAwait) || containsAwaitStmt(f.body());
+            case ForEachStatement fe -> containsAwait(fe.iterable()) || containsAwaitStmt(fe.body());
             case SwitchStatement sw -> containsAwait(sw.condition()) || sw.cases().stream().anyMatch(c ->
                     c.expressions().stream().anyMatch(LlvmAsyncCodegen::containsAwait)
                             || c.statements().stream().anyMatch(LlvmAsyncCodegen::containsAwaitStmt));

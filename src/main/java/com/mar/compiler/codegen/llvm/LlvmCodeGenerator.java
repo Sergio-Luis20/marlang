@@ -1455,6 +1455,424 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         return LlvmValue.VOID;
     }
 
+    private String allocForEachHiddenSlot(String llvmType, SemanticType arcTypeOrNull, String hint, CodegenContext ctx) {
+        FunctionBuilder fn = ctx.fn();
+        if (ctx.isAsyncPoll()) {
+            LlvmAsyncCodegen.AsyncStateContext st = ctx.asyncState;
+            int idx = (arcTypeOrNull != null && arcGen.needsArc(arcTypeOrNull))
+                    ? st.addArcField(arcTypeOrNull, false, false)
+                    : st.addField(llvmType);
+            String fp = fn.nextTemp("sm." + hint);
+            fn.emitEntryArcInit(fp + " = getelementptr " + st.smStructName + ", ptr %sm, i32 0, i32 " + idx);
+            return fp;
+        }
+        String slot = fn.emitEntryAlloca(llvmType, hint);
+        if (arcTypeOrNull != null && arcGen.needsArc(arcTypeOrNull)) {
+            emitStore(llvmType, LlvmTypeMapper.zeroValue(arcTypeOrNull), slot, isPackedValueType(arcTypeOrNull), fn);
+            arcGen.registerSlotCleanup(slot, arcTypeOrNull, false, fn);
+        }
+        return slot;
+    }
+
+    private void releaseAndZeroForEachAsyncSlot(String slot, SemanticType arcType, CodegenContext ctx) {
+        if (!ctx.isAsyncPoll() || slot == null || arcType == null || !arcGen.needsArc(arcType)) {
+            return;
+        }
+        FunctionBuilder fn = ctx.fn();
+        if (fn.isTerminated()) {
+            return;
+        }
+        boolean packed = isPackedValueType(arcType);
+        LlvmValue oldVal = loadSlot(slot, arcType, "fe.fin.old", packed, fn);
+        emitStore(LlvmTypeMapper.map(arcType), LlvmTypeMapper.zeroValue(arcType), slot, packed, fn);
+        arcGen.emitReleaseValue(oldVal.operand(), arcType, false, fn);
+    }
+
+    private void prepareForEachUserVarSlot(VariableSymbol sym, CodegenContext ctx) {
+        if (sym == null || ctx.isAsyncPoll()) {
+            return;
+        }
+        FunctionBuilder fn = ctx.fn();
+        boolean isWeak = sym.modifiers().contains(TokenType.KW_WEAK);
+        if (model.isBoxedCaptureVariable(sym)) {
+            runtime.requireArcRuntime();
+            String cellPtrSlot = fn.emitEntryAlloca("ptr", sanitizeHint(sym.name()) + ".cell");
+            fn.emit("store ptr null, ptr " + cellPtrSlot);
+            arcGen.registerSlotCleanup(cellPtrSlot, ObjectSemanticType.INSTANCE, false, fn);
+            ctx.boxedLocalPtrSlots.put(sym, cellPtrSlot);
+            return;
+        }
+        String llvmType = LlvmTypeMapper.map(sym.type());
+        String slot = fn.emitEntryAlloca(llvmType, sanitizeHint(sym.name()));
+        ctx.localAddresses.put(sym, slot);
+        if (arcGen.needsArc(sym.type())) {
+            emitStore(llvmType, LlvmTypeMapper.zeroValue(sym.type()), slot, isPackedValueType(sym.type()), fn);
+            arcGen.registerSlotCleanup(slot, sym.type(), isWeak, fn);
+        }
+    }
+
+    /**
+     * Stores {@code retainedOrPodVal} (which MUST already own +1 ref if {@code sym.type()} needs ARC)
+     * into {@code sym}'s local slot or fresh boxed capture cell, releasing any previous iteration's value.
+     */
+    private void bindForEachUserVarOwned(VariableSymbol sym, LlvmValue retainedOrPodVal, CodegenContext ctx) {
+        FunctionBuilder fn = ctx.fn();
+        if (fn.isTerminated()) {
+            return;
+        }
+        String llvmType = LlvmTypeMapper.map(sym.type());
+        boolean isWeak = sym.modifiers().contains(TokenType.KW_WEAK);
+        boolean packed = isPackedValueType(sym.type());
+
+        if (model.isBoxedCaptureVariable(sym)) {
+            runtime.requireArcRuntime();
+            String cellPtrSlot = ctx.boxedLocalPtrSlots.get(sym);
+            long cellSize = Math.max(1L, model.layout().sizeOf(sym.type()).orElse(8L));
+            String cellDrop = arcGen.needsArc(sym.type())
+                    ? arcGen.getSlotReleaseFnOperand(sym.type(), isWeak) : "null";
+            String cellPtr = fn.nextTemp(sanitizeHint(sym.name()) + ".box");
+            String cellAllocFn = arcGen.needsArc(sym.type())
+                    ? LlvmRuntimeEmitter.ARC_ALLOC_FN
+                    : LlvmRuntimeEmitter.ARC_ALLOC_UNINIT_FN;
+            fn.emit(cellPtr + " = call ptr @" + cellAllocFn + "(i64 " + cellSize + ", ptr " + cellDrop + ")");
+            emitStore(llvmType, retainedOrPodVal.operand(), cellPtr, packed, fn);
+            String oldCell = fn.nextTemp("fe.old.cell");
+            fn.emit(oldCell + " = load ptr, ptr " + cellPtrSlot);
+            fn.emit("store ptr " + cellPtr + ", ptr " + cellPtrSlot);
+            fn.emit("call void @" + LlvmRuntimeEmitter.ARC_RELEASE_FN + "(ptr " + oldCell + ")");
+            return;
+        }
+
+        String slot = ctx.localAddresses.get(sym);
+        if (arcGen.needsArc(sym.type())) {
+            LlvmValue oldVal = loadSlot(slot, sym.type(), "fe.old", packed, fn);
+            emitStore(llvmType, retainedOrPodVal.operand(), slot, packed, fn);
+            arcGen.emitReleaseValue(oldVal.operand(), sym.type(), isWeak, fn);
+        } else {
+            emitStore(llvmType, retainedOrPodVal.operand(), slot, packed, fn);
+        }
+    }
+
+    private void emitForEachNullGuard(LlvmValue refVal, String message, FunctionBuilder fn) {
+        SemanticType st = QualifiedSemanticType.unwrap(refVal.semanticType());
+        if (!(st instanceof CompositeSemanticType comp) || (!comp.isClass() && !comp.isInterface())) {
+            return;
+        }
+        String isNull = emitIsNull(refVal, fn);
+        String trapLbl = fn.nextLabel("fe.null");
+        String okLbl = fn.nextLabel("fe.nonnull");
+        fn.emitTerminator("br i1 " + isNull + ", label %" + trapLbl + ", label %" + okLbl);
+        fn.startBlock(trapLbl);
+        runtime.emitThrowBuiltin(BuiltinTypes.NULL_POINTER_EXCEPTION, message, fn);
+        fn.startBlock(okLbl);
+    }
+
+    private LlvmValue emitForEachIteratorMethodCall(
+            CompositeSemanticType iterType,
+            String iterSlot,
+            FunctionSymbol method,
+            FunctionBuilder fn
+    ) {
+        if (iterType.isInterface()) {
+            LlvmValue ifaceVal = loadSlot(iterSlot, iterType, "fe.it", false, fn);
+            return emitInterfaceMethodCall(iterType, method, ifaceVal, List.of(), null, fn);
+        }
+        if (iterType.isClass()) {
+            String objPtr = fn.nextTemp("fe.it");
+            fn.emit(objPtr + " = load ptr, ptr " + iterSlot);
+            return emitClassMethodCall(iterType, method, objPtr, List.of(), null, fn);
+        }
+        return emitValueMethodCall(iterType, method, iterSlot, List.of(), null, fn);
+    }
+
+    @Override
+    public LlvmValue visitForEachStatement(ForEachStatement stmt, CodegenContext ctx) {
+        String label = ctx.consumePendingLabel();
+        SemanticModel.ForEachPlan plan = model.getForEachPlan(stmt).orElseThrow(
+                () -> new IllegalStateException("Missing ForEachPlan for simplified 'for' loop at " + stmt.pos())
+        );
+        FunctionBuilder fn = ctx.fn();
+
+        arcGen.runInBlockScope(ctx, () -> {
+            VariableSymbol idxSym = plan.indexSymbol();
+            VariableSymbol elemSym = plan.elementSymbol();
+            boolean elemWeak = elemSym.modifiers().contains(TokenType.KW_WEAK);
+            prepareForEachUserVarSlot(idxSym, ctx);
+            prepareForEachUserVarSlot(elemSym, ctx);
+
+            String condLabel = fn.nextLabel("fe.cond");
+            String bodyLabel = fn.nextLabel("fe.body");
+            String updateLabel = fn.nextLabel("fe.update");
+            String afterLabel = fn.nextLabel("fe.after");
+
+            String hiddenArcSlot = null;
+            SemanticType hiddenArcType = null;
+
+            switch (plan.kind()) {
+                case SLICE, SLICE_VIEW, FIXED_ARRAY -> {
+                    String basePtrSlot = allocForEachHiddenSlot("ptr", null, "fe.base", ctx);
+                    String lenSlot = allocForEachHiddenSlot("i64", null, "fe.len", ctx);
+                    String idxSlot = allocForEachHiddenSlot("i64", null, "fe.idx", ctx);
+
+                    if (plan.kind() == SemanticModel.ForEachKind.FIXED_ARRAY) {
+                        FixedArraySemanticType fa = (FixedArraySemanticType) plan.iterableType();
+                        String basePtr;
+                        if (plan.autoDereferenced()) {
+                            SemanticType rawExprTy = exprType(stmt.iterable());
+                            if (arcGen.needsArc(rawExprTy)) {
+                                hiddenArcType = rawExprTy;
+                                hiddenArcSlot = allocForEachHiddenSlot(LlvmTypeMapper.map(rawExprTy), rawExprTy, "fe.keep", ctx);
+                                LlvmValue refVal = arcGen.evalInTempScopeAndRetain(ctx, rawExprTy, false, () -> eval(stmt.iterable(), ctx));
+                                if (fn.isTerminated()) return;
+                                emitStore(LlvmTypeMapper.map(rawExprTy), refVal.operand(), hiddenArcSlot, isPackedValueType(rawExprTy), fn);
+                                basePtr = refVal.operand();
+                            } else {
+                                LlvmValue ptrVal = arcGen.evalInTempScope(ctx, () -> eval(stmt.iterable(), ctx));
+                                if (fn.isTerminated()) return;
+                                basePtr = ptrVal.operand();
+                            }
+                        } else if (isAddressableForCodegen(stmt.iterable())) {
+                            basePtr = emitLValueAddress(stmt.iterable(), ctx);
+                            if (fn.isTerminated()) return;
+                        } else {
+                            hiddenArcType = fa;
+                            hiddenArcSlot = allocForEachHiddenSlot(LlvmTypeMapper.map(fa), fa, "fe.arr", ctx);
+                            LlvmValue arrVal = arcGen.evalInTempScopeAndRetain(ctx, fa, false, () -> eval(stmt.iterable(), ctx));
+                            if (fn.isTerminated()) return;
+                            emitStore(LlvmTypeMapper.map(fa), arrVal.operand(), hiddenArcSlot, isPackedValueType(fa), fn);
+                            basePtr = hiddenArcSlot;
+                        }
+                        fn.emit("store ptr " + basePtr + ", ptr " + basePtrSlot);
+                        fn.emit("store i64 " + fa.length() + ", ptr " + lenSlot);
+                    } else {
+                        SemanticType seqType = plan.iterableType();
+                        String seqLlvm = LlvmTypeMapper.map(seqType);
+                        hiddenArcType = seqType;
+                        hiddenArcSlot = allocForEachHiddenSlot(seqLlvm, seqType, "fe.seq", ctx);
+                        LlvmValue seqVal = arcGen.evalInTempScopeAndRetain(ctx, seqType, false, () -> {
+                            LlvmValue raw = eval(stmt.iterable(), ctx);
+                            if (plan.autoDereferenced()) {
+                                return loadSlot(raw.operand(), seqType, "fe.deref", fn);
+                            }
+                            return raw;
+                        });
+                        if (fn.isTerminated()) return;
+                        emitStore(seqLlvm, seqVal.operand(), hiddenArcSlot, false, fn);
+                        String bPtr = fn.nextTemp("fe.bp");
+                        String bLen = fn.nextTemp("fe.ln");
+                        fn.emit(bPtr + " = extractvalue " + seqLlvm + " " + seqVal.operand() + ", 0");
+                        fn.emit(bLen + " = extractvalue " + seqLlvm + " " + seqVal.operand() + ", 1");
+                        fn.emit("store ptr " + bPtr + ", ptr " + basePtrSlot);
+                        fn.emit("store i64 " + bLen + ", ptr " + lenSlot);
+                    }
+
+                    fn.emit("store i64 0, ptr " + idxSlot);
+                    fn.emitTerminator("br label %" + condLabel);
+
+                    fn.startBlock(condLabel);
+                    String curIdx = fn.nextTemp("fe.i");
+                    String curLen = fn.nextTemp("fe.n");
+                    String cmp = fn.nextTemp("fe.cmp");
+                    fn.emit(curIdx + " = load i64, ptr " + idxSlot);
+                    fn.emit(curLen + " = load i64, ptr " + lenSlot);
+                    fn.emit(cmp + " = icmp ult i64 " + curIdx + ", " + curLen);
+                    fn.emitTerminator("br i1 " + cmp + ", label %" + bodyLabel + ", label %" + afterLabel);
+
+                    withLoopTargets(ctx, label, afterLabel, updateLabel, () -> {
+                        fn.startBlock(bodyLabel);
+                        String iterIdx = fn.nextTemp("fe.bi");
+                        String baseP = fn.nextTemp("fe.bbp");
+                        String elemPtr = fn.nextTemp("fe.ep");
+                        fn.emit(iterIdx + " = load i64, ptr " + idxSlot);
+                        fn.emit(baseP + " = load ptr, ptr " + basePtrSlot);
+                        String srcElemLlvm = LlvmTypeMapper.map(plan.sourceElementType());
+                        fn.emit(elemPtr + " = getelementptr " + srcElemLlvm + ", ptr " + baseP + ", i64 " + iterIdx);
+
+                        boolean srcPacked = isPackedValueType(plan.sourceElementType());
+                        boolean srcWeak = QualifiedSemanticType.isWeak(plan.sourceElementType());
+                        LlvmValue ownedElem = arcGen.evalInTempScopeAndRetain(ctx, elemSym.type(), elemWeak, () -> {
+                            LlvmValue loaded = arcGen.emitLoadSlot(elemPtr, plan.sourceElementType(), "fe.el", srcPacked, srcWeak, true, fn);
+                            return opGen.convertValue(loaded, elemSym.type(), fn);
+                        });
+                        if (!fn.isTerminated()) {
+                            bindForEachUserVarOwned(elemSym, ownedElem, ctx);
+                            if (idxSym != null) {
+                                LlvmValue idxConv = opGen.convertValue(new LlvmValue("i64", iterIdx, PrimitiveType.ULONG), idxSym.type(), fn);
+                                bindForEachUserVarOwned(idxSym, idxConv, ctx);
+                            }
+                            emitScopedStatement(stmt.body(), ctx);
+                            if (!fn.isTerminated()) {
+                                fn.emitTerminator("br label %" + updateLabel);
+                            }
+                        }
+                    });
+
+                    fn.startBlock(updateLabel);
+                    String uIdx = fn.nextTemp("fe.ui");
+                    String nIdx = fn.nextTemp("fe.ni");
+                    fn.emit(uIdx + " = load i64, ptr " + idxSlot);
+                    fn.emit(nIdx + " = add i64 " + uIdx + ", 1");
+                    fn.emit("store i64 " + nIdx + ", ptr " + idxSlot);
+                    fn.emitTerminator("br label %" + condLabel);
+                }
+                case STRING_UTF8 -> {
+                    runtime.requireStrUtf8Next();
+                    String basePtrSlot = allocForEachHiddenSlot("ptr", null, "fe.sbuf", ctx);
+                    String lenSlot = allocForEachHiddenSlot("i64", null, "fe.slen", ctx);
+                    String bytePosSlot = allocForEachHiddenSlot("i64", null, "fe.bpos", ctx);
+                    String charIdxSlot = idxSym != null ? allocForEachHiddenSlot("i64", null, "fe.cidx", ctx) : null;
+
+                    hiddenArcType = StringSemanticType.INSTANCE;
+                    hiddenArcSlot = allocForEachHiddenSlot(LlvmTypeMapper.SLICE_LLVM_TYPE, StringSemanticType.INSTANCE, "fe.str", ctx);
+                    LlvmValue strVal = arcGen.evalInTempScopeAndRetain(ctx, StringSemanticType.INSTANCE, false, () -> {
+                        LlvmValue raw = eval(stmt.iterable(), ctx);
+                        if (plan.autoDereferenced()) {
+                            return loadSlot(raw.operand(), StringSemanticType.INSTANCE, "fe.sderef", fn);
+                        }
+                        return raw;
+                    });
+                    if (fn.isTerminated()) return;
+                    emitStore(LlvmTypeMapper.SLICE_LLVM_TYPE, strVal.operand(), hiddenArcSlot, false, fn);
+                    String sPtr = fn.nextTemp("fe.sp");
+                    String sLen = fn.nextTemp("fe.sl");
+                    fn.emit(sPtr + " = extractvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + strVal.operand() + ", 0");
+                    fn.emit(sLen + " = extractvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + strVal.operand() + ", 1");
+                    fn.emit("store ptr " + sPtr + ", ptr " + basePtrSlot);
+                    fn.emit("store i64 " + sLen + ", ptr " + lenSlot);
+                    fn.emit("store i64 0, ptr " + bytePosSlot);
+                    if (charIdxSlot != null) {
+                        fn.emit("store i64 0, ptr " + charIdxSlot);
+                    }
+                    fn.emitTerminator("br label %" + condLabel);
+
+                    fn.startBlock(condLabel);
+                    String curPos = fn.nextTemp("fe.bp");
+                    String curLen = fn.nextTemp("fe.bl");
+                    String cmp = fn.nextTemp("fe.bcmp");
+                    fn.emit(curPos + " = load i64, ptr " + bytePosSlot);
+                    fn.emit(curLen + " = load i64, ptr " + lenSlot);
+                    fn.emit(cmp + " = icmp ult i64 " + curPos + ", " + curLen);
+                    fn.emitTerminator("br i1 " + cmp + ", label %" + bodyLabel + ", label %" + afterLabel);
+
+                    withLoopTargets(ctx, label, afterLabel, updateLabel, () -> {
+                        fn.startBlock(bodyLabel);
+                        String bufP = fn.nextTemp("fe.sb");
+                        String bLen = fn.nextTemp("fe.sn");
+                        String bPos = fn.nextTemp("fe.so");
+                        String dec = fn.nextTemp("fe.dec");
+                        String cp = fn.nextTemp("fe.cp");
+                        String nextPos = fn.nextTemp("fe.np");
+                        fn.emit(bufP + " = load ptr, ptr " + basePtrSlot);
+                        fn.emit(bLen + " = load i64, ptr " + lenSlot);
+                        fn.emit(bPos + " = load i64, ptr " + bytePosSlot);
+                        fn.emit(dec + " = call { i32, i64 } @" + LlvmRuntimeEmitter.STR_UTF8_NEXT_FN
+                                + "(ptr " + bufP + ", i64 " + bLen + ", i64 " + bPos + ")");
+                        fn.emit(cp + " = extractvalue { i32, i64 } " + dec + ", 0");
+                        fn.emit(nextPos + " = extractvalue { i32, i64 } " + dec + ", 1");
+                        fn.emit("store i64 " + nextPos + ", ptr " + bytePosSlot);
+
+                        LlvmValue charVal = opGen.convertValue(new LlvmValue("i32", cp, PrimitiveType.CHAR), elemSym.type(), fn);
+                        bindForEachUserVarOwned(elemSym, charVal, ctx);
+                        if (idxSym != null) {
+                            String cIdx = fn.nextTemp("fe.ci");
+                            fn.emit(cIdx + " = load i64, ptr " + charIdxSlot);
+                            LlvmValue idxConv = opGen.convertValue(new LlvmValue("i64", cIdx, PrimitiveType.ULONG), idxSym.type(), fn);
+                            bindForEachUserVarOwned(idxSym, idxConv, ctx);
+                        }
+                        emitScopedStatement(stmt.body(), ctx);
+                        if (!fn.isTerminated()) {
+                            fn.emitTerminator("br label %" + updateLabel);
+                        }
+                    });
+
+                    fn.startBlock(updateLabel);
+                    if (charIdxSlot != null) {
+                        String uc = fn.nextTemp("fe.uc");
+                        String nc = fn.nextTemp("fe.nc");
+                        fn.emit(uc + " = load i64, ptr " + charIdxSlot);
+                        fn.emit(nc + " = add i64 " + uc + ", 1");
+                        fn.emit("store i64 " + nc + ", ptr " + charIdxSlot);
+                    }
+                    fn.emitTerminator("br label %" + condLabel);
+                }
+                case ITERABLE -> {
+                    CompositeSemanticType iterOwner = (CompositeSemanticType) plan.iterableType();
+                    CompositeSemanticType iterType = plan.iteratorType();
+                    String iterLlvm = LlvmTypeMapper.map(iterType);
+                    hiddenArcType = iterType;
+                    hiddenArcSlot = allocForEachHiddenSlot(iterLlvm, iterType, "fe.iter", ctx);
+                    String idxSlot = idxSym != null ? allocForEachHiddenSlot("i64", null, "fe.iidx", ctx) : null;
+
+                    LlvmValue iterVal = arcGen.evalInTempScopeAndRetain(ctx, iterType, false, () -> {
+                        PropertyReceiver recv = evalProtocolReceiver(stmt.iterable(), iterOwner, plan.autoDereferenced(), ctx);
+                        if (iterOwner.isInterface()) {
+                            emitForEachNullGuard(recv.ifaceVal(), "Cannot iterate over null reference", fn);
+                        } else if (iterOwner.isClass()) {
+                            emitForEachNullGuard(new LlvmValue("ptr", recv.ptrVal(), iterOwner), "Cannot iterate over null reference", fn);
+                        }
+                        if (fn.isTerminated()) {
+                            return new LlvmValue(iterLlvm, LlvmTypeMapper.zeroValue(iterType), iterType);
+                        }
+                        return emitProtocolCall(recv, plan.iteratorMethod(), List.of(), fn);
+                    });
+                    if (fn.isTerminated()) return;
+
+                    emitForEachNullGuard(iterVal, "Iterator returned by iterator() cannot be null", fn);
+                    if (fn.isTerminated()) return;
+
+                    emitStore(iterLlvm, iterVal.operand(), hiddenArcSlot, isPackedValueType(iterType), fn);
+                    if (idxSlot != null) {
+                        fn.emit("store i64 0, ptr " + idxSlot);
+                    }
+                    fn.emitTerminator("br label %" + condLabel);
+
+                    final String iterSlotFinal = hiddenArcSlot;
+                    fn.startBlock(condLabel);
+                    LlvmValue hasNextVal = arcGen.evalInTempScope(ctx, () ->
+                            emitForEachIteratorMethodCall(iterType, iterSlotFinal, plan.hasNextMethod(), fn));
+                    if (!fn.isTerminated()) {
+                        fn.emitTerminator("br i1 " + hasNextVal.operand() + ", label %" + bodyLabel + ", label %" + afterLabel);
+                    }
+
+                    withLoopTargets(ctx, label, afterLabel, updateLabel, () -> {
+                        fn.startBlock(bodyLabel);
+                        LlvmValue ownedElem = arcGen.evalInTempScopeAndRetain(ctx, elemSym.type(), elemWeak, () -> {
+                            LlvmValue nextVal = emitForEachIteratorMethodCall(iterType, iterSlotFinal, plan.nextMethod(), fn);
+                            return opGen.convertValue(nextVal, elemSym.type(), fn);
+                        });
+                        if (!fn.isTerminated()) {
+                            bindForEachUserVarOwned(elemSym, ownedElem, ctx);
+                            if (idxSym != null) {
+                                String curI = fn.nextTemp("fe.ici");
+                                fn.emit(curI + " = load i64, ptr " + idxSlot);
+                                LlvmValue idxConv = opGen.convertValue(new LlvmValue("i64", curI, PrimitiveType.ULONG), idxSym.type(), fn);
+                                bindForEachUserVarOwned(idxSym, idxConv, ctx);
+                            }
+                            emitScopedStatement(stmt.body(), ctx);
+                            if (!fn.isTerminated()) {
+                                fn.emitTerminator("br label %" + updateLabel);
+                            }
+                        }
+                    });
+
+                    fn.startBlock(updateLabel);
+                    if (idxSlot != null) {
+                        String ui = fn.nextTemp("fe.iui");
+                        String ni = fn.nextTemp("fe.ini");
+                        fn.emit(ui + " = load i64, ptr " + idxSlot);
+                        fn.emit(ni + " = add i64 " + ui + ", 1");
+                        fn.emit("store i64 " + ni + ", ptr " + idxSlot);
+                    }
+                    fn.emitTerminator("br label %" + condLabel);
+                }
+            }
+
+            fn.startBlock(afterLabel);
+            releaseAndZeroForEachAsyncSlot(hiddenArcSlot, hiddenArcType, ctx);
+        });
+        return LlvmValue.VOID;
+    }
+
     @Override
     public LlvmValue visitSwitchStatement(SwitchStatement stmt, CodegenContext ctx) {
         String label = ctx.consumePendingLabel();
@@ -2290,6 +2708,34 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             String res = fn.nextTemp("dfields");
             fn.emit(res + " = call " + LlvmTypeMapper.SLICE_LLVM_TYPE + " @" + LlvmRuntimeEmitter.DUMMY_FIELDS_FN + "(ptr " + recv.operand() + ")");
             return arcGen.trackOwnedTemp(new LlvmValue(LlvmTypeMapper.SLICE_LLVM_TYPE, res, TypeCompatibility.STRING_SLICE_TYPE), fn);
+        }
+
+        if (member.kind() == MemberKind.SLICE_BUFFER) {
+            SemanticType rawObjType = exprType(expr.object());
+            SemanticType unwrappedObj = QualifiedSemanticType.unwrap(rawObjType);
+            if (unwrappedObj instanceof OptionalSemanticType(SemanticType optInner)) {
+                unwrappedObj = QualifiedSemanticType.unwrap(optInner);
+            }
+            SemanticType baseObjType = member.autoDereferenced()
+                    ? (unwrappedObj instanceof PointerSemanticType(SemanticType pt) ? QualifiedSemanticType.unwrap(pt)
+                       : (unwrappedObj instanceof ManagedRefSemanticType(SemanticType tg) ? QualifiedSemanticType.unwrap(tg) : unwrappedObj))
+                    : unwrappedObj;
+            if (baseObjType instanceof FixedArraySemanticType) {
+                if (expr.safe()) {
+                    LlvmValue obj = eval(expr.object(), ctx);
+                    return emitSafeNullGuard(obj, exprType(expr), "safe.nonnull", fn, () -> {
+                        LlvmValue uObj = unwrapOptionalIfPresent(obj, fn);
+                        String p = member.autoDereferenced() ? uObj.operand() : spillToTempSlot(uObj, fn);
+                        return new LlvmValue("ptr", p, member.type());
+                    });
+                }
+                String basePtr = member.autoDereferenced()
+                        ? eval(expr.object(), ctx).operand()
+                        : (isAddressableForCodegen(expr.object())
+                           ? emitLValueAddress(expr.object(), ctx)
+                           : spillToTempSlot(eval(expr.object(), ctx), fn));
+                return new LlvmValue("ptr", basePtr, member.type());
+            }
         }
 
         LlvmValue obj = eval(expr.object(), ctx);

@@ -1244,10 +1244,81 @@ public class StatementParser {
         return new DoWhileStatement(keyword, body, condition);
     }
 
+    private int skipForEachVar(int baseOffset) {
+        TokenStream tokens = parser.getTokens();
+        int offset = baseOffset + parser.getModifierParser().skipModifiers(baseOffset);
+        int typeLen = parser.getTypeParser().skipType(offset);
+        if (typeLen == 0) {
+            return -1;
+        }
+        offset += typeLen;
+        if (tokens.peek(offset).type() != TokenType.IDENTIFIER) {
+            return -1;
+        }
+        return offset + 1;
+    }
+
+    private boolean isForEachHeader() {
+        TokenStream tokens = parser.getTokens();
+        int afterFirst = skipForEachVar(0);
+        if (afterFirst < 0) {
+            return false;
+        }
+        TokenType next = tokens.peek(afterFirst).type();
+        if (next == TokenType.COLON) {
+            return true;
+        }
+        if (next == TokenType.COMMA) {
+            int afterSecond = skipForEachVar(afterFirst + 1);
+            return afterSecond > 0 && tokens.peek(afterSecond).type() == TokenType.COLON;
+        }
+        return false;
+    }
+
     private Statement parseFor() throws SyntaxException {
         TokenStream tokens = parser.getTokens();
         Token keyword = tokens.advance(); // consume 'for'
         tokens.consume(TokenType.OPEN_PAREN, "Expected '(' after 'for'.");
+
+        if (isForEachHeader()) {
+            Set<TokenType> firstRawMods = parser.parseModifiers();
+            Set<TokenType> firstMods = firstRawMods.isEmpty() ? EnumSet.noneOf(TokenType.class) : EnumSet.copyOf(firstRawMods);
+            MarType firstType = reconcileTypeQualifiers(firstMods, parser.parseType(), false);
+            Token firstName = tokens.consume(TokenType.IDENTIFIER, "Expected loop variable name.");
+
+            Set<TokenType> indexMods = Set.of();
+            MarType indexType = null;
+            VariableDeclarator indexDecl = null;
+            Set<TokenType> elemMods;
+            MarType elemType;
+            VariableDeclarator elemDecl;
+
+            if (tokens.match(TokenType.COMMA)) {
+                indexMods = firstMods.isEmpty() ? Set.of() : Set.copyOf(firstMods);
+                indexType = firstType;
+                indexDecl = new VariableDeclarator(firstName, null);
+
+                Set<TokenType> secondRawMods = parser.parseModifiers();
+                Set<TokenType> secondMods = secondRawMods.isEmpty() ? EnumSet.noneOf(TokenType.class) : EnumSet.copyOf(secondRawMods);
+                elemType = reconcileTypeQualifiers(secondMods, parser.parseType(), false);
+                elemMods = secondMods.isEmpty() ? Set.of() : Set.copyOf(secondMods);
+                Token secondName = tokens.consume(TokenType.IDENTIFIER, "Expected element variable name.");
+                elemDecl = new VariableDeclarator(secondName, null);
+            } else {
+                elemMods = firstMods.isEmpty() ? Set.of() : Set.copyOf(firstMods);
+                elemType = firstType;
+                elemDecl = new VariableDeclarator(firstName, null);
+            }
+
+            Token colon = tokens.consume(TokenType.COLON, "Expected ':' in simplified 'for' loop.");
+            Expression iterable = parser.parseExpression();
+            tokens.consume(TokenType.CLOSE_PAREN, "Expected ')' after simplified 'for' header.");
+            Statement body = parseStatement();
+            return new ForEachStatement(
+                    keyword, indexMods, indexType, indexDecl,
+                    elemMods, elemType, elemDecl, colon, iterable, body
+            );
+        }
 
         Statement initializer = null;
         if (!tokens.match(TokenType.SEMICOLON)) {

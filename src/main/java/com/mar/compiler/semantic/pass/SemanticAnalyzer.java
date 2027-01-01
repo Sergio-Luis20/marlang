@@ -1586,6 +1586,250 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         return PrimitiveType.VOID;
     }
 
+    private void validateForEachLocalModifiers(Set<TokenType> modifiers, Position pos) {
+        for (TokenType mod : modifiers) {
+            if (ACCESS_MODIFIERS.contains(mod)) {
+                model.diagnostics().error("E3044", pos, "Access modifiers are not allowed on local variables.");
+            }
+        }
+        if (modifiers.contains(TokenType.KW_EXTERN)) {
+            model.diagnostics().error("E3043", pos, "Local variables cannot be declared 'extern'.");
+        }
+        if (modifiers.contains(TokenType.KW_STATIC)) {
+            model.diagnostics().error("E2004", pos, "'static' is only allowed on type members.");
+        }
+        if (modifiers.contains(TokenType.KW_RECORD)) {
+            model.diagnostics().error("E2030", pos, "Modifier 'record' is only allowed on 'struct' or 'class' declarations.");
+        }
+        if (modifiers.contains(TokenType.KW_PACK)) {
+            model.diagnostics().error("E2030", pos, "Modifier 'pack' is only allowed on 'struct', 'union', or 'class' declarations.");
+        }
+        if (modifiers.contains(TokenType.KW_DEFAULT)) {
+            model.diagnostics().error("E2068", pos, "'default' modifier is only allowed on instance methods of an interface.");
+        }
+        if (modifiers.contains(TokenType.KW_SYNCHRONIZED)) {
+            model.diagnostics().error("E2030", pos, "Local variables cannot be declared 'synchronized'.");
+        }
+        if (modifiers.contains(TokenType.KW_SEALED) || modifiers.contains(TokenType.KW_NONSEALED)) {
+            model.diagnostics().error("E2030", pos, "Modifier 'sealed'/'nonsealed' is only allowed on 'class' or 'interface' declarations.");
+        }
+    }
+
+    @Override
+    public SemanticType visitForEachStatement(ForEachStatement stmt, AnalysisContext context) {
+        // Evaluate iterable expression in the enclosing scope (before loop variables enter scope)
+        SemanticType rawIterType = visitExpression(stmt.iterable(), context.withoutCalleeAndExpectedType());
+        SemanticType baseIterType = QualifiedSemanticType.unwrap(rawIterType);
+        boolean autoDeref = false;
+
+        if (baseIterType instanceof OptionalSemanticType) {
+            model.diagnostics().error(
+                    "E3065",
+                    stmt.iterable().pos(),
+                    "Cannot iterate over optional type '" + rawIterType.displayName() + "'; unwrap it first with '!' or '??'."
+            );
+            baseIterType = ErrorType.INSTANCE;
+        } else if (baseIterType instanceof PointerSemanticType(SemanticType pointee)) {
+            SemanticType unwrappedPointee = QualifiedSemanticType.unwrap(pointee);
+            if (unwrappedPointee instanceof SliceSemanticType
+                    || unwrappedPointee instanceof SliceViewSemanticType
+                    || unwrappedPointee instanceof FixedArraySemanticType
+                    || unwrappedPointee == StringSemanticType.INSTANCE
+                    || unwrappedPointee instanceof CompositeSemanticType) {
+                baseIterType = unwrappedPointee;
+                autoDeref = true;
+            }
+        } else if (baseIterType instanceof ManagedRefSemanticType(SemanticType target)) {
+            SemanticType unwrappedTarget = QualifiedSemanticType.unwrap(target);
+            if (unwrappedTarget instanceof SliceSemanticType
+                    || unwrappedTarget instanceof SliceViewSemanticType
+                    || unwrappedTarget instanceof FixedArraySemanticType
+                    || unwrappedTarget == StringSemanticType.INSTANCE
+                    || unwrappedTarget instanceof CompositeSemanticType) {
+                baseIterType = unwrappedTarget;
+                autoDeref = true;
+            }
+        }
+
+        SemanticModel.ForEachKind kind = null;
+        SemanticType sourceElemType = ErrorType.INSTANCE;
+        FunctionSymbol iteratorMethod = null;
+        CompositeSemanticType iteratorType = null;
+        FunctionSymbol hasNextMethod = null;
+        FunctionSymbol nextMethod = null;
+
+        if (baseIterType.isError()) {
+            kind = SemanticModel.ForEachKind.SLICE;
+        } else if (baseIterType instanceof SliceSemanticType(SemanticType elem)) {
+            kind = SemanticModel.ForEachKind.SLICE;
+            sourceElemType = elem;
+        } else if (baseIterType instanceof SliceViewSemanticType(SemanticType elem)) {
+            kind = SemanticModel.ForEachKind.SLICE_VIEW;
+            sourceElemType = elem;
+        } else if (baseIterType instanceof FixedArraySemanticType(SemanticType elem, long _)) {
+            kind = SemanticModel.ForEachKind.FIXED_ARRAY;
+            sourceElemType = elem;
+        } else if (baseIterType == StringSemanticType.INSTANCE) {
+            kind = SemanticModel.ForEachKind.STRING_UTF8;
+            sourceElemType = PrimitiveType.CHAR;
+        } else if (baseIterType instanceof CompositeSemanticType comp) {
+            FunctionSymbol itFn = comp.findExactInstanceMethod("iterator", List.of()).orElse(null);
+            if (itFn == null) {
+                model.diagnostics().error(
+                        "E3053",
+                        stmt.iterable().pos(),
+                        "Type '" + comp.displayName() + "' is not iterable: missing accessible zero-argument 'iterator()' method."
+                );
+            } else {
+                CompositeSemanticType itDeclOwner = model.getMemberOwner(itFn).orElse(comp);
+                if (!isMemberAccessible(itFn.modifiers(), itDeclOwner, comp, true, context)) {
+                    model.diagnostics().error(
+                            "E3053",
+                            stmt.iterable().pos(),
+                            "Method '" + comp.displayName() + ".iterator()' is not accessible in this scope."
+                    );
+                } else {
+                    if (context.isUnsafeContext() && comp.isValueType()) {
+                        itFn = comp.findUnsafeVariantInHierarchy(itFn, false).orElse(itFn);
+                    }
+                    SemanticType itRet = QualifiedSemanticType.unwrap(itFn.signature().returnType());
+                    if (!(itRet instanceof CompositeSemanticType itComp)) {
+                        model.diagnostics().error(
+                                "E3053",
+                                stmt.iterable().pos(),
+                                "Method '" + comp.displayName() + ".iterator()' returned non-composite type '"
+                                        + itRet.displayName() + "' (expected an iterator with 'hasNext()' and 'next()')."
+                        );
+                    } else {
+                        FunctionSymbol hnFn = itComp.findExactInstanceMethod("hasNext", List.of()).orElse(null);
+                        FunctionSymbol nxFn = itComp.findExactInstanceMethod("next", List.of()).orElse(null);
+                        if (hnFn == null || QualifiedSemanticType.unwrap(hnFn.signature().returnType()) != PrimitiveType.BOOLEAN) {
+                            model.diagnostics().error(
+                                    "E3053",
+                                    stmt.iterable().pos(),
+                                    "Iterator type '" + itComp.displayName() + "' must provide 'boolean hasNext()'."
+                            );
+                        } else if (nxFn == null || nxFn.signature().returnType().isVoid()) {
+                            model.diagnostics().error(
+                                    "E3053",
+                                    stmt.iterable().pos(),
+                                    "Iterator type '" + itComp.displayName() + "' must provide a non-void 'next()' method."
+                            );
+                        } else {
+                            if (context.isUnsafeContext() && itComp.isValueType()) {
+                                hnFn = itComp.findUnsafeVariantInHierarchy(hnFn, false).orElse(hnFn);
+                                nxFn = itComp.findUnsafeVariantInHierarchy(nxFn, false).orElse(nxFn);
+                            }
+                            kind = SemanticModel.ForEachKind.ITERABLE;
+                            iteratorMethod = itFn;
+                            iteratorType = itComp;
+                            hasNextMethod = hnFn;
+                            nextMethod = nxFn;
+                            sourceElemType = nxFn.signature().returnType();
+                        }
+                    }
+                }
+            }
+        } else {
+            model.diagnostics().error(
+                    "E3053",
+                    stmt.iterable().pos(),
+                    "Type '" + rawIterType.displayName() + "' is not iterable in a simplified 'for' loop."
+            );
+        }
+
+        Scope loopScope = new Scope(ScopeKind.LOOP, context.scope());
+        AnalysisContext loopCtx = context.enterLoop(loopScope);
+
+        VariableSymbol indexSym = null;
+        if (stmt.hasIndex()) {
+            validateForEachLocalModifiers(stmt.indexModifiers(), stmt.indexDeclarator().name().pos());
+            boolean idxIsVar = stmt.indexType() instanceof SimpleType st && st.type().type() == TokenType.KW_VAR;
+            SemanticType idxType = idxIsVar
+                    ? PrimitiveType.ULONG
+                    : resolver(context).resolve(stmt.indexType());
+            if (!idxType.isError() && !QualifiedSemanticType.unwrap(idxType).isInteger()) {
+                model.diagnostics().error(
+                        "E3048",
+                        stmt.indexType().pos(),
+                        "Index variable in simplified 'for' loop must have an integer type (got '" + idxType.displayName() + "')."
+                );
+                idxType = ErrorType.INSTANCE;
+            }
+            if (stmt.indexModifiers().contains(TokenType.KW_WEAK)) {
+                model.diagnostics().error(
+                        "E3045",
+                        stmt.indexDeclarator().name().pos(),
+                        "Modifier 'weak' cannot be applied to loop index variable."
+                );
+            }
+            Token idxName = stmt.indexDeclarator().name();
+            indexSym = new VariableSymbol(idxName.lexeme(), idxType, stmt.indexModifiers(), idxName.pos(), false, false, false);
+            if (!loopScope.declareVariable(indexSym)) {
+                model.diagnostics().error("E3047", idxName.pos(), "Variable '" + idxName.lexeme() + "' is already declared in this scope.");
+            } else {
+                model.recordVariableDeclaration(stmt.indexDeclarator(), indexSym);
+                model.markForLoopHeaderVariable(indexSym);
+            }
+        }
+
+        validateForEachLocalModifiers(stmt.elementModifiers(), stmt.elementDeclarator().name().pos());
+        boolean elemIsVar = stmt.elementType() instanceof SimpleType st && st.type().type() == TokenType.KW_VAR;
+        SemanticType elemType;
+        if (elemIsVar) {
+            elemType = sourceElemType.isVoid() ? ErrorType.INSTANCE : sourceElemType;
+        } else {
+            elemType = resolver(context).resolve(stmt.elementType());
+            if (elemType.isVoid()) {
+                model.diagnostics().error("E3046", stmt.elementType().pos(), "Variable cannot have type 'void'.");
+                elemType = ErrorType.INSTANCE;
+            } else if (!elemType.isError() && !sourceElemType.isError()
+                    && !TypeCompatibility.isAssignable(elemType, sourceElemType, (BigInteger) null, false)) {
+                model.diagnostics().error(
+                        "E3048",
+                        stmt.elementType().pos(),
+                        "Cannot iterate elements of type '" + sourceElemType.displayName() + "' as '" + elemType.displayName() + "'."
+                );
+            }
+        }
+        if (stmt.elementModifiers().contains(TokenType.KW_WEAK) && !elemType.isError() && !isWeakCompatible(elemType)) {
+            model.diagnostics().error(
+                    "E3045",
+                    stmt.elementDeclarator().name().pos(),
+                    "Modifier 'weak' can only be applied to managed ARC references ('T^', classes, or interfaces)."
+            );
+        }
+
+        Token elemName = stmt.elementDeclarator().name();
+        VariableSymbol elemSym = new VariableSymbol(elemName.lexeme(), elemType, stmt.elementModifiers(), elemName.pos(), false, false, false);
+        if (!loopScope.declareVariable(elemSym)) {
+            model.diagnostics().error("E3047", elemName.pos(), "Variable '" + elemName.lexeme() + "' is already declared in this scope.");
+        } else {
+            model.recordVariableDeclaration(stmt.elementDeclarator(), elemSym);
+            model.markForLoopHeaderVariable(elemSym);
+        }
+
+        if (kind != null && !baseIterType.isError()) {
+            model.recordForEachPlan(stmt, new SemanticModel.ForEachPlan(
+                    kind,
+                    baseIterType,
+                    autoDeref,
+                    sourceElemType,
+                    indexSym,
+                    elemSym,
+                    iteratorMethod,
+                    iteratorType,
+                    hasNextMethod,
+                    nextMethod
+            ));
+        }
+
+        dummyPass.invalidateSchemasForLoop();
+        visitStatement(stmt.body(), loopCtx);
+        return PrimitiveType.VOID;
+    }
+
+
     private AnalysisContext detectForLoopBoundsForBce(ForStatement forStmt, AnalysisContext bodyCtx) {
         if (!(forStmt.initializer() instanceof VariableDeclarationStatement initDecl)
                 || initDecl.declarators().size() != 1) {
@@ -5377,7 +5621,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
 
     private boolean isLoopStatement(Statement stmt) {
         return switch (stmt) {
-            case WhileStatement _, DoWhileStatement _, ForStatement _ -> true;
+            case WhileStatement _, DoWhileStatement _, ForStatement _, ForEachStatement _ -> true;
             case LabeledStatement labeled -> isLoopStatement(labeled.statement());
             default -> false;
         };

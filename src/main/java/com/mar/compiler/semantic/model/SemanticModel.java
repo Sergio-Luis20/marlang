@@ -10,6 +10,7 @@ import com.mar.compiler.ast.concrete.statement.ConstructorDeclarationStatement;
 import com.mar.compiler.ast.concrete.statement.DeferStatement;
 import com.mar.compiler.ast.concrete.statement.PropertyDeclarationStatement;
 import com.mar.compiler.ast.concrete.statement.IfStatement;
+import com.mar.compiler.ast.concrete.statement.ForEachStatement;
 import com.mar.compiler.ast.concrete.statement.TryStatement;
 import com.mar.compiler.ast.concrete.statement.VariableDeclarationStatement;
 import com.mar.compiler.ast.concrete.subnodes.AnnotationUse;
@@ -51,6 +52,7 @@ public final class SemanticModel {
     private final Map<InitializerExpression, FixedArrayInitPlan> fixedArrayInitPlans = new IdentityHashMap<>();
     private final Map<InitializerExpression, SliceInitPlan> sliceInitPlans = new IdentityHashMap<>();
     private final Map<IndexExpression, IndexProtocolPlan> indexProtocolPlans = new IdentityHashMap<>();
+    private final Map<ForEachStatement, ForEachPlan> forEachPlans = new IdentityHashMap<>();
     private final Map<SliceExpression, SliceProtocolPlan> sliceProtocolPlans = new IdentityHashMap<>();
     private final Set<ASTNode> uncheckedNodes = Collections.newSetFromMap(new IdentityHashMap<>());
     private final Map<VariableSymbol, CompositeSemanticType> exactLocalTypes = new IdentityHashMap<>();
@@ -2359,5 +2361,35 @@ public final class SemanticModel {
 
     public Optional<GenericHasBinding> getGenericHasTarget(MemberAccessExpression expr) {
         return Optional.ofNullable(resolvedGenericHasTargets.get(expr));
+    }
+
+    public enum ForEachKind {
+        SLICE,
+        SLICE_VIEW,
+        FIXED_ARRAY,
+        STRING_UTF8,
+        ITERABLE
+    }
+
+    public record ForEachPlan(
+            ForEachKind kind,
+            SemanticType iterableType,
+            boolean autoDereferenced,
+            SemanticType sourceElementType,
+            VariableSymbol indexSymbol,
+            VariableSymbol elementSymbol,
+            FunctionSymbol iteratorMethod,
+            CompositeSemanticType iteratorType,
+            FunctionSymbol hasNextMethod,
+            FunctionSymbol nextMethod
+    ) {
+    }
+
+    public void recordForEachPlan(ForEachStatement stmt, ForEachPlan plan) {
+        forEachPlans.put(stmt, plan);
+    }
+
+    public Optional<ForEachPlan> getForEachPlan(ForEachStatement stmt) {
+        return Optional.ofNullable(forEachPlans.get(stmt));
     }
 }

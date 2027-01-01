@@ -1473,4 +1473,281 @@ final class LlvmStringRuntimeEmitter {
         module.addFunction(fn);
     }
 
+    /**
+     * Zero-copy UTF-8 scalar decoder for {@code for (var c : str)} loops.
+     * Precondition: {@code %pos < %len}.
+     * Returns {@code { i32 codepoint, i64 nextBytePos }} (always advances by at least 1 byte;
+     * invalid/overlong/surrogate sequences yield {@code U+FFFD} and advance by 1 byte).
+     */
+    void emitStrUtf8NextHelper() {
+        FunctionBuilder fn = new FunctionBuilder(
+                "define internal { i32, i64 } @" + STR_UTF8_NEXT_FN + "(ptr %buf, i64 %len, i64 %pos)"
+        );
+        String p0 = fn.nextTemp("p0");
+        String b0Raw = fn.nextTemp("b0r");
+        String b0 = fn.nextTemp("b0");
+        String next1 = fn.nextTemp("n1");
+        String isAscii = fn.nextTemp("isasc");
+
+        String asciiLbl = fn.nextLabel("u8.asc");
+        String chk2Lbl = fn.nextLabel("u8.chk2");
+        String len2Lbl = fn.nextLabel("u8.len2");
+        String chk3Lbl = fn.nextLabel("u8.chk3");
+        String len3Lbl = fn.nextLabel("u8.len3");
+        String chk4Lbl = fn.nextLabel("u8.chk4");
+        String len4Lbl = fn.nextLabel("u8.len4");
+        String badLbl = fn.nextLabel("u8.bad");
+
+        fn.emit(p0 + " = getelementptr i8, ptr %buf, i64 %pos");
+        fn.emit(b0Raw + " = load i8, ptr " + p0);
+        fn.emit(b0 + " = zext i8 " + b0Raw + " to i32");
+        fn.emit(next1 + " = add i64 %pos, 1");
+        fn.emit(isAscii + " = icmp ult i32 " + b0 + ", 128");
+        fn.emitTerminator("br i1 " + isAscii + ", label %" + asciiLbl + ", label %" + chk2Lbl);
+
+        // 1-byte ASCII fast path
+        fn.startBlock(asciiLbl);
+        String rAsc0 = fn.nextTemp("ra0");
+        String rAsc1 = fn.nextTemp("ra1");
+        fn.emit(rAsc0 + " = insertvalue { i32, i64 } undef, i32 " + b0 + ", 0");
+        fn.emit(rAsc1 + " = insertvalue { i32, i64 } " + rAsc0 + ", i64 " + next1 + ", 1");
+        fn.emitTerminator("ret { i32, i64 } " + rAsc1);
+
+        // 2-byte sequence: 110xxxxx 10xxxxxx (b0 in 0xC2..0xDF)
+        fn.startBlock(chk2Lbl);
+        String m2 = fn.nextTemp("m2");
+        String is2 = fn.nextTemp("is2");
+        fn.emit(m2 + " = and i32 " + b0 + ", 224");
+        fn.emit(is2 + " = icmp eq i32 " + m2 + ", 192");
+        fn.emitTerminator("br i1 " + is2 + ", label %" + len2Lbl + ", label %" + chk3Lbl);
+
+        fn.startBlock(len2Lbl);
+        String geC2 = fn.nextTemp("gec2");
+        String has2 = fn.nextTemp("has2");
+        String ok2a = fn.nextTemp("ok2a");
+        String dec2Lbl = fn.nextLabel("u8.dec2");
+        fn.emit(geC2 + " = icmp uge i32 " + b0 + ", 194");
+        fn.emit(has2 + " = icmp ult i64 " + next1 + ", %len");
+        fn.emit(ok2a + " = and i1 " + geC2 + ", " + has2);
+        fn.emitTerminator("br i1 " + ok2a + ", label %" + dec2Lbl + ", label %" + badLbl);
+
+        fn.startBlock(dec2Lbl);
+        String p21 = fn.nextTemp("p21");
+        String b21r = fn.nextTemp("b21r");
+        String b21 = fn.nextTemp("b21");
+        String c21 = fn.nextTemp("c21");
+        String ok2b = fn.nextTemp("ok2b");
+        String ret2Lbl = fn.nextLabel("u8.ret2");
+        fn.emit(p21 + " = getelementptr i8, ptr %buf, i64 " + next1);
+        fn.emit(b21r + " = load i8, ptr " + p21);
+        fn.emit(b21 + " = zext i8 " + b21r + " to i32");
+        fn.emit(c21 + " = and i32 " + b21 + ", 192");
+        fn.emit(ok2b + " = icmp eq i32 " + c21 + ", 128");
+        fn.emitTerminator("br i1 " + ok2b + ", label %" + ret2Lbl + ", label %" + badLbl);
+
+        fn.startBlock(ret2Lbl);
+        String h2 = fn.nextTemp("h2");
+        String h2s = fn.nextTemp("h2s");
+        String l2 = fn.nextTemp("l2");
+        String cp2 = fn.nextTemp("cp2");
+        String n2 = fn.nextTemp("n2");
+        String r20 = fn.nextTemp("r20");
+        String r21 = fn.nextTemp("r21");
+        fn.emit(h2 + " = and i32 " + b0 + ", 31");
+        fn.emit(h2s + " = shl i32 " + h2 + ", 6");
+        fn.emit(l2 + " = and i32 " + b21 + ", 63");
+        fn.emit(cp2 + " = or i32 " + h2s + ", " + l2);
+        fn.emit(n2 + " = add i64 %pos, 2");
+        fn.emit(r20 + " = insertvalue { i32, i64 } undef, i32 " + cp2 + ", 0");
+        fn.emit(r21 + " = insertvalue { i32, i64 } " + r20 + ", i64 " + n2 + ", 1");
+        fn.emitTerminator("ret { i32, i64 } " + r21);
+
+        // 3-byte sequence: 1110xxxx 10xxxxxx 10xxxxxx
+        fn.startBlock(chk3Lbl);
+        String m3 = fn.nextTemp("m3");
+        String is3 = fn.nextTemp("is3");
+        fn.emit(m3 + " = and i32 " + b0 + ", 240");
+        fn.emit(is3 + " = icmp eq i32 " + m3 + ", 224");
+        fn.emitTerminator("br i1 " + is3 + ", label %" + len3Lbl + ", label %" + chk4Lbl);
+
+        fn.startBlock(len3Lbl);
+        String pos2 = fn.nextTemp("pos2");
+        String has3 = fn.nextTemp("has3");
+        String dec3Lbl = fn.nextLabel("u8.dec3");
+        fn.emit(pos2 + " = add i64 %pos, 2");
+        fn.emit(has3 + " = icmp ult i64 " + pos2 + ", %len");
+        fn.emitTerminator("br i1 " + has3 + ", label %" + dec3Lbl + ", label %" + badLbl);
+
+        fn.startBlock(dec3Lbl);
+        String p31 = fn.nextTemp("p31");
+        String p32 = fn.nextTemp("p32");
+        String b31 = fn.nextTemp("b31");
+        String b32 = fn.nextTemp("b32");
+        String b31r = fn.nextTemp("b31r");
+        String b32r = fn.nextTemp("b32r");
+        String c31 = fn.nextTemp("c31");
+        String c32 = fn.nextTemp("c32");
+        String ok31 = fn.nextTemp("ok31");
+        String ok32 = fn.nextTemp("ok32");
+        String ok3c = fn.nextTemp("ok3c");
+        String val3Lbl = fn.nextLabel("u8.val3");
+        fn.emit(p31 + " = getelementptr i8, ptr %buf, i64 " + next1);
+        fn.emit(p32 + " = getelementptr i8, ptr %buf, i64 " + pos2);
+        fn.emit(b31r + " = load i8, ptr " + p31);
+        fn.emit(b32r + " = load i8, ptr " + p32);
+        fn.emit(b31 + " = zext i8 " + b31r + " to i32");
+        fn.emit(b32 + " = zext i8 " + b32r + " to i32");
+        fn.emit(c31 + " = and i32 " + b31 + ", 192");
+        fn.emit(c32 + " = and i32 " + b32 + ", 192");
+        fn.emit(ok31 + " = icmp eq i32 " + c31 + ", 128");
+        fn.emit(ok32 + " = icmp eq i32 " + c32 + ", 128");
+        fn.emit(ok3c + " = and i1 " + ok31 + ", " + ok32);
+        fn.emitTerminator("br i1 " + ok3c + ", label %" + val3Lbl + ", label %" + badLbl);
+
+        fn.startBlock(val3Lbl);
+        String h3 = fn.nextTemp("h3");
+        String h3s = fn.nextTemp("h3s");
+        String m3b = fn.nextTemp("m3b");
+        String m3s = fn.nextTemp("m3s");
+        String l3 = fn.nextTemp("l3");
+        String t3 = fn.nextTemp("t3");
+        String cp3 = fn.nextTemp("cp3");
+        String ge800 = fn.nextTemp("ge800");
+        String ltD800 = fn.nextTemp("ltd8");
+        String gtDFFF = fn.nextTemp("gtdf");
+        String notSurr = fn.nextTemp("nsur");
+        String ok3r = fn.nextTemp("ok3r");
+        String ret3Lbl = fn.nextLabel("u8.ret3");
+        fn.emit(h3 + " = and i32 " + b0 + ", 15");
+        fn.emit(h3s + " = shl i32 " + h3 + ", 12");
+        fn.emit(m3b + " = and i32 " + b31 + ", 63");
+        fn.emit(m3s + " = shl i32 " + m3b + ", 6");
+        fn.emit(l3 + " = and i32 " + b32 + ", 63");
+        fn.emit(t3 + " = or i32 " + h3s + ", " + m3s);
+        fn.emit(cp3 + " = or i32 " + t3 + ", " + l3);
+        fn.emit(ge800 + " = icmp uge i32 " + cp3 + ", 2048");
+        fn.emit(ltD800 + " = icmp ult i32 " + cp3 + ", 55296");
+        fn.emit(gtDFFF + " = icmp ugt i32 " + cp3 + ", 57343");
+        fn.emit(notSurr + " = or i1 " + ltD800 + ", " + gtDFFF);
+        fn.emit(ok3r + " = and i1 " + ge800 + ", " + notSurr);
+        fn.emitTerminator("br i1 " + ok3r + ", label %" + ret3Lbl + ", label %" + badLbl);
+
+        fn.startBlock(ret3Lbl);
+        String n3 = fn.nextTemp("n3");
+        String r30 = fn.nextTemp("r30");
+        String r31 = fn.nextTemp("r31");
+        fn.emit(n3 + " = add i64 %pos, 3");
+        fn.emit(r30 + " = insertvalue { i32, i64 } undef, i32 " + cp3 + ", 0");
+        fn.emit(r31 + " = insertvalue { i32, i64 } " + r30 + ", i64 " + n3 + ", 1");
+        fn.emitTerminator("ret { i32, i64 } " + r31);
+
+        // 4-byte sequence: 11110xxx 10xxxxxx 10xxxxxx 10xxxxxx (b0 <= 0xF4)
+        fn.startBlock(chk4Lbl);
+        String m4 = fn.nextTemp("m4");
+        String is4 = fn.nextTemp("is4");
+        fn.emit(m4 + " = and i32 " + b0 + ", 248");
+        fn.emit(is4 + " = icmp eq i32 " + m4 + ", 240");
+        fn.emitTerminator("br i1 " + is4 + ", label %" + len4Lbl + ", label %" + badLbl);
+
+        fn.startBlock(len4Lbl);
+        String leF4 = fn.nextTemp("lef4");
+        String pos3 = fn.nextTemp("pos3");
+        String has4 = fn.nextTemp("has4");
+        String ok4a = fn.nextTemp("ok4a");
+        String dec4Lbl = fn.nextLabel("u8.dec4");
+        fn.emit(leF4 + " = icmp ule i32 " + b0 + ", 244");
+        fn.emit(pos3 + " = add i64 %pos, 3");
+        fn.emit(has4 + " = icmp ult i64 " + pos3 + ", %len");
+        fn.emit(ok4a + " = and i1 " + leF4 + ", " + has4);
+        fn.emitTerminator("br i1 " + ok4a + ", label %" + dec4Lbl + ", label %" + badLbl);
+
+        fn.startBlock(dec4Lbl);
+        String p41 = fn.nextTemp("p41");
+        String p42 = fn.nextTemp("p42");
+        String p43 = fn.nextTemp("p43");
+        String b41r = fn.nextTemp("b41r");
+        String b42r = fn.nextTemp("b42r");
+        String b43r = fn.nextTemp("b43r");
+        String b41 = fn.nextTemp("b41");
+        String b42 = fn.nextTemp("b42");
+        String b43 = fn.nextTemp("b43");
+        String c41 = fn.nextTemp("c41");
+        String c42 = fn.nextTemp("c42");
+        String c43 = fn.nextTemp("c43");
+        String ok41 = fn.nextTemp("ok41");
+        String ok42 = fn.nextTemp("ok42");
+        String ok43 = fn.nextTemp("ok43");
+        String ok412 = fn.nextTemp("ok412");
+        String ok4c = fn.nextTemp("ok4c");
+        String val4Lbl = fn.nextLabel("u8.val4");
+        String pos42 = fn.nextTemp("pos42");
+        fn.emit(pos42 + " = add i64 %pos, 2");
+        fn.emit(p41 + " = getelementptr i8, ptr %buf, i64 " + next1);
+        fn.emit(p42 + " = getelementptr i8, ptr %buf, i64 " + pos42);
+        fn.emit(p43 + " = getelementptr i8, ptr %buf, i64 " + pos3);
+        fn.emit(b41r + " = load i8, ptr " + p41);
+        fn.emit(b42r + " = load i8, ptr " + p42);
+        fn.emit(b43r + " = load i8, ptr " + p43);
+        fn.emit(b41 + " = zext i8 " + b41r + " to i32");
+        fn.emit(b42 + " = zext i8 " + b42r + " to i32");
+        fn.emit(b43 + " = zext i8 " + b43r + " to i32");
+        fn.emit(c41 + " = and i32 " + b41 + ", 192");
+        fn.emit(c42 + " = and i32 " + b42 + ", 192");
+        fn.emit(c43 + " = and i32 " + b43 + ", 192");
+        fn.emit(ok41 + " = icmp eq i32 " + c41 + ", 128");
+        fn.emit(ok42 + " = icmp eq i32 " + c42 + ", 128");
+        fn.emit(ok43 + " = icmp eq i32 " + c43 + ", 128");
+        fn.emit(ok412 + " = and i1 " + ok41 + ", " + ok42);
+        fn.emit(ok4c + " = and i1 " + ok412 + ", " + ok43);
+        fn.emitTerminator("br i1 " + ok4c + ", label %" + val4Lbl + ", label %" + badLbl);
+
+        fn.startBlock(val4Lbl);
+        String h4 = fn.nextTemp("h4");
+        String h4s = fn.nextTemp("h4s");
+        String m41 = fn.nextTemp("m41");
+        String m41s = fn.nextTemp("m41s");
+        String m42 = fn.nextTemp("m42");
+        String m42s = fn.nextTemp("m42s");
+        String l4 = fn.nextTemp("l4");
+        String t4a = fn.nextTemp("t4a");
+        String t4b = fn.nextTemp("t4b");
+        String cp4 = fn.nextTemp("cp4");
+        String ge10000 = fn.nextTemp("ge10k");
+        String le10FFFF = fn.nextTemp("lemax");
+        String ok4r = fn.nextTemp("ok4r");
+        String ret4Lbl = fn.nextLabel("u8.ret4");
+        fn.emit(h4 + " = and i32 " + b0 + ", 7");
+        fn.emit(h4s + " = shl i32 " + h4 + ", 18");
+        fn.emit(m41 + " = and i32 " + b41 + ", 63");
+        fn.emit(m41s + " = shl i32 " + m41 + ", 12");
+        fn.emit(m42 + " = and i32 " + b42 + ", 63");
+        fn.emit(m42s + " = shl i32 " + m42 + ", 6");
+        fn.emit(l4 + " = and i32 " + b43 + ", 63");
+        fn.emit(t4a + " = or i32 " + h4s + ", " + m41s);
+        fn.emit(t4b + " = or i32 " + t4a + ", " + m42s);
+        fn.emit(cp4 + " = or i32 " + t4b + ", " + l4);
+        fn.emit(ge10000 + " = icmp uge i32 " + cp4 + ", 65536");
+        fn.emit(le10FFFF + " = icmp ule i32 " + cp4 + ", 1114111");
+        fn.emit(ok4r + " = and i1 " + ge10000 + ", " + le10FFFF);
+        fn.emitTerminator("br i1 " + ok4r + ", label %" + ret4Lbl + ", label %" + badLbl);
+
+        fn.startBlock(ret4Lbl);
+        String n4 = fn.nextTemp("n4");
+        String r40 = fn.nextTemp("r40");
+        String r41 = fn.nextTemp("r41");
+        fn.emit(n4 + " = add i64 %pos, 4");
+        fn.emit(r40 + " = insertvalue { i32, i64 } undef, i32 " + cp4 + ", 0");
+        fn.emit(r41 + " = insertvalue { i32, i64 } " + r40 + ", i64 " + n4 + ", 1");
+        fn.emitTerminator("ret { i32, i64 } " + r41);
+
+        // Invalid UTF-8 byte sequence -> U+FFFD (65533), advance by 1 byte
+        fn.startBlock(badLbl);
+        String rb0 = fn.nextTemp("rb0");
+        String rb1 = fn.nextTemp("rb1");
+        fn.emit(rb0 + " = insertvalue { i32, i64 } undef, i32 65533, 0");
+        fn.emit(rb1 + " = insertvalue { i32, i64 } " + rb0 + ", i64 " + next1 + ", 1");
+        fn.emitTerminator("ret { i32, i64 } " + rb1);
+
+        module.addFunction(fn);
+    }
 }

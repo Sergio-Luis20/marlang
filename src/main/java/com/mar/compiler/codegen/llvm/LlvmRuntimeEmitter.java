@@ -22,6 +22,7 @@ final class LlvmRuntimeEmitter {
     static final String STR_EQ_FN = "__mar_str_eq";
     static final String STR_CMP_FN = "__mar_str_cmp";
     static final String STR_HASH_FN = "__mar_str_hash";
+    static final String STR_UTF8_NEXT_FN = "__mar_str_utf8_next";
     static final String I64_TO_STR_FN = "__mar_i64_to_string";
     static final String U64_TO_STR_FN = "__mar_u64_to_string";
     static final String I128_TO_STR_FN = "__mar_i128_to_string";
@@ -236,6 +237,7 @@ final class LlvmRuntimeEmitter {
     private boolean needStrEq = false;
     private boolean needStrCmp = false;
     private boolean needStrHash = false;
+    private boolean needStrUtf8Next = false;
     private boolean needI64ToStr = false;
     private boolean needU64ToStr = false;
     private boolean needI128ToStr = false;
@@ -400,6 +402,7 @@ final class LlvmRuntimeEmitter {
     void requireStrEq() { needStrEq = true; }
     void requireStrCmp() { needStrCmp = true; }
     void requireStrHash() { needStrHash = true; }
+    void requireStrUtf8Next() { needStrUtf8Next = true; }
     void requireI64ToStr() { needI64ToStr = true; }
     void requireU64ToStr() { needU64ToStr = true; }
     void requireI128ToStr() { needI128ToStr = true; }
@@ -715,6 +718,7 @@ final class LlvmRuntimeEmitter {
         if (needStrConcat && markOnce("strConcat")) { stringEmitter.emitStrConcatHelper(); any = true; }
         if (needStrEq && markOnce("strEq")) { stringEmitter.emitStrEqHelper(); any = true; }
         if (needStrCmp && markOnce("strCmp")) { stringEmitter.emitStrCmpHelper(); any = true; }
+        if (needStrUtf8Next && markOnce("strUtf8Next")) { stringEmitter.emitStrUtf8NextHelper(); any = true; }
         if (needI64ToStr && markOnce("i64ToStr")) { stringEmitter.emitIntToStringHelper(I64_TO_STR_FN, "i64", 24, true); any = true; }
         if (needU64ToStr && markOnce("u64ToStr")) { stringEmitter.emitIntToStringHelper(U64_TO_STR_FN, "i64", 24, false); any = true; }
         if (needI128ToStr && markOnce("i128ToStr")) { stringEmitter.emitIntToStringHelper(I128_TO_STR_FN, "i128", 48, true); any = true; }

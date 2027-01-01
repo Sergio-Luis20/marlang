@@ -653,6 +653,8 @@ final class LlvmExceptionCodegen {
                     || containsTryExpression(f.condition())
                     || f.updates().stream().anyMatch(LlvmExceptionCodegen::containsTryExpression)
                     || containsTryStatement(f.body(), model);
+            case ForEachStatement fe -> containsTryExpression(fe.iterable())
+                    || containsTryStatement(fe.body(), model);
             case SwitchStatement s -> containsTryExpression(s.condition())
                     || s.cases().stream().anyMatch(c ->
                     c.expressions().stream().anyMatch(LlvmExceptionCodegen::containsTryExpression)
