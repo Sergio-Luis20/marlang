@@ -1291,7 +1291,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                         model.diagnostics().error("E3047", name.pos(), "Variable '" + name.lexeme() + "' is already declared in this scope.");
                     } else {
                         model.recordVariableDeclaration(declarator, sym);
-                        if (init == null && !isConst) {
+                        if (init == null && !isConst && !Scope.isUnnamed(name.lexeme())) {
                             uninitializedLocals.add(sym);
                         }
                     }
@@ -2093,54 +2093,159 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
 
         dummyPass.invalidateSchemasForLoop();
         boolean seenDefault = false;
+        boolean inGeneric = !context.typeBindings().isEmpty();
         for (SwitchCase switchCase : switchStatement.cases()) {
+            Scope caseScope = new Scope(ScopeKind.BLOCK, switchScope);
+            AnalysisContext caseCtx = switchCtx.withScope(caseScope);
+
             if (switchCase.isDefault()) {
                 if (seenDefault) {
                     model.diagnostics().error("E3090", switchCase.keyword().pos(), "Duplicate 'default' branch in switch statement.");
                 }
                 seenDefault = true;
-            } else {
-                for (Expression expr : switchCase.expressions()) {
-                    SemanticType caseType;
-                    if (condType instanceof CompositeSemanticType enumType && enumType.isEnum()
-                            && expr instanceof IdentifierExpression idExpr
-                            && resolveNonModuleVariable(switchCtx.scope(), idExpr.token().lexeme()).isEmpty()
-                            && enumType.resolveEnumVariant(idExpr.token().lexeme()).isPresent()) {
-                        CompositeSemanticType.EnumVariantInfo variantInfo =
-                                enumType.resolveEnumVariant(idExpr.token().lexeme()).orElseThrow();
-                        model.recordExpressionType(idExpr, enumType);
-                        model.recordResolvedEnumVariant(idExpr, variantInfo);
-                        caseType = enumType;
-                    } else {
-                        caseType = visitExpression(expr, switchCtx);
+            } else if (switchCase.isTypePattern()) {
+                SwitchCase.TypePattern tp = switchCase.typePattern();
+                SemanticType targetType = resolver(switchCtx).resolve(tp.targetType());
+                boolean hasRealBinding = tp.hasBinding() && !Scope.isUnnamed(tp.bindingName().lexeme());
+                TypeCheckKind checkKind = patPass.classifyTypeCheck(
+                        condType, targetType, hasRealBinding, inGeneric, tp.pos()
+                );
+                VariableSymbol bindSym = null;
+                if (hasRealBinding) {
+                    Token nameTok = tp.bindingName();
+                    SemanticType bindingType = targetType.isVoid() ? ErrorType.INSTANCE : targetType;
+                    bindSym = new VariableSymbol(nameTok.lexeme(), bindingType, Set.of(), nameTok.pos(), false, false, false);
+                    if (!caseScope.declareVariable(bindSym)) {
+                        model.diagnostics().error(
+                                "E3047",
+                                nameTok.pos(),
+                                "Pattern variable '" + nameTok.lexeme() + "' is already declared in this scope."
+                        );
                     }
-                    if (caseType == NullType.INSTANCE) {
-                        if (!condType.isNullable() && !condType.isError()) {
+                }
+                model.recordSwitchTypePatternPlan(
+                        switchCase,
+                        new SemanticModel.SwitchTypePatternPlan(targetType, checkKind, bindSym)
+                );
+            } else {
+                // Disambiguate single bare type reference (e.g. `case Circle ->` or `case mod.Circle ->`)
+                SemanticType bareTypeMatch = tryResolveBareSwitchTypeCase(switchCase, condType, switchCtx);
+                if (bareTypeMatch != null) {
+                    TypeCheckKind checkKind = patPass.classifyTypeCheck(
+                            condType, bareTypeMatch, false, inGeneric, switchCase.expressions().getFirst().pos()
+                    );
+                    model.recordSwitchTypePatternPlan(
+                            switchCase,
+                            new SemanticModel.SwitchTypePatternPlan(bareTypeMatch, checkKind, null)
+                    );
+                } else {
+                    for (Expression expr : switchCase.expressions()) {
+                        SemanticType caseType;
+                        if (condType instanceof CompositeSemanticType enumType && enumType.isEnum()
+                                && expr instanceof IdentifierExpression idExpr
+                                && resolveNonModuleVariable(switchCtx.scope(), idExpr.token().lexeme()).isEmpty()
+                                && enumType.resolveEnumVariant(idExpr.token().lexeme()).isPresent()) {
+                            CompositeSemanticType.EnumVariantInfo variantInfo =
+                                    enumType.resolveEnumVariant(idExpr.token().lexeme()).orElseThrow();
+                            model.recordExpressionType(idExpr, enumType);
+                            model.recordResolvedEnumVariant(idExpr, variantInfo);
+                            caseType = enumType;
+                        } else {
+                            caseType = visitExpression(expr, switchCtx);
+                        }
+                        if (caseType == NullType.INSTANCE) {
+                            if (!condType.isNullable() && !condType.isError()) {
+                                model.diagnostics().error(
+                                        "E3091",
+                                        expr.pos(),
+                                        "'case null' is only allowed when switching on a nullable type (got '"
+                                                + condType.displayName() + "')."
+                                );
+                            }
+                        } else if (!areEqualityCompatible(condType, condLit, caseType, extractIntLiteralRange(expr))) {
                             model.diagnostics().error(
-                                    "E3091",
+                                    "E3092",
                                     expr.pos(),
-                                    "'case null' is only allowed when switching on a nullable type (got '"
-                                            + condType.displayName() + "')."
+                                    "Switch case expression of type '" + caseType.displayName()
+                                            + "' is not compatible with switch condition of type '" + condType.displayName() + "'."
                             );
                         }
-                    } else if (!areEqualityCompatible(condType, condLit, caseType, extractIntLiteralRange(expr))) {
-                        model.diagnostics().error(
-                                "E3092",
-                                expr.pos(),
-                                "Switch case expression of type '" + caseType.displayName()
-                                        + "' is not compatible with switch condition of type '" + condType.displayName() + "'."
-                        );
                     }
                 }
             }
 
-            Scope caseScope = new Scope(ScopeKind.BLOCK, switchScope);
-            AnalysisContext caseCtx = switchCtx.withScope(caseScope);
+            if (switchCase.hasGuard()) {
+                SemanticType guardType = visitExpression(switchCase.guard(), caseCtx.withoutCalleeAndExpectedType());
+                if (!guardType.isError() && !guardType.isBoolean()) {
+                    model.diagnostics().error(
+                            "E3024",
+                            switchCase.guard().pos(),
+                            "Switch 'when' guard expression must have type 'boolean' (got '" + guardType.displayName() + "')."
+                    );
+                }
+            }
+
             for (Statement stmt : switchCase.statements()) {
                 visitStatement(stmt, caseCtx);
             }
         }
         return PrimitiveType.VOID;
+    }
+
+
+    private SemanticType tryResolveBareSwitchTypeCase(
+            SwitchCase switchCase,
+            SemanticType condType,
+            AnalysisContext switchCtx
+    ) {
+        if (switchCase.expressions().size() != 1) {
+            return null;
+        }
+        Expression expr = switchCase.expressions().getFirst();
+        if (expr instanceof IdentifierExpression idExpr) {
+            String name = idExpr.token().lexeme();
+            if (resolveNonModuleVariable(switchCtx.scope(), name).isPresent()
+                    || model.moduleScope().resolveLocalVariable(name).isPresent()
+                    || !model.resolveImportedVariables(name).isEmpty()) {
+                return null;
+            }
+            if (condType instanceof CompositeSemanticType enumType && enumType.isEnum()
+                    && enumType.resolveEnumVariant(name).isPresent()) {
+                return null;
+            }
+            // Check generic type parameter or visible type
+            SemanticType boundTp = switchCtx.typeBindings().get(name);
+            if (boundTp != null) {
+                return boundTp;
+            }
+            Optional<TypeSymbol> localType = switchCtx.scope().resolveType(name);
+            if (localType.isPresent()) {
+                return localType.get().type();
+            }
+            List<TypeSymbol> imported = model.resolveImportedTypes(name);
+            if (imported.size() == 1) {
+                return imported.getFirst().type();
+            }
+            return BuiltinTypes.coreModel().moduleScope().resolveLocalType(name)
+                    .map(TypeSymbol::type)
+                    .filter(t -> !BuiltinTypes.isPrimitiveCompanion(t))
+                    .orElse(null);
+        }
+        if (expr instanceof MemberAccessExpression mem && !mem.safe()
+                && mem.object() instanceof IdentifierExpression modId) {
+            String modAlias = modId.token().lexeme();
+            String typeName = mem.identifier().lexeme();
+            if (resolveNonModuleVariable(switchCtx.scope(), modAlias).isPresent()) {
+                return null;
+            }
+            Optional<SemanticModel> modOpt = model.getImportedModuleAlias(modAlias);
+            if (modOpt.isPresent()) {
+                return modOpt.get().moduleScope().resolveLocalType(typeName)
+                        .map(TypeSymbol::type)
+                        .orElse(null);
+            }
+        }
+        return null;
     }
 
     @Override
@@ -2374,6 +2479,10 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
     public SemanticType visitIdentifierExpression(IdentifierExpression identifierExpression, AnalysisContext context) {
         Token token = identifierExpression.token();
         String name = token.lexeme();
+        if (Scope.isUnnamed(name)) {
+            model.diagnostics().error("E3098", token.pos(), "Unnamed variable '_' cannot be referenced in an expression.");
+            return ErrorType.INSTANCE;
+        }
 
         // 1. Variável local ou parâmetro.
         Optional<VariableSymbol> localVar = resolveNonModuleVariable(context.scope(), name);
@@ -2979,6 +3088,20 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
     @Override
     public SemanticType visitAssignmentExpression(AssignmentExpression expr, AnalysisContext context) {
         TokenType op = expr.operator().type();
+        if (expr.target() instanceof IdentifierExpression id && Scope.isUnnamed(id.token().lexeme())) {
+            if (op != TokenType.ASSIGN) {
+                model.diagnostics().error("E3098", expr.operator().pos(), "Compound assignment cannot target unnamed discard '_'.");
+                visitExpression(expr.value(), context.withoutCalleeAndExpectedType());
+                return ErrorType.INSTANCE;
+            }
+            SemanticType rhsType = visitExpression(expr.value(), context.withoutCalleeAndExpectedType());
+            if (rhsType.isVoid()) {
+                model.diagnostics().error("E3042", expr.value().pos(), "Cannot assign 'void' expression to '_'.");
+                return ErrorType.INSTANCE;
+            }
+            model.recordExpressionType(id, rhsType);
+            return rhsType;
+        }
         if (op == TokenType.ASSIGN) {
             markRootLocalInitialized(expr.target(), context);
         }

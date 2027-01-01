@@ -263,7 +263,7 @@ final class SemanticExceptionAnalyzer {
             SemanticModel.CatchPlan plan = plans.get(i);
             Scope catchScope = new Scope(ScopeKind.BLOCK, context.scope());
             VariableSymbol varSym = plan.variableSymbol();
-            if (sa.resolveNonModuleVariable(context.scope(), varSym.name()).isPresent()) {
+            if (!Scope.isUnnamed(varSym.name()) && sa.resolveNonModuleVariable(context.scope(), varSym.name()).isPresent()) {
                 model.diagnostics().error(
                         "E3047",
                         clause.variableName().pos(),

@@ -37,11 +37,11 @@ final class SemanticPatternAnalyzer {
         SemanticType targetType = sa.resolver(context).resolve(expr.targetType());
         boolean inGeneric = !context.typeBindings().isEmpty();
         TypeCheckKind kind = classifyTypeCheck(
-                sourceType, targetType, expr.hasBinding(), inGeneric, expr.operator().pos()
+                sourceType, targetType, expr.hasBinding() && !Scope.isUnnamed(expr.bindingName().lexeme()), inGeneric, expr.operator().pos()
         );
         model.recordTypeCheckKind(expr, kind);
 
-        if (expr.hasBinding()) {
+        if (expr.hasBinding() && !Scope.isUnnamed(expr.bindingName().lexeme())) {
             Token nameTok = expr.bindingName();
             String name = nameTok.lexeme();
             if (uncond.containsKey(name) || sa.resolveNonModuleVariable(context.scope(), name).isPresent()) {
@@ -80,6 +80,10 @@ final class SemanticPatternAnalyzer {
 
         Token nameTok = expr.bindingName();
         String name = nameTok.lexeme();
+        if (Scope.isUnnamed(name)) {
+            sa.recordFlow(expr, FlowBindings.unconditionalOf(uncond, innerFlow.unconditionalHasSet()));
+            return valueType;
+        }
         if (uncond.containsKey(name) || sa.resolveNonModuleVariable(context.scope(), name).isPresent()) {
             model.diagnostics().error(
                     "E3047",
@@ -147,7 +151,7 @@ final class SemanticPatternAnalyzer {
         }
         model.recordHasResolution(expr, resolution);
 
-        if (expr.hasBinding()) {
+        if (expr.hasBinding() && !Scope.isUnnamed(expr.bindingName().lexeme())) {
             Token nameTok = expr.bindingName();
             String name = nameTok.lexeme();
             if (uncondVars.containsKey(name) || sa.resolveNonModuleVariable(context.scope(), name).isPresent()) {
@@ -243,7 +247,7 @@ final class SemanticPatternAnalyzer {
         return StaticHasResolver.resolveStaticHas(comp, attrType, needRead, needWrite, needsNullCheck, model.moduleId(), context.currentType(), model);
     }
 
-    private TypeCheckKind classifyTypeCheck(
+    TypeCheckKind classifyTypeCheck(
             SemanticType source,
             SemanticType target,
             boolean hasBinding,

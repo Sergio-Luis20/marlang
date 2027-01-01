@@ -324,6 +324,7 @@ public final class DevirtualizationAnalyzer {
             case SwitchStatement sw -> {
                 collectFieldWritesInExpr(sw.condition(), field, rhsOut, unsafeOut);
                 for (SwitchCase c : sw.cases()) {
+                    if (c.hasGuard()) collectFieldWritesInExpr(c.guard(), field, rhsOut, unsafeOut);
                     for (Statement s : c.statements()) collectFieldWritesInStmt(s, field, rhsOut, unsafeOut);
                 }
             }
@@ -616,6 +617,7 @@ public final class DevirtualizationAnalyzer {
             case SwitchStatement sw -> {
                 collectLocalsAndMutationsInExpr(sw.condition(), localInits, mutated);
                 for (SwitchCase c : sw.cases()) {
+                    if (c.hasGuard()) collectLocalsAndMutationsInExpr(c.guard(), localInits, mutated);
                     for (Statement s : c.statements()) collectLocalsAndMutationsInStmt(s, localInits, mutated);
                 }
             }

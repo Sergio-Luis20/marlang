@@ -17,6 +17,7 @@ import com.mar.compiler.ast.concrete.subnodes.AnnotationUse;
 import com.mar.compiler.ast.concrete.subnodes.DocComment;
 import com.mar.compiler.ast.concrete.subnodes.EnumVariant;
 import com.mar.compiler.ast.concrete.subnodes.Parameter;
+import com.mar.compiler.ast.concrete.subnodes.SwitchCase;
 import com.mar.compiler.ast.concrete.subnodes.PropertyAccessor;
 import com.mar.compiler.ast.concrete.subnodes.VariableDeclarator;
 import com.mar.compiler.ast.MarType;
@@ -394,6 +395,14 @@ public final class SemanticModel {
     private final Map<FieldSymbol, CompositeSemanticType.EnumVariantInfo> variantFieldOwners = new IdentityHashMap<>();
     private final Map<TypeCheckExpression, TypeCheckKind> typeCheckKinds = new IdentityHashMap<>();
     private final Map<Expression, VariableSymbol> patternBindings = new IdentityHashMap<>();
+    private final Map<SwitchCase, SwitchTypePatternPlan> switchTypePatternPlans = new IdentityHashMap<>();
+
+    public record SwitchTypePatternPlan(
+            SemanticType targetType,
+            TypeCheckKind checkKind,
+            VariableSymbol bindingSymbol
+    ) {
+    }
     private final Map<PropertyDeclarationStatement, CompositeSemanticType.PropertyInfo> declaredProperties = new IdentityHashMap<>();
     private final Map<ASTNode, CompositeSemanticType.PropertyInfo> resolvedProperties = new IdentityHashMap<>();
     private final Map<PropertyAccessor, VariableSymbol> setterValueParameters = new IdentityHashMap<>();
@@ -1339,6 +1348,16 @@ public final class SemanticModel {
 
     public Optional<VariableSymbol> getPatternBinding(Expression expr) {
         return Optional.ofNullable(patternBindings.get(expr));
+    }
+
+    public void recordSwitchTypePatternPlan(SwitchCase switchCase, SwitchTypePatternPlan plan) {
+        if (switchCase != null && plan != null) {
+            switchTypePatternPlans.put(switchCase, plan);
+        }
+    }
+
+    public Optional<SwitchTypePatternPlan> getSwitchTypePatternPlan(SwitchCase switchCase) {
+        return Optional.ofNullable(switchTypePatternPlans.get(switchCase));
     }
 
     public void recordPropertyDeclaration(PropertyDeclarationStatement decl, CompositeSemanticType.PropertyInfo info) {

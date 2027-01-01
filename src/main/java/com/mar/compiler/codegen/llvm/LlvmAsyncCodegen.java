@@ -1515,6 +1515,12 @@ final class LlvmAsyncCodegen {
                 collectExprLocals(sw.condition(), locals, twrResources);
                 for (SwitchCase c : sw.cases()) {
                     for (Expression ce : c.expressions()) collectExprLocals(ce, locals, twrResources);
+                    model.getSwitchTypePatternPlan(c).ifPresent(plan -> {
+                        if (plan.bindingSymbol() != null) {
+                            locals.add(plan.bindingSymbol());
+                        }
+                    });
+                    if (c.hasGuard()) collectExprLocals(c.guard(), locals, twrResources);
                     for (Statement cs : c.statements()) collectBodyLocals(cs, locals, twrResources);
                 }
             }
@@ -1672,6 +1678,7 @@ final class LlvmAsyncCodegen {
             case ForEachStatement fe -> containsAwait(fe.iterable()) || containsAwaitStmt(fe.body());
             case SwitchStatement sw -> containsAwait(sw.condition()) || sw.cases().stream().anyMatch(c ->
                     c.expressions().stream().anyMatch(LlvmAsyncCodegen::containsAwait)
+                            || (c.hasGuard() && containsAwait(c.guard()))
                             || c.statements().stream().anyMatch(LlvmAsyncCodegen::containsAwaitStmt));
             case LabeledStatement l -> containsAwaitStmt(l.statement());
             case ReturnStatement r -> containsAwait(r.value());

@@ -24,7 +24,14 @@ public final class Scope {
         return parent;
     }
 
+    public static boolean isUnnamed(String name) {
+        return "_".equals(name);
+    }
+
     public boolean declareVariable(VariableSymbol symbol) {
+        if (kind != ScopeKind.MODULE && isUnnamed(symbol.name())) {
+            return true;
+        }
         return variables.putIfAbsent(symbol.name(), symbol) == null;
     }
 

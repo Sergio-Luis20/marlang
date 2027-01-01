@@ -1873,6 +1873,9 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         return LlvmValue.VOID;
     }
 
+    private record StringSwitchEntry(String value, byte[] utf8, String targetLabel) {
+    }
+
     @Override
     public LlvmValue visitSwitchStatement(SwitchStatement stmt, CodegenContext ctx) {
         String label = ctx.consumePendingLabel();
@@ -1894,6 +1897,16 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         }
         String defaultEntryLabel = fn.nextLabel("switch.def.enter");
 
+        // Pre-allocate pattern binding slots in the enclosing scope (before switchMark)
+        // so bound variables stay alive across switchMark unwind into the case body!
+        String[] patternSlots = new String[cases.size()];
+        for (int i = 0; i < cases.size(); i++) {
+            Optional<SemanticModel.SwitchTypePatternPlan> planOpt = model.getSwitchTypePatternPlan(cases.get(i));
+            if (planOpt.isPresent() && planOpt.get().bindingSymbol() != null) {
+                patternSlots[i] = arcGen.getOrCreatePatternBindingSlot(planOpt.get().bindingSymbol(), ctx);
+            }
+        }
+
         String switchMark = arcGen.emitArcMark(fn);
         ctx.pushCleanup(new CodegenContext.ArcScopeCleanup(switchMark));
         try {
@@ -1903,22 +1916,63 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
                 fn.emit("store " + condVal.typed() + ", ptr " + condSlot);
                 arcGen.registerSlotCleanup(condSlot, condVal.semanticType(), false, fn);
             }
-            for (int i = 0; i < cases.size(); i++) {
-                SwitchCase switchCase = cases.get(i);
-                if (switchCase.isDefault()) {
-                    continue;
+
+            boolean dispatched = tryEmitNativeIntSwitch(condVal, cases, caseEntryLabels, defaultEntryLabel, fn)
+                    || tryEmitStringTrieSwitch(condVal, cases, caseEntryLabels, defaultEntryLabel, fn);
+
+            if (!dispatched) {
+                for (int i = 0; i < cases.size(); i++) {
+                    SwitchCase switchCase = cases.get(i);
+                    if (switchCase.isDefault()) {
+                        continue;
+                    }
+                    Optional<SemanticModel.SwitchTypePatternPlan> patternPlanOpt = model.getSwitchTypePatternPlan(switchCase);
+                    if (patternPlanOpt.isPresent()) {
+                        SemanticModel.SwitchTypePatternPlan plan = patternPlanOpt.get();
+                        boolean bindWeak = plan.bindingSymbol() != null
+                                && plan.bindingSymbol().modifiers().contains(TokenType.KW_WEAK);
+                        String slot = patternSlots[i];
+                        LlvmValue matched = emitTypeCheckOnValue(
+                                condVal, plan.targetType(), plan.checkKind(), slot, bindWeak, fn
+                        );
+                        String nextCheck = fn.nextLabel("switch.next");
+                        if (switchCase.hasGuard()) {
+                            String guardLbl = fn.nextLabel("switch.guard");
+                            fn.emitTerminator("br i1 " + matched.operand() + ", label %" + guardLbl + ", label %" + nextCheck);
+                            fn.startBlock(guardLbl);
+                            LlvmValue guardVal = arcGen.evalInTempScope(ctx, () ->
+                                    opGen.convertValue(eval(switchCase.guard(), ctx), PrimitiveType.BOOLEAN, fn)
+                            );
+                            fn.emitTerminator("br i1 " + guardVal.operand() + ", label %" + caseEntryLabels.get(i) + ", label %" + nextCheck);
+                        } else {
+                            fn.emitTerminator("br i1 " + matched.operand() + ", label %" + caseEntryLabels.get(i) + ", label %" + nextCheck);
+                        }
+                        fn.startBlock(nextCheck);
+                        continue;
+                    }
+
+                    for (Expression caseExpr : switchCase.expressions()) {
+                        LlvmValue eq = arcGen.evalInTempScope(ctx, () -> {
+                            LlvmValue caseVal = eval(caseExpr, ctx);
+                            return opGen.emitEqualityComparison(condVal, caseVal, false, fn);
+                        });
+                        String nextCheck = fn.nextLabel("switch.next");
+                        if (switchCase.hasGuard()) {
+                            String guardLbl = fn.nextLabel("switch.guard");
+                            fn.emitTerminator("br i1 " + eq.operand() + ", label %" + guardLbl + ", label %" + nextCheck);
+                            fn.startBlock(guardLbl);
+                            LlvmValue guardVal = arcGen.evalInTempScope(ctx, () ->
+                                    opGen.convertValue(eval(switchCase.guard(), ctx), PrimitiveType.BOOLEAN, fn)
+                            );
+                            fn.emitTerminator("br i1 " + guardVal.operand() + ", label %" + caseEntryLabels.get(i) + ", label %" + nextCheck);
+                        } else {
+                            fn.emitTerminator("br i1 " + eq.operand() + ", label %" + caseEntryLabels.get(i) + ", label %" + nextCheck);
+                        }
+                        fn.startBlock(nextCheck);
+                    }
                 }
-                for (Expression caseExpr : switchCase.expressions()) {
-                    LlvmValue eq = arcGen.evalInTempScope(ctx, () -> {
-                        LlvmValue caseVal = eval(caseExpr, ctx);
-                        return opGen.emitEqualityComparison(condVal, caseVal, false, fn);
-                    });
-                    String nextCheck = fn.nextLabel("switch.next");
-                    fn.emitTerminator("br i1 " + eq.operand() + ", label %" + caseEntryLabels.get(i) + ", label %" + nextCheck);
-                    fn.startBlock(nextCheck);
-                }
+                fn.emitTerminator("br label %" + defaultEntryLabel);
             }
-            fn.emitTerminator("br label %" + defaultEntryLabel);
         } finally {
             ctx.popCleanup();
         }
@@ -1962,6 +2016,283 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
 
         fn.startBlock(afterLabel);
         return LlvmValue.VOID;
+    }
+
+    /**
+     * Fast Path 1: emits a native LLVM {@code switch iN} instruction (jump table / binary search
+     * even at {@code -O0}) when switching on an integer, {@code char}, or {@code enum} with all
+     * constant unguarded case labels. Preserves first-match-wins semantics by deduplicating labels.
+     */
+    private boolean tryEmitNativeIntSwitch(
+            LlvmValue condVal,
+            List<SwitchCase> cases,
+            List<String> caseEntryLabels,
+            String defaultEntryLabel,
+            FunctionBuilder fn
+    ) {
+        SemanticType condType = QualifiedSemanticType.unwrap(condVal.semanticType());
+        PrimitiveType backingPrim;
+        boolean isEnum = false;
+        if (condType instanceof PrimitiveType pt && (pt.isInteger() || pt.isChar())) {
+            backingPrim = pt;
+        } else if (condType instanceof CompositeSemanticType comp && comp.isEnum()) {
+            backingPrim = comp.enumBackingType();
+            isEnum = true;
+        } else {
+            return false;
+        }
+
+        List<Map.Entry<BigInteger, String>> arms = new ArrayList<>();
+        Set<BigInteger> seenValues = new HashSet<>();
+        for (int i = 0; i < cases.size(); i++) {
+            SwitchCase sc = cases.get(i);
+            if (sc.isDefault()) {
+                continue;
+            }
+            if (sc.hasGuard() || model.getSwitchTypePatternPlan(sc).isPresent()) {
+                return false;
+            }
+            String target = caseEntryLabels.get(i);
+            for (Expression caseExpr : sc.expressions()) {
+                BigInteger constVal = extractConstantSwitchInt(caseExpr, backingPrim, isEnum);
+                if (constVal == null) {
+                    return false;
+                }
+                if (seenValues.add(constVal)) {
+                    arms.add(Map.entry(constVal, target));
+                }
+            }
+        }
+
+        String llvmTy = LlvmTypeMapper.map(backingPrim);
+        StringBuilder sb = new StringBuilder();
+        sb.append("switch ").append(llvmTy).append(' ').append(condVal.operand())
+                .append(", label %").append(defaultEntryLabel).append(" [\n");
+        for (Map.Entry<BigInteger, String> arm : arms) {
+            sb.append("    ").append(llvmTy).append(' ').append(arm.getKey().toString())
+                    .append(", label %").append(arm.getValue()).append('\n');
+        }
+        sb.append("  ]");
+        fn.emitTerminator(sb.toString());
+        return true;
+    }
+
+    private BigInteger extractConstantSwitchInt(Expression expr, PrimitiveType backingPrim, boolean isEnum) {
+        if (isEnum) {
+            Optional<CompositeSemanticType.EnumVariantInfo> ev = model.getResolvedEnumVariant(expr);
+            return ev.map(CompositeSemanticType.EnumVariantInfo::value).orElse(null);
+        }
+        Optional<ConstExpressionEvaluator.ConstValue> folded =
+                ConstExpressionEvaluator.tryEvaluateForTargetType(expr, backingPrim, model);
+        if (folded.isEmpty()) {
+            return null;
+        }
+        return switch (folded.get()) {
+            case ConstExpressionEvaluator.IntVal iv -> iv.value();
+            case ConstExpressionEvaluator.CharVal cv -> BigInteger.valueOf(cv.codePoint());
+            default -> null;
+        };
+    }
+
+    /**
+     * Fast Path 2: emits an {@code O(1)} length-table + discriminating-byte trie dispatch
+     * ({@code switch i64 %len} -> {@code switch i8 %byte} -> single fixed-width load or {@code @memcmp})
+     * for {@code switch (string)} statements with at least 3 distinct constant string labels.
+     */
+    private boolean tryEmitStringTrieSwitch(
+            LlvmValue condVal,
+            List<SwitchCase> cases,
+            List<String> caseEntryLabels,
+            String defaultEntryLabel,
+            FunctionBuilder fn
+    ) {
+        if (QualifiedSemanticType.unwrap(condVal.semanticType()) != StringSemanticType.INSTANCE) {
+            return false;
+        }
+
+        Map<String, String> uniqueTargets = new LinkedHashMap<>();
+        for (int i = 0; i < cases.size(); i++) {
+            SwitchCase sc = cases.get(i);
+            if (sc.isDefault()) {
+                continue;
+            }
+            if (sc.hasGuard() || model.getSwitchTypePatternPlan(sc).isPresent()) {
+                return false;
+            }
+            String target = caseEntryLabels.get(i);
+            for (Expression caseExpr : sc.expressions()) {
+                Optional<ConstExpressionEvaluator.ConstValue> folded = ConstExpressionEvaluator.tryEvaluate(caseExpr, model);
+                if (folded.isEmpty() || !(folded.get() instanceof ConstExpressionEvaluator.StringVal(String sVal))) {
+                    return false;
+                }
+                uniqueTargets.putIfAbsent(sVal, target);
+            }
+        }
+
+        if (uniqueTargets.size() < 3) {
+            return false;
+        }
+
+        Map<Integer, List<StringSwitchEntry>> byLength = new TreeMap<>();
+        for (Map.Entry<String, String> e : uniqueTargets.entrySet()) {
+            byte[] utf8 = e.getKey().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            byLength.computeIfAbsent(utf8.length, _ -> new ArrayList<>())
+                    .add(new StringSwitchEntry(e.getKey(), utf8, e.getValue()));
+        }
+
+        String condPtr = fn.nextTemp("sws.ptr");
+        String condLen = fn.nextTemp("sws.len");
+        fn.emit(condPtr + " = extractvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + condVal.operand() + ", 0");
+        fn.emit(condLen + " = extractvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + condVal.operand() + ", 1");
+
+        Map<Integer, String> lenLabels = new LinkedHashMap<>();
+        StringBuilder lenSwitch = new StringBuilder();
+        lenSwitch.append("switch i64 ").append(condLen)
+                .append(", label %").append(defaultEntryLabel).append(" [\n");
+        for (var entry : byLength.entrySet()) {
+            int len = entry.getKey();
+            if (len == 0) {
+                lenSwitch.append("    i64 0, label %").append(entry.getValue().getFirst().targetLabel()).append('\n');
+            } else {
+                String lbl = fn.nextLabel("sws.len" + len);
+                lenLabels.put(len, lbl);
+                lenSwitch.append("    i64 ").append(len).append(", label %").append(lbl).append('\n');
+            }
+        }
+        lenSwitch.append("  ]");
+        fn.emitTerminator(lenSwitch.toString());
+
+        for (var entry : lenLabels.entrySet()) {
+            int len = entry.getKey();
+            fn.startBlock(entry.getValue());
+            emitStringTrieBucket(condPtr, len, byLength.get(len), new BitSet(len), defaultEntryLabel, fn);
+        }
+        return true;
+    }
+
+    private void emitStringTrieBucket(
+            String condPtr,
+            int len,
+            List<StringSwitchEntry> entries,
+            BitSet usedPositions,
+            String defaultEntryLabel,
+            FunctionBuilder fn
+    ) {
+        if (entries.size() == 1) {
+            StringSwitchEntry only = entries.getFirst();
+            if (usedPositions.cardinality() == len) {
+                // Every single byte of this length was already checked by parent switch instructions!
+                fn.emitTerminator("br label %" + only.targetLabel());
+                return;
+            }
+            emitFixedLengthStringEqualCheck(condPtr, only.value(), only.utf8(), only.targetLabel(), defaultEntryLabel, fn);
+            return;
+        }
+
+        // Choose byte position that maximizes branching factor (minimizes worst-case sub-bucket size)
+        int bestPos = -1;
+        int bestDistinct = 1;
+        int bestMaxBucket = Integer.MAX_VALUE;
+        for (int pos = 0; pos < len; pos++) {
+            if (usedPositions.get(pos)) continue;
+            Map<Integer, Integer> counts = new HashMap<>();
+            int maxB = 0;
+            for (StringSwitchEntry e : entries) {
+                int b = e.utf8()[pos] & 0xFF;
+                int c = counts.merge(b, 1, Integer::sum);
+                if (c > maxB) maxB = c;
+            }
+            int distinct = counts.size();
+            if (distinct > bestDistinct || (distinct == bestDistinct && maxB < bestMaxBucket)) {
+                bestDistinct = distinct;
+                bestMaxBucket = maxB;
+                bestPos = pos;
+            }
+        }
+
+        if (bestPos < 0) {
+            // Fallback (should not happen for distinct strings)
+            emitFixedLengthStringEqualCheck(condPtr, entries.getFirst().value(), entries.getFirst().utf8(),
+                    entries.getFirst().targetLabel(), defaultEntryLabel, fn);
+            return;
+        }
+
+        Map<Integer, List<StringSwitchEntry>> subBuckets = new TreeMap<>();
+        for (StringSwitchEntry e : entries) {
+            subBuckets.computeIfAbsent(e.utf8()[bestPos] & 0xFF, _ -> new ArrayList<>()).add(e);
+        }
+
+        String bytePtr = bestPos == 0 ? condPtr : fn.nextTemp("sws.bp");
+        if (bestPos != 0) {
+            fn.emit(bytePtr + " = getelementptr inbounds i8, ptr " + condPtr + ", i64 " + bestPos);
+        }
+        String byteVal = fn.nextTemp("sws.b");
+        fn.emit(byteVal + " = load i8, ptr " + bytePtr + ", align 1");
+
+        Map<Integer, String> subLabels = new LinkedHashMap<>();
+        StringBuilder bSwitch = new StringBuilder();
+        bSwitch.append("switch i8 ").append(byteVal)
+                .append(", label %").append(defaultEntryLabel).append(" [\n");
+        for (var sub : subBuckets.entrySet()) {
+            int b = sub.getKey();
+            List<StringSwitchEntry> list = sub.getValue();
+            if (list.size() == 1 && usedPositions.cardinality() + 1 == len) {
+                bSwitch.append("    i8 ").append(b).append(", label %").append(list.getFirst().targetLabel()).append('\n');
+            } else {
+                String lbl = fn.nextLabel("sws.b" + bestPos + "_" + b);
+                subLabels.put(b, lbl);
+                bSwitch.append("    i8 ").append(b).append(", label %").append(lbl).append('\n');
+            }
+        }
+        bSwitch.append("  ]");
+        fn.emitTerminator(bSwitch.toString());
+
+        BitSet nextUsed = (BitSet) usedPositions.clone();
+        nextUsed.set(bestPos);
+        for (var sub : subLabels.entrySet()) {
+            fn.startBlock(sub.getValue());
+            emitStringTrieBucket(condPtr, len, subBuckets.get(sub.getKey()), nextUsed, defaultEntryLabel, fn);
+        }
+    }
+
+    private void emitFixedLengthStringEqualCheck(
+            String condPtr,
+            String text,
+            byte[] utf8,
+            String matchLabel,
+            String missLabel,
+            FunctionBuilder fn
+    ) {
+        int len = utf8.length;
+        if (len == 1) {
+            String v = fn.nextTemp("sws.c1");
+            String eq = fn.nextTemp("sws.eq1");
+            fn.emit(v + " = load i8, ptr " + condPtr + ", align 1");
+            fn.emit(eq + " = icmp eq i8 " + v + ", " + (utf8[0] & 0xFF));
+            fn.emitTerminator("br i1 " + eq + ", label %" + matchLabel + ", label %" + missLabel);
+            return;
+        }
+        if (len == 2 || len == 4 || len == 8) {
+            // Little-endian integer load matches x86_64/aarch64 host order; use @memcmp if ever non-LE
+            long expected = 0L;
+            for (int i = 0; i < len; i++) {
+                expected |= ((long) (utf8[i] & 0xFF)) << (i * 8);
+            }
+            String intTy = "i" + (len * 8);
+            String v = fn.nextTemp("sws.cw");
+            String eq = fn.nextTemp("sws.eqw");
+            fn.emit(v + " = load " + intTy + ", ptr " + condPtr + ", align 1");
+            fn.emit(eq + " = icmp eq " + intTy + " " + v + ", " + expected);
+            fn.emitTerminator("br i1 " + eq + ", label %" + matchLabel + ", label %" + missLabel);
+            return;
+        }
+        runtime.declareMemcmp();
+        StringGlobal glob = module.internString(text);
+        String cmp = fn.nextTemp("sws.mc");
+        String eq = fn.nextTemp("sws.eqm");
+        fn.emit(cmp + " = call i32 @memcmp(ptr " + condPtr + ", ptr " + glob.globalName() + ", i64 " + len + ")");
+        fn.emit(eq + " = icmp eq i32 " + cmp + ", 0");
+        fn.emitTerminator("br i1 " + eq + ", label %" + matchLabel + ", label %" + missLabel);
     }
 
     @Override
@@ -2380,6 +2711,11 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
     public LlvmValue visitAssignmentExpression(AssignmentExpression expr, CodegenContext ctx) {
         FunctionBuilder fn = ctx.fn();
         TokenType op = expr.operator().type();
+        if (op == TokenType.ASSIGN
+                && expr.target() instanceof IdentifierExpression id
+                && Scope.isUnnamed(id.token().lexeme())) {
+            return eval(expr.value(), ctx);
+        }
         SemanticType targetType = exprType(expr.target());
         String targetLlvm = LlvmTypeMapper.map(targetType);
 
@@ -4128,10 +4464,20 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
                 () -> new IllegalStateException("Missing TypeCheckKind for 'is' at " + expr.pos())
         );
         SemanticType targetType = model.getResolvedType(expr.targetType()).orElseThrow();
-        VariableSymbol bindingSym = expr.hasBinding() ? model.getPatternBinding(expr).orElseThrow() : null;
+        VariableSymbol bindingSym = expr.hasBinding() ? model.getPatternBinding(expr).orElse(null) : null;
         String slot = bindingSym != null ? arcGen.getOrCreatePatternBindingSlot(bindingSym, ctx) : null;
         boolean bindWeak = bindingSym != null && bindingSym.modifiers().contains(TokenType.KW_WEAK);
+        return emitTypeCheckOnValue(src, targetType, kind, slot, bindWeak, fn);
+    }
 
+    private LlvmValue emitTypeCheckOnValue(
+            LlvmValue src,
+            SemanticType targetType,
+            TypeCheckKind kind,
+            String slot,
+            boolean bindWeak,
+            FunctionBuilder fn
+    ) {
         return switch (kind) {
             case ALWAYS_TRUE -> {
                 if (slot != null) {

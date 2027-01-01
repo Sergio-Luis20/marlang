@@ -11,11 +11,17 @@ import com.mar.compiler.ast.concrete.subnodes.EnumVariant;
 import com.mar.compiler.ast.concrete.subnodes.PropertyAccessor;
 import com.mar.compiler.ast.concrete.subnodes.SwitchCase;
 import com.mar.compiler.semantic.type.CompositeSemanticType;
+import com.mar.compiler.semantic.type.NullType;
+import com.mar.compiler.semantic.type.ObjectSemanticType;
+import com.mar.compiler.semantic.type.OptionalSemanticType;
+import com.mar.compiler.semantic.type.QualifiedSemanticType;
 import com.mar.compiler.semantic.type.SemanticType;
 import com.mar.compiler.semantic.model.GenericSpecialization;
 import com.mar.compiler.semantic.model.SemanticModel;
+import com.mar.compiler.semantic.model.TypeCheckKind;
 import com.mar.compiler.semantic.symbol.FunctionSymbol;
 
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -249,7 +255,7 @@ public final class FlowValidator {
                             allRet = false;
                         }
                     }
-                    yield hasDefault && allRet ? FlowOutcome.RETURNS : FlowOutcome.CONTINUES;
+                    yield (hasDefault || isSealedSwitchExhaustive(model, switchStmt)) && allRet ? FlowOutcome.RETURNS : FlowOutcome.CONTINUES;
                 }
                 default -> FlowOutcome.CONTINUES;
             };
@@ -386,7 +392,7 @@ public final class FlowValidator {
             }
         }
 
-        boolean exhaustive = hasDefault || isEnumSwitchExhaustive(switchStmt) || isBooleanSwitchExhaustive(switchStmt);
+        boolean exhaustive = hasDefault || isEnumSwitchExhaustive(switchStmt) || isBooleanSwitchExhaustive(switchStmt) || isSealedSwitchExhaustive(model, switchStmt);
         return exhaustive && allBranchesReturn ? FlowOutcome.RETURNS : FlowOutcome.CONTINUES;
     }
 
@@ -404,11 +410,107 @@ public final class FlowValidator {
             if (switchCase.isDefault()) {
                 return true;
             }
+            if (switchCase.hasGuard()) {
+                continue;
+            }
             for (Expression caseExpr : switchCase.expressions()) {
                 model.getResolvedEnumVariant(caseExpr).ifPresent(v -> coveredOrdinals.add(v.ordinal()));
             }
         }
         return coveredOrdinals.size() == allVariants.size();
+    }
+
+
+    private static boolean isSealedSwitchExhaustive(SemanticModel model, SwitchStatement switchStmt) {
+        if (model == null) {
+            return false;
+        }
+        Optional<SemanticType> condTypeOpt = model.getExpressionType(switchStmt.condition());
+        if (condTypeOpt.isEmpty()) {
+            return false;
+        }
+        SemanticType unwrapped = QualifiedSemanticType.unwrap(condTypeOpt.get());
+
+        boolean hasUnguardedNull = false;
+        boolean hasUnguardedNonNullCover = false;
+        List<SemanticType> coveredTargets = new ArrayList<>();
+
+        for (SwitchCase c : switchStmt.cases()) {
+            if (c.isDefault()) {
+                return true;
+            }
+            if (c.hasGuard()) {
+                continue;
+            }
+            Optional<SemanticModel.SwitchTypePatternPlan> planOpt = model.getSwitchTypePatternPlan(c);
+            if (planOpt.isPresent()) {
+                SemanticModel.SwitchTypePatternPlan plan = planOpt.get();
+                if (plan.checkKind() == TypeCheckKind.ALWAYS_TRUE) {
+                    return true;
+                }
+                if (plan.checkKind() == TypeCheckKind.NON_NULL_ONLY) {
+                    hasUnguardedNonNullCover = true;
+                }
+                coveredTargets.add(QualifiedSemanticType.unwrap(plan.targetType()));
+            } else {
+                for (Expression expr : c.expressions()) {
+                    if (expr instanceof LiteralExpression lit && lit.token().type() == TokenType.KW_NULL) {
+                        hasUnguardedNull = true;
+                    } else if (model.getExpressionType(expr).map(t -> t == NullType.INSTANCE).orElse(false)) {
+                        hasUnguardedNull = true;
+                    }
+                }
+            }
+        }
+
+        // Optional T? or nullable reference type with both `case null` and a total non-null type pattern
+        if (hasUnguardedNull && hasUnguardedNonNullCover) {
+            return true;
+        }
+
+        // Sealed hierarchy coverage (either directly on sealed type or inside Optional<SealedType> with `case null`)
+        SemanticType sealedCandidate = unwrapped;
+        if (unwrapped instanceof OptionalSemanticType(SemanticType inner)) {
+            if (!hasUnguardedNull) {
+                return false;
+            }
+            sealedCandidate = QualifiedSemanticType.unwrap(inner);
+        }
+
+        if (!(sealedCandidate instanceof CompositeSemanticType sealedRoot)
+                || !sealedRoot.isSealed()
+                || sealedRoot.permittedSubtypes().isEmpty()) {
+            return false;
+        }
+        if (coveredTargets.isEmpty()) {
+            return false;
+        }
+        return isSealedTypeCovered(sealedRoot, coveredTargets, new HashSet<>());
+    }
+
+    private static boolean isSealedTypeCovered(
+            CompositeSemanticType type,
+            List<SemanticType> coveredTargets,
+            Set<CompositeSemanticType> visiting
+    ) {
+        for (SemanticType target : coveredTargets) {
+            if (target == ObjectSemanticType.INSTANCE || (target instanceof CompositeSemanticType tc && type.isSubtypeOf(tc))) {
+                return true;
+            }
+        }
+        if (!type.isSealed() || type.permittedSubtypes().isEmpty() || !visiting.add(type)) {
+            return false;
+        }
+        // A concrete non-abstract sealed base class can be instantiated directly, so its own type must be covered
+        if (type.isClass() && !type.isAbstract()) {
+            return false;
+        }
+        for (CompositeSemanticType sub : type.permittedSubtypes()) {
+            if (!isSealedTypeCovered(sub, coveredTargets, visiting)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static FlowOutcome analyzeSequenceStatic(SemanticModel model, List<Statement> statements) {
@@ -472,7 +574,7 @@ public final class FlowValidator {
                             allYield = false;
                         }
                     }
-                    yield hasDefault && allYield ? FlowOutcome.RETURNS : FlowOutcome.CONTINUES;
+                    yield (hasDefault || isSealedSwitchExhaustive(model, switchStmt)) && allYield ? FlowOutcome.RETURNS : FlowOutcome.CONTINUES;
                 }
                 default -> FlowOutcome.CONTINUES;
             };
@@ -546,6 +648,7 @@ public final class FlowValidator {
         boolean sawTrue = false, sawFalse = false;
         for (SwitchCase sc : switchStmt.cases()) {
             if (sc.isDefault()) return true;
+            if (sc.hasGuard()) continue;
             for (Expression e : sc.expressions()) {
                 if (e instanceof LiteralExpression lit && lit.token().type() == TokenType.BOOLEAN_LIT) {
                     if ("true".equals(lit.token().lexeme())) sawTrue = true;

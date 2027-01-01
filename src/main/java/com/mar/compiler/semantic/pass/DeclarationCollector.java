@@ -20,6 +20,7 @@ import com.mar.compiler.semantic.model.*;
 import com.mar.compiler.semantic.diagnostic.DiagnosticBag;
 import com.mar.compiler.semantic.symbol.FieldSymbol;
 import com.mar.compiler.semantic.symbol.FunctionSymbol;
+import com.mar.compiler.semantic.symbol.Scope;
 import com.mar.compiler.semantic.symbol.Symbol;
 import com.mar.compiler.semantic.symbol.TypeSymbol;
 import com.mar.compiler.semantic.symbol.VariableSymbol;
@@ -2061,6 +2062,9 @@ public final class DeclarationCollector {
                             yield true;
                         }
                     }
+                    if (c.hasGuard() && exprUsesContextualField(c.guard())) {
+                        yield true;
+                    }
                     boolean caseShadow = false;
                     for (Statement cs : c.statements()) {
                         if (cs instanceof VariableDeclarationStatement vd) {
@@ -3427,7 +3431,7 @@ public final class DeclarationCollector {
             }
             String paramName = param.name().lexeme();
 
-            if (!seenNames.add(paramName)) {
+            if (!Scope.isUnnamed(paramName) && !seenNames.add(paramName)) {
                 model.diagnostics().error(
                         "E2008",
                         param.name().pos(),
@@ -3472,6 +3476,11 @@ public final class DeclarationCollector {
     }
 
     private void collectGlobalVariable(VariableDeclarationStatement decl) {
+        for (VariableDeclarator d : decl.declarators()) {
+            if (Scope.isUnnamed(d.name().lexeme())) {
+                model.diagnostics().error("E2075", d.name().pos(), "Unnamed identifier '_' cannot be used as a global variable name.");
+            }
+        }
         Set<TokenType> modifiers = decl.modifiers();
         boolean isExtern = modifiers.contains(TokenType.KW_EXTERN);
         boolean isConst = modifiers.contains(TokenType.KW_CONST);

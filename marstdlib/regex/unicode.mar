@@ -301,48 +301,39 @@ internal class CharClassBuilder {
 
   boolean addUnicodeProperty(string propName, boolean negated) {
     CharClassBuilder sub = new CharClassBuilder();
-    if (propName == "ASCII") {
-      sub.addRange(0u32, 0x7Fu32);
-    } else if (propName == "L" || propName == "Letter" || propName == "Alpha") {
-      sub.addUcdTable(UCD_L);
-    } else if (propName == "Lu" || propName == "Upper") {
-      sub.addUcdTable(UCD_LU);
-    } else if (propName == "Ll" || propName == "Lower") {
-      sub.addUcdTable(UCD_LL);
-    } else if (propName == "Nd" || propName == "Decimal_Number" || propName == "Digit") {
-      sub.addUcdTable(UCD_ND);
-    } else if (propName == "N" || propName == "Number") {
-      sub.addUcdTable(UCD_N);
-    } else if (propName == "Alnum") {
-      sub.addUcdTable(UCD_L);
-      sub.addUcdTable(UCD_ND);
-    } else if (propName == "Word") {
-      sub.addUcdTable(UCD_L);
-      sub.addUcdTable(UCD_ND);
-      sub.addSingle(0x5Fu32);
-    } else if (propName == "XDigit") {
-      sub.addRange(0x30u32, 0x39u32);
-      sub.addRange(0x41u32, 0x46u32);
-      sub.addRange(0x61u32, 0x66u32);
-    } else if (propName == "Z" || propName == "Separator") {
-      sub.addUcdTable(UCD_Z);
-    } else if (propName == "Space") {
-      sub.addSpace(false);
-    } else if (propName == "Blank") {
-      sub.addSingle(0x09u32);
-      sub.addUcdTable(UCD_Z);
-    } else if (propName == "P" || propName == "Punct") {
-      sub.addUcdTable(UCD_P);
-    } else if (propName == "S" || propName == "Symbol") {
-      sub.addUcdTable(UCD_S);
-    } else if (propName == "C" || propName == "Cntrl") {
-      sub.addUcdTable(UCD_C);
-    } else if (propName == "Print") {
-      sub.addRange(0x20u32, 0x7Eu32);
-    } else if (propName == "Graph") {
-      sub.addRange(0x21u32, 0x7Eu32);
-    } else {
-      return false;
+    switch (propName) {
+      case "ASCII" -> sub.addRange(0u32, 0x7Fu32);
+      case "L", "Letter", "Alpha" -> sub.addUcdTable(UCD_L);
+      case "Lu", "Upper" -> sub.addUcdTable(UCD_LU);
+      case "Ll", "Lower" -> sub.addUcdTable(UCD_LL);
+      case "Nd", "Decimal_Number", "Digit" -> sub.addUcdTable(UCD_ND);
+      case "N", "Number" -> sub.addUcdTable(UCD_N);
+      case "Alnum" -> {
+        sub.addUcdTable(UCD_L);
+        sub.addUcdTable(UCD_ND);
+      }
+      case "Word" -> {
+        sub.addUcdTable(UCD_L);
+        sub.addUcdTable(UCD_ND);
+        sub.addSingle(0x5Fu32);
+      }
+      case "XDigit" -> {
+        sub.addRange(0x30u32, 0x39u32);
+        sub.addRange(0x41u32, 0x46u32);
+        sub.addRange(0x61u32, 0x66u32);
+      }
+      case "Z", "Separator" -> sub.addUcdTable(UCD_Z);
+      case "Space" -> sub.addSpace(false);
+      case "Blank" -> {
+        sub.addSingle(0x09u32);
+        sub.addUcdTable(UCD_Z);
+      }
+      case "P", "Punct" -> sub.addUcdTable(UCD_P);
+      case "S", "Symbol" -> sub.addUcdTable(UCD_S);
+      case "C", "Cntrl" -> sub.addUcdTable(UCD_C);
+      case "Print" -> sub.addRange(0x20u32, 0x7Eu32);
+      case "Graph" -> sub.addRange(0x21u32, 0x7Eu32);
+      default -> return false;
     }
 
     if (!negated) {

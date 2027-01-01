@@ -1154,13 +1154,22 @@ public class StatementParser {
             Token caseKeyword = tokens.peek();
             boolean isDefault = false;
             List<Expression> expressions = new ArrayList<>();
+            SwitchCase.TypePattern typePattern = null;
+            Expression guard = null;
 
             if (tokens.match(TokenType.KW_CASE)) {
                 ExpressionParser.enterSwitchCaseHeader();
                 try {
-                    do {
-                        expressions.add(parser.parseExpression());
-                    } while (tokens.match(TokenType.COMMA));
+                    typePattern = tryParseSwitchTypePattern(tokens);
+                    if (typePattern == null) {
+                        do {
+                            expressions.add(parser.parseExpression());
+                        } while (tokens.match(TokenType.COMMA));
+                    }
+                    if (isSwitchWhenKeyword(tokens.peek())) {
+                        tokens.advance(); // consume contextual 'when'
+                        guard = parser.parseExpression();
+                    }
                 } finally {
                     ExpressionParser.exitSwitchCaseHeader();
                 }
@@ -1188,11 +1197,69 @@ public class StatementParser {
                 }
             }
 
-            cases.add(new SwitchCase(caseKeyword, expressions, isDefault, isArrow, statements));
+            cases.add(new SwitchCase(caseKeyword, expressions, typePattern, guard, isDefault, isArrow, statements));
         }
 
         tokens.consume(TokenType.CLOSE_BRACE, "Expected '}' after switch body.");
         return new SwitchStatement(keyword, condition, cases);
+    }
+
+
+    private static boolean isSwitchWhenKeyword(Token tok) {
+        return tok != null && tok.type() == TokenType.IDENTIFIER && "when".equals(tok.lexeme());
+    }
+
+    private static boolean isSwitchHeaderTerminator(Token tok) {
+        return tok != null && (tok.type() == TokenType.ARROW
+                || tok.type() == TokenType.COLON
+                || isSwitchWhenKeyword(tok));
+    }
+
+    /**
+     * Parses a switch type pattern ({@code Type name} or bindingless non-expression types such as
+     * {@code int}, {@code string}, {@code Box<int>}, {@code Foo[]}, {@code Foo*}).
+     * Plain identifier / dot-qualified names without a binding (e.g. {@code case Circle ->} or
+     * {@code case Color.RED ->}) are left to expression parsing and disambiguated semantically.
+     */
+    private SwitchCase.TypePattern tryParseSwitchTypePattern(TokenStream tokens) throws SyntaxException {
+        int typeLen = parser.getTypeParser().skipType(0);
+        if (typeLen <= 0) {
+            return null;
+        }
+        Token afterType = tokens.peek(typeLen);
+        // Form 1: <Type> <bindingName> ('->' | ':' | 'when')
+        if (afterType.type() == TokenType.IDENTIFIER
+                && !isSwitchWhenKeyword(afterType)
+                && isSwitchHeaderTerminator(tokens.peek(typeLen + 1))) {
+            MarType targetType = parser.parseType();
+            Token binding = tokens.consume(TokenType.IDENTIFIER, "Expected pattern variable name.");
+            return new SwitchCase.TypePattern(targetType, binding);
+        }
+        // Form 2: Bindingless unambiguous type syntax (primitive/keyword type, or parameterized/array/pointer/optional type)
+        if (isSwitchHeaderTerminator(afterType)) {
+            boolean unambiguousType = isExplicitNonIdentifierTypeHead(tokens, typeLen);
+            if (unambiguousType) {
+                MarType targetType = parser.parseType();
+                return new SwitchCase.TypePattern(targetType, null);
+            }
+        }
+        return null;
+    }
+
+    private static boolean isExplicitNonIdentifierTypeHead(TokenStream tokens, int typeLen) {
+        TokenType first = tokens.peek(0).type();
+        if (first != TokenType.IDENTIFIER) {
+            return true; // primitive keyword, string, object, dummy, type, const, weak, etc.
+        }
+        // For identifier-led types, it is unambiguously a type (not a dot-chain expression)
+        // if it contains '<', '[', '*', '?', '^', or '(' (generic, array, pointer, optional, managed ref, fn type).
+        for (int i = 1; i < typeLen; i++) {
+            TokenType tt = tokens.peek(i).type();
+            if (tt != TokenType.IDENTIFIER && tt != TokenType.DOT) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private Statement parseIf(boolean isConst, Token constKeyword) throws SyntaxException {
