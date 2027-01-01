@@ -31,6 +31,7 @@ public final class StdlibResolver {
 
     public static final String STDLIB_DIR_NAME = "marstdlib";
     public static final String STDLIB_MARKER_FILE = "core.mar";
+    public static final String SRC_MAR_SUBDIR = "src/mar";
     public static final String ENV_VAR = "MAR_STDLIB";
 
     public static final class InvalidStdlibException extends IllegalArgumentException {
@@ -67,7 +68,7 @@ public final class StdlibResolver {
                         "Invalid --stdlib path (not an existing directory): " + explicit
                 );
             }
-            return Optional.of(explicit);
+            return Optional.of(normalizeStdlibSourceRoot(explicit));
         }
 
         // 2. Environment variable MAR_STDLIB (fail-fast if set and non-blank)
@@ -79,7 +80,7 @@ public final class StdlibResolver {
                         "Invalid " + ENV_VAR + " environment variable (not an existing directory): " + envPath
                 );
             }
-            return Optional.of(envPath);
+            return Optional.of(normalizeStdlibSourceRoot(envPath));
         }
 
         Set<Path> candidates = new LinkedHashSet<>();
@@ -102,7 +103,7 @@ public final class StdlibResolver {
 
         for (Path candidate : candidates) {
             if (isValidStdlibDir(candidate)) {
-                return Optional.of(candidate);
+                return Optional.of(normalizeStdlibSourceRoot(candidate));
             }
         }
 
@@ -123,10 +124,28 @@ public final class StdlibResolver {
         }
     }
 
+    /** Normalizes a stdlib directory to {@code <dir>/src/mar} when that layout is present. */
+    public static Path normalizeStdlibSourceRoot(Path candidate) {
+        if (candidate == null) {
+            return null;
+        }
+        Path abs = candidate.toAbsolutePath().normalize();
+        Path nested = abs.resolve(SRC_MAR_SUBDIR).normalize();
+        if (Files.isDirectory(nested) && Files.isRegularFile(nested.resolve(STDLIB_MARKER_FILE))) {
+            return nested;
+        }
+        return abs;
+    }
+
     static boolean isValidStdlibDir(Path candidate) {
-        return candidate != null
-                && Files.isDirectory(candidate)
-                && Files.isRegularFile(candidate.resolve(STDLIB_MARKER_FILE));
+        if (candidate == null || !Files.isDirectory(candidate)) {
+            return false;
+        }
+        if (Files.isRegularFile(candidate.resolve(STDLIB_MARKER_FILE))) {
+            return true;
+        }
+        Path nested = candidate.resolve(SRC_MAR_SUBDIR).normalize();
+        return Files.isDirectory(nested) && Files.isRegularFile(nested.resolve(STDLIB_MARKER_FILE));
     }
 
     static Optional<Path> getCompilerJarDir() {

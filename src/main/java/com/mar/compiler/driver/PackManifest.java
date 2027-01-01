@@ -46,7 +46,11 @@ import java.util.stream.Stream;
 public final class PackManifest {
 
     public static final String FILE_NAME = "pack.yml";
-    public static final String DEFAULT_RESOURCES_DIR = "resources";
+    public static final String DEFAULT_SRC_DIR = "src/mar";
+    public static final String DEFAULT_RESOURCES_DIR = "src/resources";
+    public static final String LEGACY_RESOURCES_DIR = "resources";
+    public static final String DEFAULT_TEST_SRC_DIR = "src/test";
+    public static final String DEFAULT_TEST_RESOURCES_DIR = "src/test_resources";
 
     public enum PackageKind {
         BIN("bin"),
@@ -119,7 +123,12 @@ public final class PackManifest {
         this.version = version != null && !version.isBlank() ? version : "0.1.0";
         this.kind = kind != null ? kind : PackageKind.BIN;
         this.entry = entry;
-        this.src = src != null && !src.isBlank() ? src : "src";
+        if (src != null && !src.isBlank()) {
+            this.src = src;
+        } else {
+            Path candidate = this.projectDir.resolve(DEFAULT_SRC_DIR).normalize();
+            this.src = Files.isDirectory(candidate) ? DEFAULT_SRC_DIR : "src";
+        }
         this.optLevel = optLevel != null ? optLevel : LlvmNativeBackend.OptLevel.O2;
         this.outDir = outDir != null && !outDir.isBlank() ? outDir : "build";
         this.links = List.copyOf(links != null ? links : List.of());
@@ -178,6 +187,10 @@ public final class PackManifest {
         if (Files.isDirectory(defaultDir)) {
             dirs.add(defaultDir);
         }
+        Path legacyDir = projectDir.resolve(LEGACY_RESOURCES_DIR).normalize();
+        if (Files.isDirectory(legacyDir)) {
+            dirs.add(legacyDir);
+        }
         for (String raw : resources) {
             if (raw == null || raw.isBlank()) {
                 continue;
@@ -226,6 +239,12 @@ public final class PackManifest {
         }
         if (kind == PackageKind.BIN) {
             Path defaultMain = resolveSourceRoot().resolve("main.mar").normalize();
+            if (!Files.isRegularFile(defaultMain)) {
+                Path srcMain = projectDir.resolve("src/main.mar").normalize();
+                if (Files.isRegularFile(srcMain)) {
+                    defaultMain = srcMain;
+                }
+            }
             if (Files.isRegularFile(defaultMain)) {
                 return Optional.of(defaultMain);
             }

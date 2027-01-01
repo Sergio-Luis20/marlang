@@ -504,6 +504,7 @@ internal ubyte[] inflate_raw_ex(
   boolean fixedBuilt = false;
 
   ubyte[19] clLens;
+  @SuppressWarnings("uninitialized")
   ubyte[320] dynLens;
 
   boolean isFinal = false;

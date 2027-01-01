@@ -4,6 +4,7 @@ import com.mar.compiler.codegen.llvm.ClangDriver;
 import com.mar.compiler.codegen.llvm.LlvmNativeBackend;
 import com.mar.compiler.driver.BuildCache;
 import com.mar.compiler.driver.MarProjectCompiler;
+import com.mar.compiler.driver.StdlibResolver;
 import com.mar.compiler.semantic.type.TargetLayout;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.io.TempDir;
@@ -59,8 +60,10 @@ class StdlibSuiteTest {
         Assumptions.assumeTrue(clang.isClangAvailable(), "clang is not available on PATH");
 
         Path projectRoot = resolveProjectRoot();
-        Path stdlibDir = projectRoot.resolve("marstdlib");
-        Path testsDir = projectRoot.resolve("tests/stdlib");
+        Path stdlibDir = StdlibResolver.normalizeStdlibSourceRoot(projectRoot.resolve("marstdlib"));
+        Path testsDir = Files.isDirectory(projectRoot.resolve("marstdlib/src/test"))
+                ? projectRoot.resolve("marstdlib/src/test")
+                : projectRoot.resolve("tests/stdlib");
 
         Assumptions.assumeTrue(
                 Files.isDirectory(stdlibDir) && Files.isDirectory(testsDir),

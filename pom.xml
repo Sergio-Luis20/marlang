@@ -33,7 +33,7 @@
             </resource>
 
             <resource>
-                <directory>${project.basedir}/marstdlib</directory>
+                <directory>${project.basedir}/marstdlib/src/mar</directory>
                 <targetPath>marstdlib</targetPath>
                 <includes>
                     <include>core.mar</include>

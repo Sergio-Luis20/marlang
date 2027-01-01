@@ -14,7 +14,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class StdlibResolverTest {
 
     private static Path createStdlib(Path parent) throws IOException {
-        Path dir = Files.createDirectories(parent.resolve("marstdlib"));
+        Path dir = Files.createDirectories(parent.resolve("marstdlib/src/mar"));
         Files.writeString(dir.resolve(StdlibResolver.STDLIB_MARKER_FILE), "// core marker\n");
         return dir;
     }

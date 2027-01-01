@@ -671,9 +671,19 @@ public final class MarProjectCompiler {
         if (stdlibRoots.isEmpty()) {
             return new LibraryBuildResult(false, null, List.of(), List.of("No modules found in marstdlib: " + stdlibRoot), null);
         }
-        List<Path> stdlibRes = Files.isDirectory(stdlibRoot.resolve("resources"))
-                ? List.of(stdlibRoot.resolve("resources"))
-                : List.of();
+        Path stdlibPkgRoot = stdlibRoot.endsWith(Path.of("src/mar")) && stdlibRoot.getParent() != null
+                ? stdlibRoot.getParent().getParent()
+                : stdlibRoot;
+        List<Path> stdlibRes = new ArrayList<>();
+        for (Path cand : List.of(
+                stdlibPkgRoot.resolve("src/resources").normalize(),
+                stdlibPkgRoot.resolve("resources").normalize(),
+                stdlibRoot.resolve("resources").normalize()
+        )) {
+            if (Files.isDirectory(cand) && !stdlibRes.contains(cand)) {
+                stdlibRes.add(cand);
+            }
+        }
         return buildMarLibInternal("marstdlib", "0.1.7", stdlibRoot, stdlibRoots, stdlibRes, finalOut, effective, true);
     }
 
@@ -1018,8 +1028,20 @@ public final class MarProjectCompiler {
             }
         }
         if (stdlibRoot != null && normFile.startsWith(stdlibRoot)) {
-            Path stdRes = stdlibRoot.resolve(PackManifest.DEFAULT_RESOURCES_DIR).normalize();
-            return Files.isDirectory(stdRes) ? List.of(stdRes) : List.of();
+            Path stdPkg = stdlibRoot.endsWith(Path.of("src/mar")) && stdlibRoot.getParent() != null
+                    ? stdlibRoot.getParent().getParent()
+                    : stdlibRoot;
+            List<Path> out = new ArrayList<>();
+            for (Path cand : List.of(
+                    stdPkg.resolve("src/resources").normalize(),
+                    stdPkg.resolve("resources").normalize(),
+                    stdlibRoot.resolve("resources").normalize()
+            )) {
+                if (Files.isDirectory(cand) && !out.contains(cand)) {
+                    out.add(cand);
+                }
+            }
+            return out;
         }
 
         Set<Path> roots = new LinkedHashSet<>();
@@ -2802,6 +2824,22 @@ public final class MarProjectCompiler {
         return false;
     }
 
+    private static Path inferSiblingSrcMar(Path sourceRoot) {
+        if (sourceRoot == null) return null;
+        Path norm = sourceRoot.toAbsolutePath().normalize();
+        Path testDir = Path.of("src/test");
+        Path testMarDir = Path.of("src/test/mar");
+        Path srcRoot = null;
+        if (norm.endsWith(testMarDir) && norm.getParent() != null && norm.getParent().getParent() != null) {
+            srcRoot = norm.getParent().getParent().getParent();
+        } else if (norm.endsWith(testDir) && norm.getParent() != null) {
+            srcRoot = norm.getParent().getParent();
+        }
+        if (srcRoot == null) return null;
+        Path cand = srcRoot.resolve("src/mar").normalize();
+        return Files.isDirectory(cand) ? cand : null;
+    }
+
     private static Path ownerRootFor(
             Path file,
             Path sourceRoot,
@@ -2839,6 +2877,15 @@ public final class MarProjectCompiler {
             DiscoveryTracker tracker
     ) {
         Path primary = resolveModuleFile(sourceRoot, segments);
+        if (!fileExists(primary, overlays)) {
+            Path siblingSrcMar = inferSiblingSrcMar(sourceRoot);
+            if (siblingSrcMar != null) {
+                Path sibCandidate = resolveModuleFile(siblingSrcMar, segments);
+                if (fileExists(sibCandidate, overlays)) {
+                    return sibCandidate;
+                }
+            }
+        }
         if (fileExists(primary, overlays)) {
             return primary;
         }

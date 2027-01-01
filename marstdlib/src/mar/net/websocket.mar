@@ -407,7 +407,7 @@ class WebSocket implements Closeable {
         throw new WebSocketException("WebSocket frame exceeds maximum message size", 1009u16);
       }
 
-      ubyte[4] maskKey;
+      ubyte[4] maskKey = { 0, 0, 0, 0 };
       if (masked) {
         ubyte[] mk = http_read_exact_bytes(inStream, 4ul, 4ul);
         maskKey[0] = mk[0];

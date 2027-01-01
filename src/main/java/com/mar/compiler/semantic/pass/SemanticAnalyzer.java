@@ -1291,7 +1291,10 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                         model.diagnostics().error("E3047", name.pos(), "Variable '" + name.lexeme() + "' is already declared in this scope.");
                     } else {
                         model.recordVariableDeclaration(declarator, sym);
-                        if (init == null && !isConst && !Scope.isUnnamed(name.lexeme())) {
+                        if (init == null
+                                && !isConst
+                                && !Scope.isUnnamed(name.lexeme())
+                                && !isLocalWarningSuppressed("W3011", "uninitialized")) {
                             uninitializedLocals.add(sym);
                         }
                     }
