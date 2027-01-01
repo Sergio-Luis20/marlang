@@ -16,6 +16,12 @@
  *   `simd_is_ascii`, `simd_xor_bytes`, `simd_sum_i32`, `simd_sum_f32`,
  *   `simd_sum_f64`, `simd_dot_f32`, and `simd_dot_f64`.
  *
+ * - **Explicit Integer Shift & Division Contracts:** every integer vector offers
+ *   safe defaults (`div` checked-wrap, `shl`/`shr` masked), explicit total
+ *   branchless wrap (`divWrap`, `shlWrap`, `shrWrap`) and clamp/saturate
+ *   (`divSat`, `shlClamp`, `shrClamp`), plus `@UnsafeCall` siblings on `div`,
+ *   `shl`, and `shr` for unchecked C/LLVM speed inside `unsafe { ... }` blocks.
+ *
  * @since 0.1.7
  */
 

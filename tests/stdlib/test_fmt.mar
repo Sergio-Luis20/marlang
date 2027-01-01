@@ -84,11 +84,22 @@ void test_format_errors() {
   assert_throws<FormatException>(() -> { format("{:x}", arg("not-an-int")); });
 }
 
+void test_float_formatting_sign_and_exponent_boundaries() {
+  assert_equals("0.00", format_double(0.0, ".2f"));
+  assert_equals("-0.00", format_double(-0.0, ".2f"));
+  assert_equals("1", format_double(1.0, ".0f"));
+  assert_equals("1.00e+03", format_double(1000.0, ".2e"));
+  assert_equals("1.00e-03", format_double(0.001, ".2e"));
+  assert_equals("nan", format_double(double.NAN, ".2f"));
+  assert_equals("inf", format_double(double.POS_INF, ".2f"));
+}
+
 int main() {
   test_integer_formatting_specs();
   test_floating_point_formatting_specs();
   test_alignment_utf8_and_templates();
   test_format_errors();
+  test_float_formatting_sign_and_exponent_boundaries();
   stdout.println("ALL fmt tests passed!");
   return 0;
 }

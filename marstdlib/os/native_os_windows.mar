@@ -17,6 +17,8 @@ private struct WinSystemInfo {
 }
 
 private extern uint GetCurrentProcessId();
+private extern void* GetCurrentProcess();
+private extern int GetProcessHandleCount(void* hProcess, uint* pdwHandleCount);
 private extern void GetSystemInfo(WinSystemInfo* lpSystemInfo);
 private extern int GetComputerNameW(ushort* lpBuffer, uint* nSize);
 private extern uint GetModuleFileNameW(void* hModule, ushort* lpFilename, uint nSize);
@@ -106,4 +108,12 @@ private const int WIN_SIGABRT = 22;
   fflush(null);
   raise(WIN_SIGABRT);
   _exit(3);
+}
+
+@Actual internal ulong native_os_open_handle_count() {
+  uint count = 0u32;
+  if (GetProcessHandleCount(GetCurrentProcess(), &count) != 0) {
+    return (ulong) count;
+  }
+  return 0ul;
 }

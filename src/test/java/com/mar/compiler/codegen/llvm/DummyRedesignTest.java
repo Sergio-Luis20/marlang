@@ -1105,4 +1105,44 @@ class DummyRedesignTest {
 
         assertEquals(0, res.exitCode(), res.output());
     }
+
+    @Test
+    @DisplayName("E2E: explicit cast of an incompatible dynamic dummy field throws CastException")
+    void incompatibleDynamicDummyFieldCastThrowsAtRuntime(@TempDir Path tempDir) throws Exception {
+        String source = """
+                int main() {
+                    dummy value = { int x: 42 }
+                    int caught = 0;
+                    try {
+                        string invalid = (string) value.x;
+                    } catch (CastException ex) {
+                        caught = 1;
+                    }
+                    return caught == 1 ? 0 : 1;
+                }
+                """;
+
+        ClangDriver.ProcessResult result = compileAndRun(source, tempDir, "dynamic_dummy_invalid_field_cast");
+        assertEquals(0, result.exitCode(), result.output());
+    }
+
+    @Test
+    @DisplayName("Semantic: statically known dummy field rejects incompatible initialization without explicit cast")
+    void staticallyKnownDummyFieldRejectsImplicitIncompatibleAssignment() throws Exception {
+        SemanticModel model = check("""
+                dummy User {
+                    int age;
+                }
+                void test() {
+                    User user = { age: 20 }
+                    string invalid = user.age;
+                }
+                """);
+
+        assertTrue(
+                model.diagnostics().errors().stream().anyMatch(d -> "E3048".equals(d.code())),
+                "Expected E3048 for implicit incompatible initialization from a statically known dummy field: "
+                        + model.diagnostics().errors()
+        );
+    }
 }

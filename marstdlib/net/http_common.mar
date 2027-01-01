@@ -258,13 +258,39 @@ public class HttpHeaders implements Cloneable {
     return list.toArray();
   }
 
-  /** Parses and returns the `Content-Length` header value, or `null` if absent. */
+  /**
+   * Parses and returns the `Content-Length` header value, or `null` if absent.
+   *
+   * Per RFC 9110 §8.6 / RFC 9112 §6.3, validates *all* `Content-Length` headers
+   * (including comma-separated lists) and throws `HttpException(400)` if any
+   * value is malformed or multiple values disagree.
+   */
   public ulong? contentLength() {
-    string? raw = get("Content-Length");
-    if (raw == null) {
+    string[] all = getAll("Content-Length");
+    if (all.length == 0ul) {
       return null;
     }
-    return http_parse_decimal_ulong(trim(raw!), "Content-Length");
+    boolean hasVal = false;
+    ulong parsed = 0ul;
+    for (ulong i = 0ul; i < all.length; i++) {
+      string[] parts = split(all[i], ",");
+      for (ulong j = 0ul; j < parts.length; j++) {
+        ulong v = http_parse_decimal_ulong(trim(parts[j]), "Content-Length");
+        if (!hasVal) {
+          parsed = v;
+          hasVal = true;
+        } else if (v != parsed) {
+          throw new HttpException(
+            "Conflicting duplicate Content-Length headers (\{parsed} vs \{v})",
+            HTTP_BAD_REQUEST
+          );
+        }
+      }
+    }
+    if (!hasVal) {
+      return null;
+    }
+    return parsed;
   }
 
   /** Returns the `Content-Type` header value, or `null` if absent. */

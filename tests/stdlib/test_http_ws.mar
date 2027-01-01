@@ -3,6 +3,7 @@ import compression;
 import concurrent;
 import mario;
 import net;
+import strings;
 import testing;
 import time;
 
@@ -246,10 +247,171 @@ void test_http11_server_client_keepalive_chunked_gzip_redirect_multipart_and_web
   }
 }
 
+void test_http_framing_and_url_repeated_slash_regressions() {
+  // RFC 3986 dot-segment removal must not silently collapse repeated slashes (parse AND resolve)
+  Url repeated = Url.parse("https://example.com/a//b");
+  assert_equals("/a//b", repeated.path);
+  Url triple = Url.parse("https://example.com/a///b");
+  assert_equals("/a///b", triple.path);
+  assert_equals("https://example.com/a//b", Url.parse("https://example.com/x").resolve("/a//b").toString());
+  assert_equals("https://example.com/a///b", Url.parse("https://example.com/x").resolve("/a///./b").toString());
+
+  // Conflicting duplicate Content-Length headers must fail; identical duplicates are accepted
+  HttpHeaders duplicates = new HttpHeaders();
+  duplicates.add("Content-Length", "3");
+  duplicates.add("Content-Length", "4");
+  assert_throws<HttpException>(() -> { duplicates.contentLength(); });
+
+  HttpHeaders sameDup = new HttpHeaders();
+  sameDup.add("Content-Length", "5");
+  sameDup.add("Content-Length", "5");
+  assert_equals(5ul, sameDup.contentLength()!);
+
+  // Server must strip Content-Length when response uses Transfer-Encoding: chunked
+  HttpServer server = HttpServer.bind("127.0.0.1", 0u16);
+  server.get("/chunked-framing", (HttpRequest req) -> {
+    return HttpResponse.ok("chunked-body")
+      .withHeader("Transfer-Encoding", "chunked")
+      .withHeader("Content-Length", "999");
+  });
+  server.routeWebSocket("/ws-strict", (WebSocket ws, HttpRequest req) -> {
+    ws.close();
+  });
+  server.start();
+  ushort port = server.localAddr.port;
+  HttpClient client = new HttpClient();
+  try {
+    string base = "http://127.0.0.1:\{port}";
+    HttpResponse response = client.get("\{base}/chunked-framing");
+    assert_equals(200, response.statusCode);
+    assert_equals("chunked-body", response.bodyText());
+    assert_false(response.headers.contains("Content-Length"));
+    assert_true(response.headers.contains("Transfer-Encoding"));
+
+    // Raw socket: ambiguous request with BOTH Transfer-Encoding and Content-Length -> 400 Bad Request
+    TcpStream raw = TcpStream.connect("127.0.0.1", port);
+    try {
+      raw.write("POST /chunked-framing HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\nContent-Length: 5\r\n\r\n0\r\n\r\n");
+      string rawResp = string.fromBytes(raw.readAllBytes());
+      assert_true(index_of(rawResp, "400 Bad Request") != null);
+    } finally {
+      raw.close();
+    }
+
+    // Raw socket: WebSocket upgrade with missing Sec-WebSocket-Version -> 400 Bad Request
+    TcpStream rawWs = TcpStream.connect("127.0.0.1", port);
+    try {
+      rawWs.write("GET /ws-strict HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n");
+      string wsResp = string.fromBytes(rawWs.readAllBytes());
+      assert_true(index_of(wsResp, "400 Bad Request") != null);
+    } finally {
+      rawWs.close();
+    }
+  } finally {
+    client.close();
+    server.stop();
+  }
+}
+
+private string? test_read_crlf_line(InputStream inS) {
+  ByteArrayOutputStream buf = new ByteArrayOutputStream(64ul);
+  while (true) {
+    ubyte? bOpt = inS.readByte();
+    if (bOpt == null) {
+      if (buf.size == 0ul) {
+        return null;
+      }
+      return buf.toString();
+    }
+    ubyte b = bOpt!;
+    if (b == 10u8) {
+      ubyte[] raw = buf.toByteArray();
+      ulong n = raw.length;
+      if (n > 0ul && raw[n - 1ul] == 13u8) {
+        n--;
+      }
+      return string.fromBytes(raw.buffer, n);
+    }
+    buf.writeByte(b);
+  }
+}
+
+private ulong test_skip_headers_and_get_cl(InputStream inS) {
+  ulong cl = 0ul;
+  while (true) {
+    string? lnOpt = test_read_crlf_line(inS);
+    if (lnOpt == null || lnOpt!.length == 0ul) {
+      return cl;
+    }
+    string ln = lnOpt!;
+    if (starts_with_ignore_case_ascii(ln, "Content-Length:")) {
+      string v = trim(slice_bytes(ln, 15ul, ln.length));
+      cl = ulong.parse(v);
+    }
+  }
+}
+
+void test_http_client_does_not_retry_ambiguous_post_on_pooled_connection() {
+  // Fake server: handles 1st GET with keep-alive, then receives POST, counts it, and drops socket!
+  TcpListener fake = TcpListener.bind("127.0.0.1", 0u16);
+  ushort port = fake.localAddr.port;
+  AtomicInt postCount = new AtomicInt(0);
+
+  JoinHandle<boolean> srv = spawn_run("fake-post-drop", () -> {
+    try {
+      TcpStream s = fake.accept();
+      try {
+        BufferedInputStream bi = new BufferedInputStream(s.inputStream);
+        BufferedOutputStream bo = new BufferedOutputStream(s.outputStream);
+        // 1st request: GET -> 200 OK keep-alive
+        test_read_crlf_line(bi);
+        test_skip_headers_and_get_cl(bi);
+        bo.write("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\nok");
+        bo.flush();
+        // 2nd request on same pooled socket: POST -> record execution and close without replying!
+        string? line2 = test_read_crlf_line(bi);
+        if (line2 != null && starts_with(line2!, "POST ")) {
+          ulong cl = test_skip_headers_and_get_cl(bi);
+          if (cl > 0ul) {
+            bi.readNBytes(cl);
+          }
+          postCount.incrementAndGet();
+        }
+      } finally {
+        s.close();
+      }
+      // Accept a second connection briefly just to detect if client illegally retried POST!
+      fake.setAcceptTimeout(Duration.ofMillis(120l));
+      try {
+        TcpStream s2 = fake.accept();
+        postCount.incrementAndGet();
+        s2.close();
+      } catch (SocketTimeoutException ignored) {
+      }
+    } catch (Throwable ignored) {
+    }
+  });
+
+  HttpClient client = new HttpClient();
+  try {
+    string base = "http://127.0.0.1:\{port}";
+    HttpResponse r1 = client.get("\{base}/warm");
+    assert_equals(200, r1.statusCode);
+    assert_throws<IOException>(() -> { client.post("\{base}/charge", "amount=100", "text/plain"); });
+    srv.joinTimeout(Duration.ofSeconds(2l));
+    assert_equals(1, postCount.load());
+  } finally {
+    client.close();
+    fake.close();
+  }
+}
+
 int main() {
   test_url_parsing_encoding_and_resolution();
   test_headers_and_multipart_binary_roundtrip();
   test_http11_server_client_keepalive_chunked_gzip_redirect_multipart_and_websocket();
+  test_http_framing_and_url_repeated_slash_regressions();
+  test_http_client_does_not_retry_ambiguous_post_on_pooled_connection();
   stdout.println("ALL HTTP/1.1, Multipart, URL & WebSocket tests passed!");
   return 0;
 }

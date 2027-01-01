@@ -241,10 +241,116 @@ void test_http3_multiplexing_large_payload_gzip_and_multipart() {
   }
 }
 
+void test_quic_ack_ranges_discontinuous_vector() {
+  // Exact vector from RFC 9000 §19.3:
+  // Largest=100, Delay=0, RangeCount=1, FirstRange=2 -> [98,100]
+  // Gap1=2 -> next_largest = 98 - 2 - 2 = 94; AckRange1=1 -> [93,94]
+  // Gaps 95, 96, 97 must NOT be acknowledged!
+  ByteArrayOutputStream ackBody = new ByteArrayOutputStream(16ul);
+  quic_encode_varint(ackBody, 100ul);
+  quic_encode_varint(ackBody, 0ul);
+  quic_encode_varint(ackBody, 1ul);
+  quic_encode_varint(ackBody, 2ul);
+  quic_encode_varint(ackBody, 2ul);
+  quic_encode_varint(ackBody, 1ul);
+  ubyte[] raw = ackBody.toByteArray();
+
+  ulong pos = 0ul;
+  QuicAckRange[] ranges = quic_decode_ack_ranges(raw.buffer, raw.length, &pos);
+  assert_equals(raw.length, pos);
+  assert_equals(2ul, ranges.length);
+  assert_equals(98ul, ranges[0].start);
+  assert_equals(100ul, ranges[0].end);
+  assert_equals(93ul, ranges[1].start);
+  assert_equals(94ul, ranges[1].end);
+
+  assert_true(quic_ack_ranges_contain(ranges, 93ul));
+  assert_true(quic_ack_ranges_contain(ranges, 94ul));
+  assert_false(quic_ack_ranges_contain(ranges, 95ul));
+  assert_false(quic_ack_ranges_contain(ranges, 96ul));
+  assert_false(quic_ack_ranges_contain(ranges, 97ul));
+  assert_true(quic_ack_ranges_contain(ranges, 98ul));
+  assert_true(quic_ack_ranges_contain(ranges, 99ul));
+  assert_true(quic_ack_ranges_contain(ranges, 100ul));
+
+  ByteArrayOutputStream badAck = new ByteArrayOutputStream(8ul);
+  quic_encode_varint(badAck, 5ul);
+  quic_encode_varint(badAck, 0ul);
+  quic_encode_varint(badAck, 0ul);
+  quic_encode_varint(badAck, 10ul);
+  ubyte[] badRaw = badAck.toByteArray();
+  assert_throws<QuicException>(() -> {
+    ulong p2 = 0ul;
+    quic_decode_ack_ranges(badRaw.buffer, badRaw.length, &p2);
+  });
+}
+
+void test_quic_small_window_flow_control_and_http3_incremental_limits() {
+  Ed25519KeyPair kp = ed25519_generate_keypair();
+  X509Certificate cert = h3_test_make_ed25519_cert(kp);
+  TlsServerIdentity id = TlsServerIdentity.fromEd25519((X509Certificate[]) { cert }, kp.seed);
+
+  // Small initial flow-control windows (4 KiB stream, 8 KiB conn) transferring 20 KiB -> exercises MAX_DATA / MAX_STREAM_DATA!
+  QuicTransportParams tightTp = QuicTransportParams();
+  tightTp.initialMaxData = 8192ul;
+  tightTp.initialMaxStreamDataBidiLocal = 4096ul;
+  tightTp.initialMaxStreamDataBidiRemote = 4096ul;
+
+  Http3ServerConfig srvCfg = new Http3ServerConfig(id).withMaxBodyBytes(4096ul);
+  srvCfg.quicConfig.withTransportParams(tightTp);
+  Http3Server server = Http3Server.bind("127.0.0.1", 0u16, srvCfg);
+
+  server.get("/stream-20k", (HttpRequest req) -> {
+    ubyte[] data = new ubyte[20480];
+    for (ulong i = 0ul; i < data.length; i++) {
+      data[i] = (ubyte) ((i * 17ul + 3ul) & 0xFFul);
+    }
+    return HttpResponse.bytes(data, "application/octet-stream");
+  });
+
+  server.start();
+  ushort port = server.localAddr.port;
+  string base = "https://127.0.0.1:\{port}";
+
+  QuicConfig qCfg = QuicConfig.defaultConfig()
+    .withAlpn((string[]) { "h3" })
+    .withVerifyCertificate(false)
+    .withVerifyHostname(false)
+    .withTransportParams(tightTp);
+  Http3ClientConfig cliCfg = Http3ClientConfig.defaultConfig()
+    .withQuicConfig(qCfg)
+    .withMaxResponseBytes(65536ul);
+  Http3Client client = new Http3Client(cliCfg);
+
+  try {
+    HttpResponse r20k = client.get("\{base}/stream-20k");
+    assert_equals(200, r20k.statusCode);
+    assert_equals(20480ul, r20k.body.length);
+    assert_equals((ubyte) 3u8, r20k.body[0]);
+    assert_equals((ubyte) ((20479ul * 17ul + 3ul) & 0xFFul), r20k.body[20479]);
+
+    // Client incremental maxResponseBytes enforcement (2 KiB limit vs 20 KiB response)
+    Http3ClientConfig tinyCliCfg = Http3ClientConfig.defaultConfig()
+      .withQuicConfig(qCfg)
+      .withMaxResponseBytes(2048ul);
+    Http3Client tinyClient = new Http3Client(tinyCliCfg);
+    try {
+      assert_throws<Http3Exception>(() -> { tinyClient.get("\{base}/stream-20k"); });
+    } finally {
+      tinyClient.close();
+    }
+  } finally {
+    client.close();
+    server.stop();
+  }
+}
+
 int main() {
   test_quic_varints_rfc9001_keys_and_qpack();
   test_quic_transport_handshake_and_streams();
   test_http3_multiplexing_large_payload_gzip_and_multipart();
+  test_quic_ack_ranges_discontinuous_vector();
+  test_quic_small_window_flow_control_and_http3_incremental_limits();
   stdout.println("ALL QUIC v1, QPACK & HTTP/3 tests passed!");
   return 0;
 }

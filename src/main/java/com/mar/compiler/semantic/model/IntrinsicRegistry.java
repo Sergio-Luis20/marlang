@@ -276,7 +276,7 @@ public final class IntrinsicRegistry {
                 }
                 yield Optional.empty();
             }
-            case "simd.shl", "simd.shr" -> {
+            case "simd.shl", "simd.shr", "simd.shl_unchecked", "simd.shr_unchecked" -> {
                 if (params.size() != 2) {
                     yield Optional.of("Intrinsic '" + name + "' expects signature '(V, uint) -> V'.");
                 }

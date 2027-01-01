@@ -44,6 +44,111 @@ internal ubyte[] h3_encode_settings_stream() {
   return streamBuf.toByteArray();
 }
 
+// ==================== Incremental Bounded HTTP/3 Frame Reader ====================
+
+/**
+ * Incremental frame reader over a `QuicStream` that enforces header, body, and
+ * skipped-frame byte budgets **before** accumulating unbounded data in memory.
+ */
+internal class H3StreamReader {
+  private QuicStream stream;
+  private ubyte[] buf;
+  private ulong pos;
+  private boolean eof;
+
+  public H3StreamReader(QuicStream stream) {
+    this.stream = stream;
+    this.buf = new ubyte[0];
+    this.pos = 0ul;
+    this.eof = false;
+  }
+
+  private boolean ensureByte() {
+    if (pos < buf.length) {
+      return true;
+    }
+    if (eof) {
+      return false;
+    }
+    ubyte[] chunk = stream.read(4096ul);
+    if (chunk.length == 0ul) {
+      eof = true;
+      return false;
+    }
+    buf = chunk;
+    pos = 0ul;
+    return true;
+  }
+
+  private ubyte readByteRequired() {
+    if (!ensureByte()) {
+      throw new Http3Exception("Unexpected EOF inside HTTP/3 frame", H3_ERR_FRAME_ERROR, stream.streamId);
+    }
+    ubyte b = buf[pos];
+    pos++;
+    return b;
+  }
+
+  /** Reads one QUIC varint incrementally; returns `null` only on clean EOF at frame boundary. */
+  public ulong? readVarintOrEof() {
+    if (!ensureByte()) {
+      return null;
+    }
+    ubyte first = buf[pos];
+    pos++;
+    uint prefix = (uint) (first >> 6u8);
+    ulong width = 1ul << (ulong) prefix;
+    ulong v = (ulong) (first & 0x3Fu8);
+    for (ulong i = 1ul; i < width; i++) {
+      v = (v << 8ul) | (ulong) readByteRequired();
+    }
+    return v;
+  }
+
+  public ulong readVarintRequired() {
+    ulong? v = readVarintOrEof();
+    if (v == null) {
+      throw new Http3Exception("Unexpected EOF reading HTTP/3 frame varint", H3_ERR_FRAME_ERROR, stream.streamId);
+    }
+    return v!;
+  }
+
+  /** Reads exactly `length` bytes directly into `dest` incrementally (never buffers full stream first). */
+  public void readExactInto(ByteArrayOutputStream dest, ulong length) {
+    ulong rem = length;
+    while (rem > 0ul) {
+      if (!ensureByte()) {
+        throw new Http3Exception("Truncated HTTP/3 frame payload", H3_ERR_FRAME_ERROR, stream.streamId);
+      }
+      ulong avail = buf.length - pos;
+      ulong take = avail < rem ? avail : rem;
+      dest.write((const byte*) buf.buffer, pos, take);
+      pos += take;
+      rem -= take;
+    }
+  }
+
+  public ubyte[] readExactBytes(ulong length) {
+    ByteArrayOutputStream out = new ByteArrayOutputStream(length > 4096ul ? 4096ul : length);
+    readExactInto(out, length);
+    return out.toByteArray();
+  }
+
+  /** Skips `length` bytes of an unknown extension frame without retaining them in memory. */
+  public void skipBytes(ulong length) {
+    ulong rem = length;
+    while (rem > 0ul) {
+      if (!ensureByte()) {
+        throw new Http3Exception("Truncated HTTP/3 extension frame", H3_ERR_FRAME_ERROR, stream.streamId);
+      }
+      ulong avail = buf.length - pos;
+      ulong take = avail < rem ? avail : rem;
+      pos += take;
+      rem -= take;
+    }
+  }
+}
+
 // ==================== Http3ClientConfig, Http3Connection & Http3Client ====================
 
 /**
@@ -55,6 +160,7 @@ public class Http3ClientConfig {
   public QuicConfig quicConfig;
   public boolean autoDecompress;
   public boolean useHuffman;
+  public ulong maxHeaderBytes;
   public ulong maxResponseBytes;
   public string userAgent;
 
@@ -62,6 +168,7 @@ public class Http3ClientConfig {
     this.quicConfig = QuicConfig.defaultConfig().withAlpn((string[]) { "h3" });
     this.autoDecompress = true;
     this.useHuffman = true;
+    this.maxHeaderBytes = 65536ul;
     this.maxResponseBytes = 64ul * 1024ul * 1024ul;
     this.userAgent = "Mar-Http3/0.1.7";
   }
@@ -73,6 +180,7 @@ public class Http3ClientConfig {
   public Http3ClientConfig withQuicConfig(QuicConfig cfg) { this.quicConfig = cfg; return this; }
   public Http3ClientConfig withAutoDecompress(boolean v) { this.autoDecompress = v; return this; }
   public Http3ClientConfig withUseHuffman(boolean v) { this.useHuffman = v; return this; }
+  public Http3ClientConfig withMaxHeaderBytes(ulong maxB) { this.maxHeaderBytes = maxB; return this; }
   public Http3ClientConfig withMaxResponseBytes(ulong maxB) { this.maxResponseBytes = maxB; return this; }
   public Http3ClientConfig withUserAgent(string ua) { this.userAgent = ua; return this; }
 }
@@ -106,7 +214,6 @@ public class Http3Connection implements Closeable {
     this.qpackEnc = new QpackEncoder(config.useHuffman);
     this.qpackDec = new QpackDecoder();
 
-    // Open client unidirectional Control stream and send initial SETTINGS frame (RFC 9114 §6.2.1)
     QuicStream ctrl = quic.openUnidirectionalStream();
     ctrl.write(h3_encode_settings_stream());
   }
@@ -115,7 +222,6 @@ public class Http3Connection implements Closeable {
   public string negotiatedAlpn => quic.negotiatedAlpn;
   public boolean isClosed => quic.isClosed;
 
-  /** Establishes a QUIC v1 + HTTP/3 (`h3`) connection to `url`. */
   public static Http3Connection connect(Url url, Http3ClientConfig config) {
     Http3ClientConfig cfg = config != null ? config : Http3ClientConfig.defaultConfig();
     QuicConnection q = QuicConnection.connect(url.host, url.port, cfg.quicConfig);
@@ -123,8 +229,9 @@ public class Http3Connection implements Closeable {
   }
 
   /**
-   * Sends an `HttpRequest` on a dedicated bidirectional QUIC stream and returns
-   * its decoded `HttpResponse`. Safe to invoke concurrently across threads/fibers.
+   * Sends an `HttpRequest` on a dedicated bidirectional QUIC stream and decodes
+   * the response incrementally, enforcing `maxHeaderBytes` and `maxResponseBytes`
+   * immediately as frames arrive (resetting the stream early on overflow).
    */
   public HttpResponse send(HttpRequest request) {
     if (request == null) {
@@ -149,26 +256,31 @@ public class Http3Connection implements Closeable {
     QuicStream stream = quic.openBidirectionalStream();
     stream.writeBytes(reqFrames.toByteArray(), true);
 
-    ubyte[] rawResp = stream.readAllBytes();
-    if (rawResp.length == 0ul) {
-      throw new Http3Exception("HTTP/3 server closed stream \{stream.streamId} without response", H3_ERR_MESSAGE_ERROR, stream.streamId);
-    }
-
+    H3StreamReader reader = new H3StreamReader(stream);
     int statusCode = 0;
+    boolean sawHeaders = false;
     HttpHeaders respHeaders = new HttpHeaders();
     ByteArrayOutputStream respBody = new ByteArrayOutputStream(256ul);
-    ulong pos = 0ul;
-    ulong len = rawResp.length;
+    ulong skippedUnknown = 0ul;
 
-    while (pos < len) {
-      ulong fType = quic_decode_varint(rawResp.buffer, len, &pos);
-      ulong fLen = quic_decode_varint(rawResp.buffer, len, &pos);
-      if (fLen > len - pos) {
-        throw new Http3Exception("Truncated HTTP/3 response frame", H3_ERR_FRAME_ERROR, stream.streamId);
+    while (true) {
+      ulong? fTypeOpt = reader.readVarintOrEof();
+      if (fTypeOpt == null) {
+        break;
       }
+      ulong fType = fTypeOpt!;
+      ulong fLen = reader.readVarintRequired();
+
       if (fType == H3_FRAME_HEADERS) {
-        ubyte[] block = new ubyte[fLen];
-        if (fLen > 0ul) mem.copy((void*) block.buffer, (const void*) (rawResp.buffer + pos), fLen);
+        if (fLen > config.maxHeaderBytes) {
+          stream.reset(H3_ERR_MESSAGE_ERROR);
+          throw new Http3Exception(
+            "HTTP/3 response HEADERS frame (\{fLen} B) exceeds maxHeaderBytes (\{config.maxHeaderBytes} B)",
+            H3_ERR_MESSAGE_ERROR,
+            stream.streamId
+          );
+        }
+        ubyte[] block = reader.readExactBytes(fLen);
         HttpHeader[] decoded = qpackDec.decode(block);
         for (ulong i = 0ul; i < decoded.length; i++) {
           string k = decoded[i].name;
@@ -179,15 +291,31 @@ public class Http3Connection implements Closeable {
             respHeaders.add(k, v);
           }
         }
+        sawHeaders = true;
       } else if (fType == H3_FRAME_DATA) {
         if (fLen > config.maxResponseBytes || respBody.size > config.maxResponseBytes - fLen) {
-          throw new Http3Exception("HTTP/3 response exceeds maxResponseBytes", H3_ERR_MESSAGE_ERROR, stream.streamId);
+          stream.reset(H3_ERR_MESSAGE_ERROR);
+          throw new Http3Exception(
+            "HTTP/3 response body exceeds maxResponseBytes (\{config.maxResponseBytes} B)",
+            H3_ERR_MESSAGE_ERROR,
+            stream.streamId
+          );
         }
         if (fLen > 0ul) {
-          respBody.write((const byte*) rawResp.buffer, pos, fLen);
+          reader.readExactInto(respBody, fLen);
         }
+      } else {
+        if (fLen > config.maxHeaderBytes || skippedUnknown > config.maxHeaderBytes - fLen) {
+          stream.reset(H3_ERR_FRAME_UNEXPECTED);
+          throw new Http3Exception("HTTP/3 unknown/extension frame exceeds safety budget", H3_ERR_FRAME_UNEXPECTED, stream.streamId);
+        }
+        skippedUnknown += fLen;
+        reader.skipBytes(fLen);
       }
-      pos += fLen;
+    }
+
+    if (!sawHeaders) {
+      throw new Http3Exception("HTTP/3 server closed stream \{stream.streamId} without HEADERS", H3_ERR_MESSAGE_ERROR, stream.streamId);
     }
 
     ubyte[] bodyBytes = respBody.toByteArray();
@@ -288,22 +416,26 @@ public class Http3Client implements Closeable {
  */
 public class Http3ServerConfig {
   public QuicServerConfig quicConfig;
+  public ulong maxHeaderBytes;
   public ulong maxBodyBytes;
   public boolean useHuffman;
 
   public Http3ServerConfig(TlsServerIdentity identity) {
     this.quicConfig = new QuicServerConfig(identity).withAlpn((string[]) { "h3" });
+    this.maxHeaderBytes = 65536ul;
     this.maxBodyBytes = 16ul * 1024ul * 1024ul;
     this.useHuffman = true;
   }
 
+  public Http3ServerConfig withMaxHeaderBytes(ulong maxB) { this.maxHeaderBytes = maxB; return this; }
   public Http3ServerConfig withMaxBodyBytes(ulong maxB) { this.maxBodyBytes = maxB; return this; }
   public Http3ServerConfig withUseHuffman(boolean v) { this.useHuffman = v; return this; }
 }
 
 /**
  * Lightweight, multiplexed HTTP/3 server (RFC 9114) over QUIC v1 / UDP,
- * reusing `HttpHandler`, `HttpRequest`, `HttpResponse`, and `MultipartForm`.
+ * reusing `HttpHandler`, `HttpRequest`, `HttpResponse`, and `MultipartForm`,
+ * with incremental header and body size enforcement.
  *
  * @since 0.1.7
  */
@@ -396,7 +528,6 @@ public class Http3Server implements Closeable {
 
   private void serveConnection(QuicConnection conn) {
     try {
-      // Send server Control stream SETTINGS
       QuicStream ctrl = conn.openUnidirectionalStream();
       ctrl.write(h3_encode_settings_stream());
 
@@ -418,29 +549,29 @@ public class Http3Server implements Closeable {
   private void handleRequestStream(QuicStream stream) {
     QpackDecoder dec = new QpackDecoder();
     QpackEncoder enc = new QpackEncoder(config.useHuffman);
+    H3StreamReader reader = new H3StreamReader(stream);
     try {
-      ubyte[] rawReq = stream.readAllBytes();
-      if (rawReq.length == 0ul) {
-        return;
-      }
-
       HttpMethod method = HttpMethod.GET;
       string target = "/";
+      boolean sawHeaders = false;
       HttpHeaders headers = new HttpHeaders();
       ByteArrayOutputStream bodyBuf = new ByteArrayOutputStream(128ul);
+      ulong skippedUnknown = 0ul;
 
-      ulong pos = 0ul;
-      ulong len = rawReq.length;
-      while (pos < len) {
-        ulong fType = quic_decode_varint(rawReq.buffer, len, &pos);
-        ulong fLen = quic_decode_varint(rawReq.buffer, len, &pos);
-        if (fLen > len - pos) {
-          stream.reset(H3_ERR_FRAME_ERROR);
-          return;
+      while (true) {
+        ulong? fTypeOpt = reader.readVarintOrEof();
+        if (fTypeOpt == null) {
+          break;
         }
+        ulong fType = fTypeOpt!;
+        ulong fLen = reader.readVarintRequired();
+
         if (fType == H3_FRAME_HEADERS) {
-          ubyte[] block = new ubyte[fLen];
-          if (fLen > 0ul) mem.copy((void*) block.buffer, (const void*) (rawReq.buffer + pos), fLen);
+          if (fLen > config.maxHeaderBytes) {
+            stream.reset(H3_ERR_MESSAGE_ERROR);
+            return;
+          }
+          ubyte[] block = reader.readExactBytes(fLen);
           HttpHeader[] decoded = dec.decode(block);
           for (ulong i = 0ul; i < decoded.length; i++) {
             string k = decoded[i].name;
@@ -455,16 +586,27 @@ public class Http3Server implements Closeable {
               headers.add(k, v);
             }
           }
+          sawHeaders = true;
         } else if (fType == H3_FRAME_DATA) {
           if (fLen > config.maxBodyBytes || bodyBuf.size > config.maxBodyBytes - fLen) {
             stream.reset(H3_ERR_MESSAGE_ERROR);
             return;
           }
           if (fLen > 0ul) {
-            bodyBuf.write((const byte*) rawReq.buffer, pos, fLen);
+            reader.readExactInto(bodyBuf, fLen);
           }
+        } else {
+          if (fLen > config.maxHeaderBytes || skippedUnknown > config.maxHeaderBytes - fLen) {
+            stream.reset(H3_ERR_FRAME_UNEXPECTED);
+            return;
+          }
+          skippedUnknown += fLen;
+          reader.skipBytes(fLen);
         }
-        pos += fLen;
+      }
+
+      if (!sawHeaders) {
+        return;
       }
 
       HttpRequest req = new HttpRequest(method, target);

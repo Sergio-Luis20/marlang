@@ -238,11 +238,108 @@ void test_vectorized_bulk_ops() {
   assert_approx(expDotD, simd_dot_f64(da, db), 1e-9);
 }
 
+void test_simd_slice_guards_and_unaligned_memory_access() {
+  ubyte[15] tooShort;
+  assert_throws<IndexOutOfBoundsException>(() -> { U8x16.load(tooShort); });
+
+  ubyte[17] raw;
+  for (ulong i = 0ul; i < raw.length; i++) {
+    raw[i] = (ubyte) (i + 10ul);
+  }
+
+  U8x16 loaded;
+  unsafe {
+    // Pointer starts 1 byte after array base (deliberately unaligned).
+    loaded = U8x16.load(&raw[0] + 1ul);
+  }
+
+  ubyte[16] out;
+  loaded.store(out);
+  for (ulong i = 0ul; i < out.length; i++) {
+    assert_equals(raw[i + 1ul], out[i]);
+  }
+
+  ubyte[15] tooShortDst;
+  assert_throws<IndexOutOfBoundsException>(() -> { loaded.store(tooShortDst); });
+}
+
+void test_simd_shift_and_div_wrap_clamp_and_unsafe_contracts() {
+  // 1. Shifts on unsigned 8-bit (U8x16, LANE_BITS = 8)
+  U8x16 u8v = U8x16.splat(0x81u8);
+  assert_equals(0x02u8, u8v.shl(9u32).get(0ul));       // safe default = wrap (9 & 7 == 1)
+  assert_equals(0x02u8, u8v.shlWrap(9u32).get(0ul));
+  assert_equals(0x00u8, u8v.shlClamp(8u32).get(0ul));  // clamp >= 8 -> 0
+  assert_equals(0x00u8, u8v.shlClamp(32u32).get(0ul));
+  assert_equals(0x40u8, u8v.shr(9u32).get(0ul));       // 9 & 7 == 1 -> 0x81 >> 1 = 0x40
+  assert_equals(0x40u8, u8v.shrWrap(9u32).get(0ul));
+  assert_equals(0x00u8, u8v.shrClamp(8u32).get(0ul));  // unsigned clamp -> 0
+
+  // 2. Shifts on signed 32-bit (I32x4, LANE_BITS = 32)
+  int[4] sIn = { -16, 16, int.MIN_VALUE, 1 };
+  I32x4 sVec = I32x4.load(sIn);
+  assert_equals(-8, sVec.shrWrap(33u32).get(0ul));     // 33 & 31 == 1
+  assert_equals(-1, sVec.shrClamp(32u32).get(0ul));    // negative lane arithmetic sign fill -> -1
+  assert_equals(0,  sVec.shrClamp(32u32).get(1ul));    // positive lane arithmetic sign fill -> 0
+  assert_equals(-1, sVec.shrClamp(100u32).get(2ul));
+  assert_equals(0,  sVec.shlClamp(32u32).get(3ul));
+
+  // 3. Safe div (throws on 0; signed MIN / -1 wraps to MIN without UB)
+  int[4] numArr = { int.MIN_VALUE, -20, 42, 100 };
+  int[4] denNoZero = { -1, 4, 6, 10 };
+  int[4] denWithZero = { -1, 0, 6, 10 };
+  I32x4 vNum = I32x4.load(numArr);
+  I32x4 vDenOk = I32x4.load(denNoZero);
+  I32x4 vDenZero = I32x4.load(denWithZero);
+
+  I32x4 dSafe = vNum.div(vDenOk);
+  assert_equals(int.MIN_VALUE, dSafe.get(0ul));        // MIN / -1 wraps to MIN safely
+  assert_equals(-5, dSafe.get(1ul));
+  assert_equals(7, dSafe.get(2ul));
+  assert_equals(10, dSafe.get(3ul));
+  assert_throws<ArithmeticException>(() -> { vNum.div(vDenZero); });
+
+  // 4. Total branchless divWrap & divSat (zero-UB on both div-by-0 and MIN / -1)
+  I32x4 dWrap = vNum.divWrap(vDenZero);
+  assert_equals(int.MIN_VALUE, dWrap.get(0ul));        // MIN / -1 -> MIN
+  assert_equals(0, dWrap.get(1ul));                    // -20 / 0 -> 0
+  assert_equals(7, dWrap.get(2ul));
+  assert_equals(10, dWrap.get(3ul));
+
+  I32x4 dSat = vNum.divSat(vDenZero);
+  assert_equals(int.MAX_VALUE, dSat.get(0ul));         // MIN / -1 saturates to MAX!
+  assert_equals(0, dSat.get(1ul));                     // -20 / 0 -> 0
+  assert_equals(7, dSat.get(2ul));
+  assert_equals(10, dSat.get(3ul));
+
+  // Unsigned 256-bit divWrap & divSat
+  U32x8 u256a = U32x8.splat(100u32);
+  U32x8 u256z = U32x8.zero();
+  assert_throws<ArithmeticException>(() -> { u256a.div(u256z); });
+  assert_equals(0u32, u256a.divWrap(u256z).get(0ul));
+  assert_equals(0u32, u256a.divSat(u256z).get(7ul));
+
+  // 5. @UnsafeCall raw C/LLVM fast path inside unsafe { ... } with guaranteed valid inputs
+  unsafe {
+    I32x4 fastShift = I32x4.splat(3).shl(2u32);
+    assert_equals(12, fastShift.get(0ul));
+    assert_equals(3, fastShift.shr(2u32).get(0ul));
+
+    I32x4 fastDiv = I32x4.splat(100).div(I32x4.splat(4));
+    assert_equals(25, fastDiv.get(3ul));
+
+    // Explicit Wrap/Clamp/Sat remain safe even inside an unsafe block!
+    assert_equals(int.MAX_VALUE, vNum.divSat(vDenZero).get(0ul));
+    assert_equals(0, sVec.shlClamp(32u32).get(3ul));
+  }
+}
+
 int main() {
   test_cpu_features_and_mask();
   test_vectors_128_integer_and_float();
   test_vectors_256_wide();
   test_vectorized_bulk_ops();
+  test_simd_slice_guards_and_unaligned_memory_access();
+  test_simd_shift_and_div_wrap_clamp_and_unsafe_contracts();
   stdout.println("ALL SIMD tests passed!");
   return 0;
 }

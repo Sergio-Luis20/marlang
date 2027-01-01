@@ -204,38 +204,64 @@ private ushort url_parse_port(string text) {
   return (ushort) val;
 }
 
+/**
+ * Implements RFC 3986 §5.2.4 `remove_dot_segments`, removing `.` and `..`
+ * path segments while preserving repeated empty segments (e.g. `/a//b`, `/a///b`).
+ */
 private string url_normalize_path(string rawPath) {
   if (rawPath.length == 0ul) {
     return "/";
   }
-  string[] segs = split(rawPath, "/");
-  ArrayList<string> stack = new ArrayList<string>();
-  boolean trailingSlash = ends_with(rawPath, "/");
-  for (ulong i = 0ul; i < segs.length; i++) {
-    string s = segs[i];
-    if (s.length == 0ul || s == ".") {
-      continue;
-    }
-    if (s == "..") {
-      if (!stack.isEmpty()) {
-        stack.removeLast();
+  string inp = rawPath;
+  ArrayList<string> out = new ArrayList<string>(8ul);
+
+  while (inp.length > 0ul) {
+    if (starts_with(inp, "../")) {
+      inp = slice_bytes(inp, 3ul, inp.length);
+    } else if (starts_with(inp, "./")) {
+      inp = slice_bytes(inp, 2ul, inp.length);
+    } else if (starts_with(inp, "/./")) {
+      inp = slice_bytes(inp, 2ul, inp.length);
+    } else if (inp == "/.") {
+      inp = "/";
+    } else if (starts_with(inp, "/../")) {
+      inp = slice_bytes(inp, 3ul, inp.length);
+      if (!out.isEmpty()) {
+        out.removeLast();
       }
-      continue;
+    } else if (inp == "/..") {
+      inp = "/";
+      if (!out.isEmpty()) {
+        out.removeLast();
+      }
+    } else if (inp == "." || inp == "..") {
+      inp = "";
+    } else {
+      ulong searchFrom = ((const ubyte*) inp.buffer)[0] == (ubyte) '/' ? 1ul : 0ul;
+      ulong? nextSlash = index_of(inp, "/", searchFrom);
+      if (nextSlash == null) {
+        out.add(inp);
+        inp = "";
+      } else {
+        ulong cut = nextSlash!;
+        out.add(slice_bytes(inp, 0ul, cut));
+        inp = slice_bytes(inp, cut, inp.length);
+      }
     }
-    stack.add(s);
   }
-  if (stack.isEmpty()) {
+
+  if (out.isEmpty()) {
     return "/";
   }
   StringBuilder sb = new StringBuilder(rawPath.length);
-  for (ulong i = 0ul; i < stack.size(); i++) {
-    sb.append('/');
-    sb.append(stack[i]);
+  for (ulong i = 0ul; i < out.size(); i++) {
+    sb.append(out[i]);
   }
-  if (trailingSlash) {
-    sb.append('/');
+  string res = sb.toString();
+  if (res.length == 0ul) {
+    return "/";
   }
-  return sb.toString();
+  return res;
 }
 
 /**

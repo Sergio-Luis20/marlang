@@ -95,11 +95,46 @@ void test_pipeline_repeatable_source_and_empty_operations() {
   assert_true(empty_pipeline<int>().all((int _) -> false));
 }
 
+void test_pipeline_repeatability_enumerate_and_callback_order() {
+  ArrayList<int> source = new ArrayList<int>();
+  source.add(4);
+  source.add(5);
+  source.add(6);
+
+  Pipeline<int> reusable = pipeline<int>(source).map((int x) -> x * 2);
+  ArrayList<int> first = reusable.collectList();
+  ArrayList<int> second = reusable.collectList();
+  assert_equals(3ul, first.size());
+  assert_equals(3ul, second.size());
+  for (ulong i = 0ul; i < first.size(); i++) {
+    assert_equals(first[i], second[i]);
+  }
+
+  int callbackCount = 0;
+  ArrayList<int> seen = reusable
+    .peek((int _) -> { callbackCount++; })
+    .collectList();
+  assert_equals(3, callbackCount);
+  assert_equals(8, seen[0]);
+  assert_equals(10, seen[1]);
+  assert_equals(12, seen[2]);
+
+  ArrayList<IndexedItem<int>> indexed = reusable
+    |> enumerate
+    |> collect_list;
+  assert_equals(3ul, indexed.size());
+  assert_equals(0ul, indexed[0].index);
+  assert_equals(8, indexed[0].value);
+  assert_equals(2ul, indexed[2].index);
+  assert_equals(12, indexed[2].value);
+}
+
 int main() {
   test_range_overflow_at_signed_long_boundaries();
   test_take_zero_and_terminal_short_circuiting();
   test_zip_shortest_and_sorted_stability();
   test_pipeline_repeatable_source_and_empty_operations();
+  test_pipeline_repeatability_enumerate_and_callback_order();
   stdout.println("Pipeline regression tests passed!");
   return 0;
 }

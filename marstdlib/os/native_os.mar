@@ -17,3 +17,4 @@ import parent os;
 @Expect internal Path? native_os_home_dir();
 @Expect internal void native_os_exit(int code);
 @Expect internal void native_os_abort();
+@Expect internal ulong native_os_open_handle_count();

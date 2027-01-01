@@ -216,17 +216,39 @@ public class WebSocket implements Closeable {
   /**
    * Completes a server-side RFC 6455 WebSocket upgrade handshake for `request`.
    */
+  private static boolean ws_is_valid_close_code(ushort code) {
+    if (code < 1000u16 || code >= 5000u16) return false;
+    if (code == 1004u16 || code == 1005u16 || code == 1006u16 || code == 1015u16) return false;
+    if (code >= 1016u16 && code < 3000u16) return false;
+    return true;
+  }
+
   internal static WebSocket acceptServer(
       BufferedInputStream inS,
       BufferedOutputStream outS,
       Closeable transport,
       HttpRequest request
   ) {
+    string? verOpt = request.headers.get("Sec-WebSocket-Version");
+    if (verOpt == null || trim(verOpt!) != "13") {
+      throw new WebSocketException("Missing or unsupported Sec-WebSocket-Version (expected 13)", 1002u16);
+    }
     string? keyOpt = request.headers.get("Sec-WebSocket-Key");
     if (keyOpt == null || trim(keyOpt!).length == 0ul) {
       throw new WebSocketException("Missing Sec-WebSocket-Key in upgrade request", 1002u16);
     }
-    string accept = ws_compute_accept_key(trim(keyOpt!));
+    string cleanKey = trim(keyOpt!);
+    try {
+      ubyte[] decodedKey = bytes.base64_decode(cleanKey);
+      if (decodedKey.length != 16ul) {
+        throw new WebSocketException("Sec-WebSocket-Key must decode to exactly 16 bytes", 1002u16);
+      }
+    } catch (WebSocketException wex) {
+      throw wex;
+    } catch (Throwable ex) {
+      throw new WebSocketException("Malformed Base64 in Sec-WebSocket-Key", 1002u16);
+    }
+    string accept = ws_compute_accept_key(cleanKey);
     StringBuilder resp = new StringBuilder(192ul);
     resp.append("HTTP/1.1 101 Switching Protocols\r\n");
     resp.append("Upgrade: websocket\r\n");
@@ -245,6 +267,15 @@ public class WebSocket implements Closeable {
       throw new WebSocketException("Cannot send frame on closed WebSocket");
     }
     ulong len = payload.length;
+    boolean isControl = ((ubyte) opcode.value() & 0x08u8) != 0u8;
+    if (isControl) {
+      if (!fin) {
+        throw new WebSocketException("RFC 6455 control frames must not be fragmented", 1002u16);
+      }
+      if (len > 125ul) {
+        throw new WebSocketException("RFC 6455 control frame payload cannot exceed 125 bytes", 1002u16);
+      }
+    }
     ubyte b0 = (ubyte) ((fin ? 0x80u8 : 0x00u8) | ((ubyte) opcode.value() & 0x0Fu8));
     ubyte maskBit = isClientSide ? 0x80u8 : 0x00u8;
 
@@ -352,11 +383,17 @@ public class WebSocket implements Closeable {
       if (payloadLen == 126ul) {
         ubyte[] ext = http_read_exact_bytes(inStream, 2ul, 8ul);
         payloadLen = (ulong) read_u16_be(ext.buffer);
+        if (payloadLen < 126ul) {
+          throw new WebSocketException("Non-minimal 16-bit WebSocket payload length", 1002u16);
+        }
       } else if (payloadLen == 127ul) {
         ubyte[] ext = http_read_exact_bytes(inStream, 8ul, 8ul);
         payloadLen = read_u64_be(ext.buffer);
         if ((payloadLen & 0x8000_0000_0000_0000ul) != 0ul) {
           throw new WebSocketException("Invalid 64-bit WebSocket payload length with MSB set", 1002u16);
+        }
+        if (payloadLen < 65536ul) {
+          throw new WebSocketException("Non-minimal 64-bit WebSocket payload length", 1002u16);
         }
       }
 
@@ -400,6 +437,18 @@ public class WebSocket implements Closeable {
         continue;
       }
       if (op == WsOpcode.CLOSE) {
+        if (payload.length == 1ul) {
+          throw new WebSocketException("Invalid 1-byte WebSocket CLOSE payload", 1002u16);
+        }
+        if (payload.length >= 2ul) {
+          ushort cCode = read_u16_be(payload.buffer);
+          if (!ws_is_valid_close_code(cCode)) {
+            throw new WebSocketException("Invalid or reserved WebSocket CLOSE status code \{cCode}", 1002u16);
+          }
+          if (payload.length > 2ul && !utf8_is_valid(payload.buffer + 2ul, payload.length - 2ul)) {
+            throw new WebSocketException("Invalid UTF-8 in WebSocket CLOSE reason", 1007u16);
+          }
+        }
         if (!closeSent && !closedVal) {
           try {
             closeSent = true;
@@ -424,13 +473,20 @@ public class WebSocket implements Closeable {
           assembledBuf.write(payload);
         }
         if (fin) {
-          return new WsMessage(assembledOp, assembledBuf.toByteArray());
+          ubyte[] fullMsg = assembledBuf.toByteArray();
+          if (assembledOp == WsOpcode.TEXT && !utf8_is_valid(fullMsg)) {
+            throw new WebSocketException("Invalid UTF-8 in WebSocket TEXT message", 1007u16);
+          }
+          return new WsMessage(assembledOp, fullMsg);
         }
       } else {
         if (assembling) {
           throw new WebSocketException("Received new data frame before previous fragmented message finished", 1002u16);
         }
         if (fin) {
+          if (op == WsOpcode.TEXT && !utf8_is_valid(payload)) {
+            throw new WebSocketException("Invalid UTF-8 in WebSocket TEXT message", 1007u16);
+          }
           return new WsMessage(op, payload);
         }
         assembling = true;
@@ -451,8 +507,8 @@ public class WebSocket implements Closeable {
     if (!closeSent) {
       closeSent = true;
       try {
+        ulong rLen = reason.length > 123ul ? utf8_floor_char_boundary(reason, 123ul) : reason.length;
         ubyte[] rBytes = reason.toBytes();
-        ulong rLen = rBytes.length > 123ul ? 123ul : rBytes.length;
         ubyte[] payload = new ubyte[2ul + rLen];
         write_u16_be(payload.buffer, statusCode);
         if (rLen > 0ul) {

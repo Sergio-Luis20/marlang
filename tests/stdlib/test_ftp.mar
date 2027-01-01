@@ -208,9 +208,95 @@ void test_ftps_explicit_and_implicit_tls13() {
   }
 }
 
+private string? test_ftp_read_line(InputStream inS) {
+  ByteArrayOutputStream buf = new ByteArrayOutputStream(64ul);
+  while (true) {
+    ubyte? bOpt = inS.readByte();
+    if (bOpt == null) {
+      if (buf.size == 0ul) {
+        return null;
+      }
+      return buf.toString();
+    }
+    ubyte b = bOpt!;
+    if (b == 10u8) {
+      ubyte[] raw = buf.toByteArray();
+      ulong n = raw.length;
+      if (n > 0ul && raw[n - 1ul] == 13u8) {
+        n--;
+      }
+      return string.fromBytes(raw.buffer, n);
+    }
+    buf.writeByte(b);
+  }
+}
+
+void test_ftp_pasv_ignores_redirected_host_by_default() {
+  // Fake FTP server on 127.0.0.1 whose PASV advertises an unreachable IP (192.0.2.1) with a real local data port.
+  // Because allowPasvHostOverride defaults to false, FtpClient must connect to 127.0.0.1:<port> and succeed!
+  TcpListener ctrlListener = TcpListener.bind("127.0.0.1", 0u16);
+  TcpListener dataListener = TcpListener.bind("127.0.0.1", 0u16);
+  ushort ctrlPort = ctrlListener.localAddr.port;
+  ushort dataPort = dataListener.localAddr.port;
+
+  JoinHandle<boolean> fakeSrv = spawn_run("fake-pasv-ftp", () -> {
+    try {
+      TcpStream c = ctrlListener.accept();
+      try {
+        BufferedInputStream bi = new BufferedInputStream(c.inputStream);
+        BufferedOutputStream bo = new BufferedOutputStream(c.outputStream);
+        bo.write("220 Fake PASV Server\r\n"); bo.flush();
+        while (true) {
+          string? lnOpt = test_ftp_read_line(bi);
+          if (lnOpt == null) break;
+          string ln = lnOpt!;
+          if (starts_with(ln, "USER ")) { bo.write("331 OK\r\n"); bo.flush(); }
+          else if (starts_with(ln, "PASS ")) { bo.write("230 OK\r\n"); bo.flush(); }
+          else if (starts_with(ln, "TYPE ")) { bo.write("200 OK\r\n"); bo.flush(); }
+          else if (starts_with(ln, "EPSV")) { bo.write("502 No EPSV\r\n"); bo.flush(); }
+          else if (starts_with(ln, "PASV")) {
+            ubyte p1 = (ubyte) ((dataPort >> 8u16) & 0xFFu16);
+            ubyte p2 = (ubyte) (dataPort & 0xFFu16);
+            bo.write("227 Entering Passive Mode (192,0,2,1,\{p1},\{p2})\r\n");
+            bo.flush();
+          } else if (starts_with(ln, "RETR ")) {
+            bo.write("150 Sending\r\n"); bo.flush();
+            TcpStream d = dataListener.accept();
+            d.write("safe-pasv-host");
+            d.close();
+            bo.write("226 Done\r\n"); bo.flush();
+          } else if (starts_with(ln, "QUIT")) {
+            bo.write("221 Bye\r\n"); bo.flush();
+            break;
+          }
+        }
+      } finally {
+        c.close();
+      }
+    } catch (Throwable ignored) {
+    }
+  });
+
+  try {
+    FtpClient cli = FtpClient.connect("127.0.0.1", ctrlPort);
+    try {
+      cli.loginAnonymous();
+      assert_equals("safe-pasv-host", string.fromBytes(cli.downloadBytes("a.txt")));
+      cli.quit();
+    } finally {
+      cli.close();
+    }
+  } finally {
+    fakeSrv.joinTimeout(Duration.ofSeconds(2l));
+    dataListener.close();
+    ctrlListener.close();
+  }
+}
+
 int main() {
   test_ftp_plain_epsv_pasv_crud_and_streaming();
   test_ftps_explicit_and_implicit_tls13();
+  test_ftp_pasv_ignores_redirected_host_by_default();
   stdout.println("ALL FTP & FTPS tests passed!");
   return 0;
 }

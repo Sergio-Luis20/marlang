@@ -6,7 +6,7 @@
  * + SIMD literal prefix scanning via `simd_find_byte` / `simd_equal_bytes`).
  *
  * Supports:
- * - Full UTF-8 code-point matching and Unicode character properties (`\p{L}`,
+ * - Full UTF-8 code-point matching and Unicode Character Database (UCD 13.0.0) properties (`\p{L}`,
  *   `\p{Lu}`, `\p{Ll}`, `\p{N}`, `\p{P}`, `\p{S}`, `\p{Z}`, `\p{ASCII}`, etc.);
  * - Character classes (`[...]`, `[^...]`, ranges, shorthands `\d \D \w \W \s \S`);
  * - Alternation (`|`), greedy and lazy quantifiers (`*`, `+`, `?`, `{m}`, `{m,}`,

@@ -45,8 +45,9 @@
  *   (`AUTH TLS` + `PBSZ 0` + `PROT P`) & implicit TLS 1.3 FTPS;
  * - **QUIC v1** (RFC 9000 / RFC 9001), **QPACK** (RFC 9204), and **HTTP/3**
  *   (RFC 9114): variable-length integers, Initial/Handshake/1-RTT AES-128-GCM
- *   packet protection + AES-ECB header protection, X25519 + Ed25519/X.509
- *   integrated handshake, reliable multiplexed `QuicStream` / `QuicConnection` /
+ *   packet protection + AES-ECB header protection, RFC 9001 TLS 1.3 handshake
+ *   in `CRYPTO` frames (X25519 + Ed25519/ECDSA-P256/RSA-PSS + `quic_transport_parameters`),
+ *   full ACK-range decoding, two-level flow control, reliable multiplexed `QuicStream` / `QuicConnection` /
  *   `QuicListener` over `UdpSocket`, 99-entry QPACK static table + Huffman,
  *   `Http3Client` and `Http3Server` (ALPN `"h3"`);
  * - **WebSocket** (RFC 6455): `WsOpcode`, `WsMessage`, and `WebSocket` (client &

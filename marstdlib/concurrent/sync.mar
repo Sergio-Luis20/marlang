@@ -1095,6 +1095,7 @@ public class CancelTokenSource {
  */
 public class WaitEvent implements Closeable {
   private long handle;
+  private ulong activeOps;
   private AtomicBool signaledFlag;
   private AtomicBool closedFlag;
   private ArrayList<FiberState> fiberWaiters;
@@ -1104,12 +1105,37 @@ public class WaitEvent implements Closeable {
    */
   public WaitEvent() {
     this.handle = native_event_create();
+    this.activeOps = 0ul;
     this.signaledFlag = new AtomicBool(false);
     this.closedFlag = new AtomicBool(false);
     this.fiberWaiters = new ArrayList<FiberState>(4);
   }
 
   public boolean isSignaled => signaledFlag.load();
+
+  private synchronized long acquireHandle() {
+    if (closedFlag.load() || handle == 0l) {
+      return 0l;
+    }
+    activeOps++;
+    return handle;
+  }
+
+  private void releaseHandle() {
+    long toDestroy = 0l;
+    synchronized (this) {
+      if (activeOps > 0ul) {
+        activeOps--;
+      }
+      if (closedFlag.load() && activeOps == 0ul && handle != 0l) {
+        toDestroy = handle;
+        handle = 0l;
+      }
+    }
+    if (toDestroy != 0l) {
+      native_event_destroy(toDestroy);
+    }
+  }
 
   private void wakeFibers() {
     FiberState[] toWake = new FiberState[0];
@@ -1126,27 +1152,33 @@ public class WaitEvent implements Closeable {
 
   /** Signals the event, waking any OS thread or Fiber blocked in `wait()` / `waitTimeout(...)`. */
   public void signal() {
-    if (closedFlag.load()) {
+    long h = acquireHandle();
+    if (h == 0l) {
       return;
     }
-    if (handle != 0l) {
-      native_event_signal(handle);
+    try {
+      native_event_signal(h);
+      signaledFlag.store(true);
+      wakeFibers();
+    } finally {
+      releaseHandle();
     }
-    signaledFlag.store(true);
-    wakeFibers();
   }
 
   /** Resets the event to the non-signaled state. */
   public void reset() {
-    if (closedFlag.load()) {
+    long h = acquireHandle();
+    if (h == 0l) {
       return;
     }
-    signaledFlag.store(false);
-    if (handle != 0l) {
-      native_event_reset(handle);
-      if (signaledFlag.load()) {
-        native_event_signal(handle);
+    try {
+      signaledFlag.store(false);
+      native_event_reset(h);
+      if (signaledFlag.load() || closedFlag.load()) {
+        native_event_signal(h);
       }
+    } finally {
+      releaseHandle();
     }
   }
 
@@ -1171,21 +1203,29 @@ public class WaitEvent implements Closeable {
       return;
     }
     ThreadState caller = current_thread_state();
-    while (!signaledFlag.load()) {
-      caller.checkAndClearInterrupt();
-      if (closedFlag.load() || handle == 0l) {
-        return;
-      }
-      int which = native_event_wait2(handle, caller.wakeEvent, -1l);
-      if (which == 2 || caller.interruptedFlag.load()) {
+    long h = acquireHandle();
+    if (h == 0l) {
+      return;
+    }
+    try {
+      while (!signaledFlag.load()) {
         caller.checkAndClearInterrupt();
+        if (closedFlag.load()) {
+          return;
+        }
+        int which = native_event_wait2(h, caller.wakeEvent, -1l);
+        if (which == 2 || caller.interruptedFlag.load()) {
+          caller.checkAndClearInterrupt();
+        }
       }
+    } finally {
+      releaseHandle();
     }
   }
 
   /**
    * Waits (interruptibly and fiber-cooperatively) up to `timeout` for `signal()` to be called.
-   * Returns `true` if signaled, `false` if `timeout` elapsed.
+   * Returns `true` if signaled, `false` if `timeout` elapsed or the event was closed.
    *
    * @param timeout Maximum duration to wait before timing out.
    * @return `true` if the operation succeeded or matched, `false` otherwise.
@@ -1224,37 +1264,54 @@ public class WaitEvent implements Closeable {
       return !closedFlag.load();
     }
     ThreadState caller = current_thread_state();
-    while (!signaledFlag.load()) {
-      caller.checkAndClearInterrupt();
-      if (closedFlag.load() || handle == 0l) {
-        return false;
-      }
-      long remMs = duration_to_wait_millis_ceil(deadline.remaining());
-      if (remMs <= 0l) {
-        return !closedFlag.load() && signaledFlag.load();
-      }
-      int which = native_event_wait2(handle, caller.wakeEvent, remMs);
-      if (which == 2 || caller.interruptedFlag.load()) {
-        caller.checkAndClearInterrupt();
-      }
+    long h = acquireHandle();
+    if (h == 0l) {
+      return false;
     }
-    return !closedFlag.load();
+    try {
+      while (!signaledFlag.load()) {
+        caller.checkAndClearInterrupt();
+        if (closedFlag.load()) {
+          return false;
+        }
+        long remMs = duration_to_wait_millis_ceil(deadline.remaining());
+        if (remMs <= 0l) {
+          return !closedFlag.load() && signaledFlag.load();
+        }
+        int which = native_event_wait2(h, caller.wakeEvent, remMs);
+        if (which == 2 || caller.interruptedFlag.load()) {
+          caller.checkAndClearInterrupt();
+        }
+      }
+      return !closedFlag.load();
+    } finally {
+      releaseHandle();
+    }
   }
 
-  /** Destroys the underlying OS wait event (idempotent). */
+  /**
+   * Marks this event closed, wakes any waiting threads or fibers, and destroys
+   * the underlying OS wait handle once no in-flight native operations remain (idempotent).
+   */
   @Override
   public void close() {
     if (closedFlag.exchange(true)) {
       return;
     }
-    long h = 0l;
+    long hSignal = 0l;
+    long hDestroy = 0l;
     synchronized (this) {
-      h = handle;
-      handle = 0l;
+      hSignal = handle;
+      if (activeOps == 0ul && handle != 0l) {
+        hDestroy = handle;
+        handle = 0l;
+      }
     }
-    if (h != 0l) {
-      native_event_signal(h);
-      native_event_destroy(h);
+    if (hSignal != 0l) {
+      native_event_signal(hSignal);
+    }
+    if (hDestroy != 0l) {
+      native_event_destroy(hDestroy);
     }
     wakeFibers();
   }

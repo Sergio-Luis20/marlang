@@ -59,7 +59,8 @@ final class LlvmIntrinsicCodegen {
             case "simd.not" -> emitSimdNot(args.getFirst(), requireShape(retType, name), fn);
             case "simd.sqrt" -> emitSimdSqrt(args.getFirst(), requireShape(retType, name), fn);
             case "simd.fma" -> emitSimdFma(args.get(0), args.get(1), args.get(2), requireShape(retType, name), fn);
-            case "simd.shl", "simd.shr" -> emitSimdShift(name, args.get(0), args.get(1), requireShape(retType, name), fn);
+            case "simd.shl", "simd.shr" -> emitSimdShift(name, args.get(0), args.get(1), requireShape(retType, name), true, fn);
+            case "simd.shl_unchecked", "simd.shr_unchecked" -> emitSimdShift(name, args.get(0), args.get(1), requireShape(retType, name), false, fn);
             case "simd.cmpeq_mask", "simd.cmpne_mask", "simd.cmplt_mask",
                  "simd.cmple_mask", "simd.cmpgt_mask", "simd.cmpge_mask" ->
                     emitSimdCompareMask(name, args.get(0), args.get(1), requireShape(paramTypes.getFirst(), name), fn);
@@ -304,24 +305,37 @@ final class LlvmIntrinsicCodegen {
         return vecToStruct(res, shape, fn);
     }
 
-    private LlvmValue emitSimdShift(String name, LlvmValue a, LlvmValue shiftArg, VectorShape shape, FunctionBuilder fn) {
+    private LlvmValue emitSimdShift(
+            String name,
+            LlvmValue a,
+            LlvmValue shiftArg,
+            VectorShape shape,
+            boolean maskShift,
+            FunctionBuilder fn
+    ) {
         String va = structToVec(a, shape, fn);
         int elemBits = shape.elementBits();
         String elemTy = IntrinsicRegistry.llvmScalarType(shape.elementType());
-        String masked = fn.nextTemp("simd.shmask");
-        fn.emit(masked + " = and i32 " + shiftArg.operand() + ", " + (elemBits - 1));
+        String shiftVal;
+        if (maskShift) {
+            shiftVal = fn.nextTemp("simd.shmask");
+            fn.emit(shiftVal + " = and i32 " + shiftArg.operand() + ", " + (elemBits - 1));
+        } else {
+            shiftVal = shiftArg.operand();
+        }
         String shElem;
         if (elemBits < 32) {
             shElem = fn.nextTemp("simd.shtrunc");
-            fn.emit(shElem + " = trunc i32 " + masked + " to " + elemTy);
+            fn.emit(shElem + " = trunc i32 " + shiftVal + " to " + elemTy);
         } else if (elemBits > 32) {
             shElem = fn.nextTemp("simd.shzext");
-            fn.emit(shElem + " = zext i32 " + masked + " to " + elemTy);
+            fn.emit(shElem + " = zext i32 " + shiftVal + " to " + elemTy);
         } else {
-            shElem = masked;
+            shElem = shiftVal;
         }
         String shVec = splatScalarToVec(elemTy, shElem, shape, fn);
-        String inst = "simd.shl".equals(name) ? "shl" : (shape.elementType().isSignedInteger() ? "ashr" : "lshr");
+        boolean isLeft = "simd.shl".equals(name) || "simd.shl_unchecked".equals(name);
+        String inst = isLeft ? "shl" : (shape.elementType().isSignedInteger() ? "ashr" : "lshr");
         String res = fn.nextTemp("simd.sh");
         fn.emit(res + " = " + inst + " " + shape.llvmVectorType() + " " + va + ", " + shVec);
         return vecToStruct(res, shape, fn);

@@ -264,6 +264,20 @@ void test_syntax_errors() {
   assert_throws<RegexException>(() -> { Regex.compile("a", "z"); });
 }
 
+void test_unicode_letter_and_decimal_digit_property_coverage() {
+  assert_equals("13.0.0", REGEX_UNICODE_VERSION);
+
+  Regex letters = Regex.compile("^\\p{L}+$");
+  assert_true(letters.isMatch("مرحبا")); // Arabic letters
+  assert_true(letters.isMatch("שלום"));  // Hebrew letters
+  assert_true(letters.isMatch("नम"));    // Devanagari letters
+
+  Regex decimalDigits = Regex.compile("^\\p{Nd}+$");
+  assert_true(decimalDigits.isMatch("١٢٣")); // Arabic-Indic digits U+0661..U+0663
+  assert_true(decimalDigits.isMatch("१२३")); // Devanagari digits U+0967..U+0969
+  assert_false(decimalDigits.isMatch("abc"));
+}
+
 int main() {
   test_basic_literals_alternation_and_quantifiers();
   test_char_classes_escapes_and_unicode();
@@ -272,6 +286,7 @@ int main() {
   test_replace_split_and_escape();
   test_no_catastrophic_backtracking_and_arc_safety();
   test_syntax_errors();
+  test_unicode_letter_and_decimal_digit_property_coverage();
   stdout.println("ALL regex tests passed!");
   return 0;
 }

@@ -4,7 +4,7 @@
  * Provides platform identification (`OS_NAME`, `OS_FAMILY`, `ARCH_NAME`,
  * `is_windows`, `is_unix`, `is_linux`, `is_macos`), host/process info (`pid`,
  * `available_processors`, `hostname`, `username`, `executable_path`,
- * `home_dir`, `temp_dir`, `cwd`, `chdir`), and process termination (`exit`,
+ * `home_dir`, `temp_dir`, `cwd`, `chdir`, `open_handle_count`), and process termination (`exit`,
  * `abort`).
  *
  * @since 0.1.5
@@ -162,4 +162,18 @@ public void exit(int code) {
 /** Abnormally terminates the current process (`abort()`). */
 public void abort() {
   native_os_abort();
+}
+
+/**
+ * Returns the number of open OS handles (Windows `GetProcessHandleCount`) or
+ * open file descriptors (Linux `/proc/self/fd`, macOS `/dev/fd`) currently held
+ * by this process, or `0` if unavailable.
+ *
+ * Useful for native resource leak detection in diagnostics and test suites.
+ *
+ * @return The number of open native handles/FDs (`ulong`).
+ * @since 0.1.7
+ */
+public ulong open_handle_count() {
+  return native_os_open_handle_count();
 }

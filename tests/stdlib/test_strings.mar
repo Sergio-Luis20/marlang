@@ -81,10 +81,34 @@ void test_strings_boundaries_and_unicode() {
   assert_equals("", sb.toString());
 }
 
+void test_utf8_byte_roundtrip_across_codepoint_boundaries() {
+  string[] values = (string[]) {
+    "",
+    "a",
+    "á",
+    "ação",
+    "🚀",
+    "Ação 🚀 café",
+    "日本語とالعربية"
+  };
+
+  for (ulong i = 0ul; i < values.length; i++) {
+    ubyte[] encoded = values[i].toBytes();
+    string decoded = string.fromBytes(encoded);
+    assert_equals(values[i], decoded);
+    ubyte[] encodedAgain = decoded.toBytes();
+    assert_equals(encoded.length, encodedAgain.length);
+    for (ulong j = 0ul; j < encoded.length; j++) {
+      assert_equals(encoded[j], encodedAgain[j]);
+    }
+  }
+}
+
 int main() {
   test_inspect_and_search();
   test_transform_and_builder();
   test_strings_boundaries_and_unicode();
+  test_utf8_byte_roundtrip_across_codepoint_boundaries();
   stdout.println("ALL strings tests passed!");
   return 0;
 }

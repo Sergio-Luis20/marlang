@@ -4,6 +4,9 @@ import parent os;
 // ==================== POSIX OS Bindings (Linux / macOS) ====================
 
 private extern int getpid();
+private extern void* opendir(const byte* name);
+private extern void* readdir(void* dirp);
+private extern int closedir(void* dirp);
 private extern long sysconf(int name);
 private extern int gethostname(byte* name, ulong len);
 private extern int fflush(void* stream);
@@ -111,4 +114,33 @@ private const int POSIX_SC_NPROCESSORS_ONLN = 58;
   fflush(null);
   raise(POSIX_SIGABRT);
   _exit(134);
+}
+
+@Platform(os = "linux")
+@Actual internal ulong native_os_open_handle_count() {
+  void* dirp = opendir(c"/proc/self/fd");
+  if (dirp == null) {
+    return 0ul;
+  }
+  ulong count = 0ul;
+  while (readdir(dirp) != null) {
+    count++;
+  }
+  closedir(dirp);
+  // Subtract ".", "..", and the directory FD opened by opendir() itself
+  return count >= 3ul ? (count - 3ul) : 0ul;
+}
+
+@Platform(os = "macos")
+@Actual internal ulong native_os_open_handle_count() {
+  void* dirp = opendir(c"/dev/fd");
+  if (dirp == null) {
+    return 0ul;
+  }
+  ulong count = 0ul;
+  while (readdir(dirp) != null) {
+    count++;
+  }
+  closedir(dirp);
+  return count >= 3ul ? (count - 3ul) : 0ul;
 }

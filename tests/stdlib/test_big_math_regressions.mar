@@ -120,12 +120,66 @@ void test_independent_python_oracle_karatsuba_vectors() {
   assert_equals(exp129x64, b64.mul(a129));
 }
 
+void test_big_uint_carmichael_and_prime_boundaries() {
+  BigUInt[] primes = (BigUInt[]) {
+    BigUInt.of(2ul),
+    BigUInt.of(3ul),
+    BigUInt.of(5ul),
+    BigUInt.of(97ul),
+    BigUInt.of(65537ul),
+    BigUInt.ONE.shl(127ul).sub(BigUInt.ONE)
+  };
+
+  for (ulong i = 0ul; i < primes.length; i++) {
+    assert_true(primes[i].isProbablePrime(32u32));
+  }
+
+  BigUInt[] composites = (BigUInt[]) {
+    BigUInt.ZERO,
+    BigUInt.ONE,
+    BigUInt.of(4ul),
+    BigUInt.of(9ul),
+    BigUInt.of(25ul),
+    BigUInt.of(341ul),
+    BigUInt.of(561ul),
+    BigUInt.of(1105ul),
+    BigUInt.of(1729ul),
+    BigUInt.of(2465ul),
+    BigUInt.of(2821ul),
+    BigUInt.of(6601ul)
+  };
+
+  for (ulong i = 0ul; i < composites.length; i++) {
+    assert_false(composites[i].isProbablePrime(32u32));
+  }
+}
+
+void test_bigint_der_minimal_sign_boundaries() {
+  long[] values = (long[]) {
+    127l, 128l, 255l, 256l, 32767l, 32768l,
+    -1l, -127l, -128l, -129l, -255l, -256l, -32768l, -32769l
+  };
+  ulong[] expectedLengths = (ulong[]) {
+    1ul, 2ul, 2ul, 2ul, 2ul, 3ul,
+    1ul, 1ul, 1ul, 2ul, 2ul, 2ul, 2ul, 3ul
+  };
+
+  for (ulong i = 0ul; i < values.length; i++) {
+    BigInt value = BigInt.of(values[i]);
+    ubyte[] encoded = value.toSignedBytesBE();
+    assert_equals(expectedLengths[i], encoded.length);
+    assert_equals(value, BigInt.fromSignedBytesBE(encoded));
+  }
+}
+
 int main() {
   test_multiply_thresholds_and_unbalanced_split_boundaries();
   test_square_threshold_and_self_multiplication_paths();
   test_sparse_and_mixed_magnitude_products();
   test_signed_bigint_multiplication_and_square_signs();
   test_independent_python_oracle_karatsuba_vectors();
+  test_big_uint_carmichael_and_prime_boundaries();
+  test_bigint_der_minimal_sign_boundaries();
   stdout.println("Big integer multiplication regression tests passed!");
   return 0;
 }

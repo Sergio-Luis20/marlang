@@ -76,7 +76,41 @@ struct U8x16 {
   @Inline(InlineMode.ALWAYS) public U8x16 add(U8x16 other) { return __simd_u8x16_add(*this, other); }
   @Inline(InlineMode.ALWAYS) public U8x16 sub(U8x16 other) { return __simd_u8x16_sub(*this, other); }
   @Inline(InlineMode.ALWAYS) public U8x16 mul(U8x16 other) { return __simd_u8x16_mul(*this, other); }
-  @Inline(InlineMode.ALWAYS) public U8x16 div(U8x16 other) { return __simd_u8x16_div(*this, other); }
+  /**
+   * Safe lane-wise integer division.
+   *
+   * @throws ArithmeticException If any lane in `other` is `0`.
+   * @apiNote Inside an `unsafe { ... }` block, the `@UnsafeCall` sibling executes
+   * raw LLVM `udiv` without zero checks (caller guarantees all divisor lanes are non-zero).
+   */
+  @Inline(InlineMode.ALWAYS)
+  public U8x16 div(U8x16 other) {
+    if (other.eq(zero()).any) {
+      throw new ArithmeticException("U8x16.div: integer division by zero");
+    }
+    return __simd_u8x16_div(*this, other);
+  }
+
+  /** Unchecked raw LLVM `udiv` inside `unsafe { ... }` (UB if any divisor lane is `0`). */
+  @UnsafeCall
+  @Inline(InlineMode.ALWAYS)
+  public U8x16 div(U8x16 other) {
+    return __simd_u8x16_div(*this, other);
+  }
+
+  /** Total branchless wrapping division: lanes with divisor `0` yield `0` (never throws, never UB). */
+  @Inline(InlineMode.ALWAYS)
+  public U8x16 divWrap(U8x16 other) {
+    SimdMask isZ = other.eq(zero());
+    U8x16 safeDiv = splat(1u8).select(isZ, other);
+    return zero().select(isZ, __simd_u8x16_div(*this, safeDiv));
+  }
+
+  /** Total branchless saturating/clamping division: lanes with divisor `0` yield `0` (never throws, never UB). */
+  @Inline(InlineMode.ALWAYS)
+  public U8x16 divSat(U8x16 other) {
+    return divWrap(other);
+  }
   @Inline(InlineMode.ALWAYS) public U8x16 min(U8x16 other) { return __simd_u8x16_min(*this, other); }
   @Inline(InlineMode.ALWAYS) public U8x16 max(U8x16 other) { return __simd_u8x16_max(*this, other); }
   @Inline(InlineMode.ALWAYS) public U8x16 addSat(U8x16 other) { return __simd_u8x16_add_sat(*this, other); }
@@ -85,8 +119,33 @@ struct U8x16 {
   @Inline(InlineMode.ALWAYS) public U8x16 or(U8x16 other) { return __simd_u8x16_or(*this, other); }
   @Inline(InlineMode.ALWAYS) public U8x16 xor(U8x16 other) { return __simd_u8x16_xor(*this, other); }
   @Inline(InlineMode.ALWAYS) public U8x16 not() { return __simd_u8x16_not(*this); }
+  /**
+   * Safe lane-wise shift left using wrap/mask semantics (`shift & 7`).
+   *
+   * @apiNote Inside `unsafe { ... }`, the `@UnsafeCall` sibling emits an unmasked
+   * LLVM `shl` (caller guarantees `shift < 8`).
+   */
   @Inline(InlineMode.ALWAYS) public U8x16 shl(uint shift) { return __simd_u8x16_shl(*this, shift); }
+  /** Unchecked raw LLVM `shl` inside `unsafe { ... }` (UB/poison if `shift >= 8`). */
+  @UnsafeCall @Inline(InlineMode.ALWAYS) public U8x16 shl(uint shift) { return __simd_u8x16_shl_unchecked(*this, shift); }
+  /** Explicit wrap/mask shift left (`shift & 7`), guaranteed safe even inside `unsafe`. */
+  @Inline(InlineMode.ALWAYS) public U8x16 shlWrap(uint shift) { return __simd_u8x16_shl(*this, shift); }
+  /** Clamping/saturating shift left: returns `zero()` when `shift >= 8`. */
+  @Inline(InlineMode.ALWAYS) public U8x16 shlClamp(uint shift) { return shift >= 8u32 ? zero() : __simd_u8x16_shl(*this, shift); }
+
+  /**
+   * Safe lane-wise logical shift right using wrap/mask semantics (`shift & 7`).
+   *
+   * @apiNote Inside `unsafe { ... }`, the `@UnsafeCall` sibling emits an unmasked
+   * LLVM `lshr` (caller guarantees `shift < 8`).
+   */
   @Inline(InlineMode.ALWAYS) public U8x16 shr(uint shift) { return __simd_u8x16_shr(*this, shift); }
+  /** Unchecked raw LLVM `lshr` inside `unsafe { ... }` (UB/poison if `shift >= 8`). */
+  @UnsafeCall @Inline(InlineMode.ALWAYS) public U8x16 shr(uint shift) { return __simd_u8x16_shr_unchecked(*this, shift); }
+  /** Explicit wrap/mask shift right (`shift & 7`), guaranteed safe even inside `unsafe`. */
+  @Inline(InlineMode.ALWAYS) public U8x16 shrWrap(uint shift) { return __simd_u8x16_shr(*this, shift); }
+  /** Clamping/saturating shift right: returns `zero()` when `shift >= 8`. */
+  @Inline(InlineMode.ALWAYS) public U8x16 shrClamp(uint shift) { return shift >= 8u32 ? zero() : __simd_u8x16_shr(*this, shift); }
   @Inline(InlineMode.ALWAYS) public SimdMask eq(U8x16 other) { return SimdMask(__simd_u8x16_cmpeq(*this, other), 16u32); }
   @Inline(InlineMode.ALWAYS) public SimdMask ne(U8x16 other) { return SimdMask(__simd_u8x16_cmpne(*this, other), 16u32); }
   @Inline(InlineMode.ALWAYS) public SimdMask lt(U8x16 other) { return SimdMask(__simd_u8x16_cmplt(*this, other), 16u32); }
@@ -183,7 +242,54 @@ struct I8x16 {
   @Inline(InlineMode.ALWAYS) public I8x16 add(I8x16 other) { return __simd_i8x16_add(*this, other); }
   @Inline(InlineMode.ALWAYS) public I8x16 sub(I8x16 other) { return __simd_i8x16_sub(*this, other); }
   @Inline(InlineMode.ALWAYS) public I8x16 mul(I8x16 other) { return __simd_i8x16_mul(*this, other); }
-  @Inline(InlineMode.ALWAYS) public I8x16 div(I8x16 other) { return __simd_i8x16_div(*this, other); }
+  /**
+   * Safe lane-wise signed integer division (`MIN / -1` wraps to `MIN` in two's complement).
+   *
+   * @throws ArithmeticException If any lane in `other` is `0`.
+   * @apiNote Inside an `unsafe { ... }` block, the `@UnsafeCall` sibling executes
+   * raw LLVM `sdiv` without zero or `MIN / -1` guards (caller assumes valid operands).
+   */
+  @Inline(InlineMode.ALWAYS)
+  public I8x16 div(I8x16 other) {
+    if (other.eq(zero()).any) {
+      throw new ArithmeticException("I8x16.div: integer division by zero");
+    }
+    SimdMask ovf = eq(splat(byte.MIN_VALUE)).and(other.eq(splat(-1i8)));
+    I8x16 safeDiv = splat(1i8).select(ovf, other);
+    return __simd_i8x16_div(*this, safeDiv);
+  }
+
+  /** Unchecked raw LLVM `sdiv` inside `unsafe { ... }` (UB if any divisor lane is `0` or `MIN / -1`). */
+  @UnsafeCall
+  @Inline(InlineMode.ALWAYS)
+  public I8x16 div(I8x16 other) {
+    return __simd_i8x16_div(*this, other);
+  }
+
+  /**
+   * Total branchless wrapping signed division (never throws, never UB):
+   * divisor `0` yields `0`, and `MIN / -1` wraps to `MIN`.
+   */
+  @Inline(InlineMode.ALWAYS)
+  public I8x16 divWrap(I8x16 other) {
+    SimdMask isZ = other.eq(zero());
+    SimdMask ovf = eq(splat(byte.MIN_VALUE)).and(other.eq(splat(-1i8)));
+    I8x16 safeDiv = splat(1i8).select(isZ.or(ovf), other);
+    return zero().select(isZ, __simd_i8x16_div(*this, safeDiv));
+  }
+
+  /**
+   * Total branchless saturating/clamping signed division (never throws, never UB):
+   * divisor `0` yields `0`, and `MIN / -1` saturates to `MAX`.
+   */
+  @Inline(InlineMode.ALWAYS)
+  public I8x16 divSat(I8x16 other) {
+    SimdMask isZ = other.eq(zero());
+    SimdMask ovf = eq(splat(byte.MIN_VALUE)).and(other.eq(splat(-1i8)));
+    I8x16 safeDiv = splat(1i8).select(isZ.or(ovf), other);
+    I8x16 q = __simd_i8x16_div(*this, safeDiv);
+    return splat(byte.MAX_VALUE).select(ovf, zero().select(isZ, q));
+  }
   @Inline(InlineMode.ALWAYS) public I8x16 min(I8x16 other) { return __simd_i8x16_min(*this, other); }
   @Inline(InlineMode.ALWAYS) public I8x16 max(I8x16 other) { return __simd_i8x16_max(*this, other); }
   @Inline(InlineMode.ALWAYS) public I8x16 neg() { return __simd_i8x16_neg(*this); }
@@ -194,8 +300,33 @@ struct I8x16 {
   @Inline(InlineMode.ALWAYS) public I8x16 or(I8x16 other) { return __simd_i8x16_or(*this, other); }
   @Inline(InlineMode.ALWAYS) public I8x16 xor(I8x16 other) { return __simd_i8x16_xor(*this, other); }
   @Inline(InlineMode.ALWAYS) public I8x16 not() { return __simd_i8x16_not(*this); }
+  /**
+   * Safe lane-wise shift left using wrap/mask semantics (`shift & 7`).
+   *
+   * @apiNote Inside `unsafe { ... }`, the `@UnsafeCall` sibling emits an unmasked
+   * LLVM `shl` (caller guarantees `shift < 8`).
+   */
   @Inline(InlineMode.ALWAYS) public I8x16 shl(uint shift) { return __simd_i8x16_shl(*this, shift); }
+  /** Unchecked raw LLVM `shl` inside `unsafe { ... }` (UB/poison if `shift >= 8`). */
+  @UnsafeCall @Inline(InlineMode.ALWAYS) public I8x16 shl(uint shift) { return __simd_i8x16_shl_unchecked(*this, shift); }
+  /** Explicit wrap/mask shift left (`shift & 7`), guaranteed safe even inside `unsafe`. */
+  @Inline(InlineMode.ALWAYS) public I8x16 shlWrap(uint shift) { return __simd_i8x16_shl(*this, shift); }
+  /** Clamping/saturating shift left: returns `zero()` when `shift >= 8`. */
+  @Inline(InlineMode.ALWAYS) public I8x16 shlClamp(uint shift) { return shift >= 8u32 ? zero() : __simd_i8x16_shl(*this, shift); }
+
+  /**
+   * Safe lane-wise arithmetic shift right using wrap/mask semantics (`shift & 7`).
+   *
+   * @apiNote Inside `unsafe { ... }`, the `@UnsafeCall` sibling emits an unmasked
+   * LLVM `ashr` (caller guarantees `shift < 8`).
+   */
   @Inline(InlineMode.ALWAYS) public I8x16 shr(uint shift) { return __simd_i8x16_shr(*this, shift); }
+  /** Unchecked raw LLVM `ashr` inside `unsafe { ... }` (UB/poison if `shift >= 8`). */
+  @UnsafeCall @Inline(InlineMode.ALWAYS) public I8x16 shr(uint shift) { return __simd_i8x16_shr_unchecked(*this, shift); }
+  /** Explicit wrap/mask shift right (`shift & 7`), guaranteed safe even inside `unsafe`. */
+  @Inline(InlineMode.ALWAYS) public I8x16 shrWrap(uint shift) { return __simd_i8x16_shr(*this, shift); }
+  /** Clamping/saturating shift right: propagates the sign bit (`-1` or `0`) when `shift >= 8`. */
+  @Inline(InlineMode.ALWAYS) public I8x16 shrClamp(uint shift) { return shift >= 8u32 ? __simd_i8x16_shr(*this, 7u32) : __simd_i8x16_shr(*this, shift); }
   @Inline(InlineMode.ALWAYS) public SimdMask eq(I8x16 other) { return SimdMask(__simd_i8x16_cmpeq(*this, other), 16u32); }
   @Inline(InlineMode.ALWAYS) public SimdMask ne(I8x16 other) { return SimdMask(__simd_i8x16_cmpne(*this, other), 16u32); }
   @Inline(InlineMode.ALWAYS) public SimdMask lt(I8x16 other) { return SimdMask(__simd_i8x16_cmplt(*this, other), 16u32); }
@@ -292,7 +423,41 @@ struct U16x8 {
   @Inline(InlineMode.ALWAYS) public U16x8 add(U16x8 other) { return __simd_u16x8_add(*this, other); }
   @Inline(InlineMode.ALWAYS) public U16x8 sub(U16x8 other) { return __simd_u16x8_sub(*this, other); }
   @Inline(InlineMode.ALWAYS) public U16x8 mul(U16x8 other) { return __simd_u16x8_mul(*this, other); }
-  @Inline(InlineMode.ALWAYS) public U16x8 div(U16x8 other) { return __simd_u16x8_div(*this, other); }
+  /**
+   * Safe lane-wise integer division.
+   *
+   * @throws ArithmeticException If any lane in `other` is `0`.
+   * @apiNote Inside an `unsafe { ... }` block, the `@UnsafeCall` sibling executes
+   * raw LLVM `udiv` without zero checks (caller guarantees all divisor lanes are non-zero).
+   */
+  @Inline(InlineMode.ALWAYS)
+  public U16x8 div(U16x8 other) {
+    if (other.eq(zero()).any) {
+      throw new ArithmeticException("U16x8.div: integer division by zero");
+    }
+    return __simd_u16x8_div(*this, other);
+  }
+
+  /** Unchecked raw LLVM `udiv` inside `unsafe { ... }` (UB if any divisor lane is `0`). */
+  @UnsafeCall
+  @Inline(InlineMode.ALWAYS)
+  public U16x8 div(U16x8 other) {
+    return __simd_u16x8_div(*this, other);
+  }
+
+  /** Total branchless wrapping division: lanes with divisor `0` yield `0` (never throws, never UB). */
+  @Inline(InlineMode.ALWAYS)
+  public U16x8 divWrap(U16x8 other) {
+    SimdMask isZ = other.eq(zero());
+    U16x8 safeDiv = splat(1u16).select(isZ, other);
+    return zero().select(isZ, __simd_u16x8_div(*this, safeDiv));
+  }
+
+  /** Total branchless saturating/clamping division: lanes with divisor `0` yield `0` (never throws, never UB). */
+  @Inline(InlineMode.ALWAYS)
+  public U16x8 divSat(U16x8 other) {
+    return divWrap(other);
+  }
   @Inline(InlineMode.ALWAYS) public U16x8 min(U16x8 other) { return __simd_u16x8_min(*this, other); }
   @Inline(InlineMode.ALWAYS) public U16x8 max(U16x8 other) { return __simd_u16x8_max(*this, other); }
   @Inline(InlineMode.ALWAYS) public U16x8 addSat(U16x8 other) { return __simd_u16x8_add_sat(*this, other); }
@@ -301,8 +466,33 @@ struct U16x8 {
   @Inline(InlineMode.ALWAYS) public U16x8 or(U16x8 other) { return __simd_u16x8_or(*this, other); }
   @Inline(InlineMode.ALWAYS) public U16x8 xor(U16x8 other) { return __simd_u16x8_xor(*this, other); }
   @Inline(InlineMode.ALWAYS) public U16x8 not() { return __simd_u16x8_not(*this); }
+  /**
+   * Safe lane-wise shift left using wrap/mask semantics (`shift & 15`).
+   *
+   * @apiNote Inside `unsafe { ... }`, the `@UnsafeCall` sibling emits an unmasked
+   * LLVM `shl` (caller guarantees `shift < 16`).
+   */
   @Inline(InlineMode.ALWAYS) public U16x8 shl(uint shift) { return __simd_u16x8_shl(*this, shift); }
+  /** Unchecked raw LLVM `shl` inside `unsafe { ... }` (UB/poison if `shift >= 16`). */
+  @UnsafeCall @Inline(InlineMode.ALWAYS) public U16x8 shl(uint shift) { return __simd_u16x8_shl_unchecked(*this, shift); }
+  /** Explicit wrap/mask shift left (`shift & 15`), guaranteed safe even inside `unsafe`. */
+  @Inline(InlineMode.ALWAYS) public U16x8 shlWrap(uint shift) { return __simd_u16x8_shl(*this, shift); }
+  /** Clamping/saturating shift left: returns `zero()` when `shift >= 16`. */
+  @Inline(InlineMode.ALWAYS) public U16x8 shlClamp(uint shift) { return shift >= 16u32 ? zero() : __simd_u16x8_shl(*this, shift); }
+
+  /**
+   * Safe lane-wise logical shift right using wrap/mask semantics (`shift & 15`).
+   *
+   * @apiNote Inside `unsafe { ... }`, the `@UnsafeCall` sibling emits an unmasked
+   * LLVM `lshr` (caller guarantees `shift < 16`).
+   */
   @Inline(InlineMode.ALWAYS) public U16x8 shr(uint shift) { return __simd_u16x8_shr(*this, shift); }
+  /** Unchecked raw LLVM `lshr` inside `unsafe { ... }` (UB/poison if `shift >= 16`). */
+  @UnsafeCall @Inline(InlineMode.ALWAYS) public U16x8 shr(uint shift) { return __simd_u16x8_shr_unchecked(*this, shift); }
+  /** Explicit wrap/mask shift right (`shift & 15`), guaranteed safe even inside `unsafe`. */
+  @Inline(InlineMode.ALWAYS) public U16x8 shrWrap(uint shift) { return __simd_u16x8_shr(*this, shift); }
+  /** Clamping/saturating shift right: returns `zero()` when `shift >= 16`. */
+  @Inline(InlineMode.ALWAYS) public U16x8 shrClamp(uint shift) { return shift >= 16u32 ? zero() : __simd_u16x8_shr(*this, shift); }
   @Inline(InlineMode.ALWAYS) public SimdMask eq(U16x8 other) { return SimdMask(__simd_u16x8_cmpeq(*this, other), 8u32); }
   @Inline(InlineMode.ALWAYS) public SimdMask ne(U16x8 other) { return SimdMask(__simd_u16x8_cmpne(*this, other), 8u32); }
   @Inline(InlineMode.ALWAYS) public SimdMask lt(U16x8 other) { return SimdMask(__simd_u16x8_cmplt(*this, other), 8u32); }
@@ -399,7 +589,54 @@ struct I16x8 {
   @Inline(InlineMode.ALWAYS) public I16x8 add(I16x8 other) { return __simd_i16x8_add(*this, other); }
   @Inline(InlineMode.ALWAYS) public I16x8 sub(I16x8 other) { return __simd_i16x8_sub(*this, other); }
   @Inline(InlineMode.ALWAYS) public I16x8 mul(I16x8 other) { return __simd_i16x8_mul(*this, other); }
-  @Inline(InlineMode.ALWAYS) public I16x8 div(I16x8 other) { return __simd_i16x8_div(*this, other); }
+  /**
+   * Safe lane-wise signed integer division (`MIN / -1` wraps to `MIN` in two's complement).
+   *
+   * @throws ArithmeticException If any lane in `other` is `0`.
+   * @apiNote Inside an `unsafe { ... }` block, the `@UnsafeCall` sibling executes
+   * raw LLVM `sdiv` without zero or `MIN / -1` guards (caller assumes valid operands).
+   */
+  @Inline(InlineMode.ALWAYS)
+  public I16x8 div(I16x8 other) {
+    if (other.eq(zero()).any) {
+      throw new ArithmeticException("I16x8.div: integer division by zero");
+    }
+    SimdMask ovf = eq(splat(short.MIN_VALUE)).and(other.eq(splat(-1i16)));
+    I16x8 safeDiv = splat(1i16).select(ovf, other);
+    return __simd_i16x8_div(*this, safeDiv);
+  }
+
+  /** Unchecked raw LLVM `sdiv` inside `unsafe { ... }` (UB if any divisor lane is `0` or `MIN / -1`). */
+  @UnsafeCall
+  @Inline(InlineMode.ALWAYS)
+  public I16x8 div(I16x8 other) {
+    return __simd_i16x8_div(*this, other);
+  }
+
+  /**
+   * Total branchless wrapping signed division (never throws, never UB):
+   * divisor `0` yields `0`, and `MIN / -1` wraps to `MIN`.
+   */
+  @Inline(InlineMode.ALWAYS)
+  public I16x8 divWrap(I16x8 other) {
+    SimdMask isZ = other.eq(zero());
+    SimdMask ovf = eq(splat(short.MIN_VALUE)).and(other.eq(splat(-1i16)));
+    I16x8 safeDiv = splat(1i16).select(isZ.or(ovf), other);
+    return zero().select(isZ, __simd_i16x8_div(*this, safeDiv));
+  }
+
+  /**
+   * Total branchless saturating/clamping signed division (never throws, never UB):
+   * divisor `0` yields `0`, and `MIN / -1` saturates to `MAX`.
+   */
+  @Inline(InlineMode.ALWAYS)
+  public I16x8 divSat(I16x8 other) {
+    SimdMask isZ = other.eq(zero());
+    SimdMask ovf = eq(splat(short.MIN_VALUE)).and(other.eq(splat(-1i16)));
+    I16x8 safeDiv = splat(1i16).select(isZ.or(ovf), other);
+    I16x8 q = __simd_i16x8_div(*this, safeDiv);
+    return splat(short.MAX_VALUE).select(ovf, zero().select(isZ, q));
+  }
   @Inline(InlineMode.ALWAYS) public I16x8 min(I16x8 other) { return __simd_i16x8_min(*this, other); }
   @Inline(InlineMode.ALWAYS) public I16x8 max(I16x8 other) { return __simd_i16x8_max(*this, other); }
   @Inline(InlineMode.ALWAYS) public I16x8 neg() { return __simd_i16x8_neg(*this); }
@@ -410,8 +647,33 @@ struct I16x8 {
   @Inline(InlineMode.ALWAYS) public I16x8 or(I16x8 other) { return __simd_i16x8_or(*this, other); }
   @Inline(InlineMode.ALWAYS) public I16x8 xor(I16x8 other) { return __simd_i16x8_xor(*this, other); }
   @Inline(InlineMode.ALWAYS) public I16x8 not() { return __simd_i16x8_not(*this); }
+  /**
+   * Safe lane-wise shift left using wrap/mask semantics (`shift & 15`).
+   *
+   * @apiNote Inside `unsafe { ... }`, the `@UnsafeCall` sibling emits an unmasked
+   * LLVM `shl` (caller guarantees `shift < 16`).
+   */
   @Inline(InlineMode.ALWAYS) public I16x8 shl(uint shift) { return __simd_i16x8_shl(*this, shift); }
+  /** Unchecked raw LLVM `shl` inside `unsafe { ... }` (UB/poison if `shift >= 16`). */
+  @UnsafeCall @Inline(InlineMode.ALWAYS) public I16x8 shl(uint shift) { return __simd_i16x8_shl_unchecked(*this, shift); }
+  /** Explicit wrap/mask shift left (`shift & 15`), guaranteed safe even inside `unsafe`. */
+  @Inline(InlineMode.ALWAYS) public I16x8 shlWrap(uint shift) { return __simd_i16x8_shl(*this, shift); }
+  /** Clamping/saturating shift left: returns `zero()` when `shift >= 16`. */
+  @Inline(InlineMode.ALWAYS) public I16x8 shlClamp(uint shift) { return shift >= 16u32 ? zero() : __simd_i16x8_shl(*this, shift); }
+
+  /**
+   * Safe lane-wise arithmetic shift right using wrap/mask semantics (`shift & 15`).
+   *
+   * @apiNote Inside `unsafe { ... }`, the `@UnsafeCall` sibling emits an unmasked
+   * LLVM `ashr` (caller guarantees `shift < 16`).
+   */
   @Inline(InlineMode.ALWAYS) public I16x8 shr(uint shift) { return __simd_i16x8_shr(*this, shift); }
+  /** Unchecked raw LLVM `ashr` inside `unsafe { ... }` (UB/poison if `shift >= 16`). */
+  @UnsafeCall @Inline(InlineMode.ALWAYS) public I16x8 shr(uint shift) { return __simd_i16x8_shr_unchecked(*this, shift); }
+  /** Explicit wrap/mask shift right (`shift & 15`), guaranteed safe even inside `unsafe`. */
+  @Inline(InlineMode.ALWAYS) public I16x8 shrWrap(uint shift) { return __simd_i16x8_shr(*this, shift); }
+  /** Clamping/saturating shift right: propagates the sign bit (`-1` or `0`) when `shift >= 16`. */
+  @Inline(InlineMode.ALWAYS) public I16x8 shrClamp(uint shift) { return shift >= 16u32 ? __simd_i16x8_shr(*this, 15u32) : __simd_i16x8_shr(*this, shift); }
   @Inline(InlineMode.ALWAYS) public SimdMask eq(I16x8 other) { return SimdMask(__simd_i16x8_cmpeq(*this, other), 8u32); }
   @Inline(InlineMode.ALWAYS) public SimdMask ne(I16x8 other) { return SimdMask(__simd_i16x8_cmpne(*this, other), 8u32); }
   @Inline(InlineMode.ALWAYS) public SimdMask lt(I16x8 other) { return SimdMask(__simd_i16x8_cmplt(*this, other), 8u32); }
@@ -508,7 +770,41 @@ struct U32x4 {
   @Inline(InlineMode.ALWAYS) public U32x4 add(U32x4 other) { return __simd_u32x4_add(*this, other); }
   @Inline(InlineMode.ALWAYS) public U32x4 sub(U32x4 other) { return __simd_u32x4_sub(*this, other); }
   @Inline(InlineMode.ALWAYS) public U32x4 mul(U32x4 other) { return __simd_u32x4_mul(*this, other); }
-  @Inline(InlineMode.ALWAYS) public U32x4 div(U32x4 other) { return __simd_u32x4_div(*this, other); }
+  /**
+   * Safe lane-wise integer division.
+   *
+   * @throws ArithmeticException If any lane in `other` is `0`.
+   * @apiNote Inside an `unsafe { ... }` block, the `@UnsafeCall` sibling executes
+   * raw LLVM `udiv` without zero checks (caller guarantees all divisor lanes are non-zero).
+   */
+  @Inline(InlineMode.ALWAYS)
+  public U32x4 div(U32x4 other) {
+    if (other.eq(zero()).any) {
+      throw new ArithmeticException("U32x4.div: integer division by zero");
+    }
+    return __simd_u32x4_div(*this, other);
+  }
+
+  /** Unchecked raw LLVM `udiv` inside `unsafe { ... }` (UB if any divisor lane is `0`). */
+  @UnsafeCall
+  @Inline(InlineMode.ALWAYS)
+  public U32x4 div(U32x4 other) {
+    return __simd_u32x4_div(*this, other);
+  }
+
+  /** Total branchless wrapping division: lanes with divisor `0` yield `0` (never throws, never UB). */
+  @Inline(InlineMode.ALWAYS)
+  public U32x4 divWrap(U32x4 other) {
+    SimdMask isZ = other.eq(zero());
+    U32x4 safeDiv = splat(1u32).select(isZ, other);
+    return zero().select(isZ, __simd_u32x4_div(*this, safeDiv));
+  }
+
+  /** Total branchless saturating/clamping division: lanes with divisor `0` yield `0` (never throws, never UB). */
+  @Inline(InlineMode.ALWAYS)
+  public U32x4 divSat(U32x4 other) {
+    return divWrap(other);
+  }
   @Inline(InlineMode.ALWAYS) public U32x4 min(U32x4 other) { return __simd_u32x4_min(*this, other); }
   @Inline(InlineMode.ALWAYS) public U32x4 max(U32x4 other) { return __simd_u32x4_max(*this, other); }
   @Inline(InlineMode.ALWAYS) public U32x4 addSat(U32x4 other) { return __simd_u32x4_add_sat(*this, other); }
@@ -517,8 +813,33 @@ struct U32x4 {
   @Inline(InlineMode.ALWAYS) public U32x4 or(U32x4 other) { return __simd_u32x4_or(*this, other); }
   @Inline(InlineMode.ALWAYS) public U32x4 xor(U32x4 other) { return __simd_u32x4_xor(*this, other); }
   @Inline(InlineMode.ALWAYS) public U32x4 not() { return __simd_u32x4_not(*this); }
+  /**
+   * Safe lane-wise shift left using wrap/mask semantics (`shift & 31`).
+   *
+   * @apiNote Inside `unsafe { ... }`, the `@UnsafeCall` sibling emits an unmasked
+   * LLVM `shl` (caller guarantees `shift < 32`).
+   */
   @Inline(InlineMode.ALWAYS) public U32x4 shl(uint shift) { return __simd_u32x4_shl(*this, shift); }
+  /** Unchecked raw LLVM `shl` inside `unsafe { ... }` (UB/poison if `shift >= 32`). */
+  @UnsafeCall @Inline(InlineMode.ALWAYS) public U32x4 shl(uint shift) { return __simd_u32x4_shl_unchecked(*this, shift); }
+  /** Explicit wrap/mask shift left (`shift & 31`), guaranteed safe even inside `unsafe`. */
+  @Inline(InlineMode.ALWAYS) public U32x4 shlWrap(uint shift) { return __simd_u32x4_shl(*this, shift); }
+  /** Clamping/saturating shift left: returns `zero()` when `shift >= 32`. */
+  @Inline(InlineMode.ALWAYS) public U32x4 shlClamp(uint shift) { return shift >= 32u32 ? zero() : __simd_u32x4_shl(*this, shift); }
+
+  /**
+   * Safe lane-wise logical shift right using wrap/mask semantics (`shift & 31`).
+   *
+   * @apiNote Inside `unsafe { ... }`, the `@UnsafeCall` sibling emits an unmasked
+   * LLVM `lshr` (caller guarantees `shift < 32`).
+   */
   @Inline(InlineMode.ALWAYS) public U32x4 shr(uint shift) { return __simd_u32x4_shr(*this, shift); }
+  /** Unchecked raw LLVM `lshr` inside `unsafe { ... }` (UB/poison if `shift >= 32`). */
+  @UnsafeCall @Inline(InlineMode.ALWAYS) public U32x4 shr(uint shift) { return __simd_u32x4_shr_unchecked(*this, shift); }
+  /** Explicit wrap/mask shift right (`shift & 31`), guaranteed safe even inside `unsafe`. */
+  @Inline(InlineMode.ALWAYS) public U32x4 shrWrap(uint shift) { return __simd_u32x4_shr(*this, shift); }
+  /** Clamping/saturating shift right: returns `zero()` when `shift >= 32`. */
+  @Inline(InlineMode.ALWAYS) public U32x4 shrClamp(uint shift) { return shift >= 32u32 ? zero() : __simd_u32x4_shr(*this, shift); }
   @Inline(InlineMode.ALWAYS) public SimdMask eq(U32x4 other) { return SimdMask(__simd_u32x4_cmpeq(*this, other), 4u32); }
   @Inline(InlineMode.ALWAYS) public SimdMask ne(U32x4 other) { return SimdMask(__simd_u32x4_cmpne(*this, other), 4u32); }
   @Inline(InlineMode.ALWAYS) public SimdMask lt(U32x4 other) { return SimdMask(__simd_u32x4_cmplt(*this, other), 4u32); }
@@ -615,7 +936,54 @@ struct I32x4 {
   @Inline(InlineMode.ALWAYS) public I32x4 add(I32x4 other) { return __simd_i32x4_add(*this, other); }
   @Inline(InlineMode.ALWAYS) public I32x4 sub(I32x4 other) { return __simd_i32x4_sub(*this, other); }
   @Inline(InlineMode.ALWAYS) public I32x4 mul(I32x4 other) { return __simd_i32x4_mul(*this, other); }
-  @Inline(InlineMode.ALWAYS) public I32x4 div(I32x4 other) { return __simd_i32x4_div(*this, other); }
+  /**
+   * Safe lane-wise signed integer division (`MIN / -1` wraps to `MIN` in two's complement).
+   *
+   * @throws ArithmeticException If any lane in `other` is `0`.
+   * @apiNote Inside an `unsafe { ... }` block, the `@UnsafeCall` sibling executes
+   * raw LLVM `sdiv` without zero or `MIN / -1` guards (caller assumes valid operands).
+   */
+  @Inline(InlineMode.ALWAYS)
+  public I32x4 div(I32x4 other) {
+    if (other.eq(zero()).any) {
+      throw new ArithmeticException("I32x4.div: integer division by zero");
+    }
+    SimdMask ovf = eq(splat(int.MIN_VALUE)).and(other.eq(splat(-1)));
+    I32x4 safeDiv = splat(1).select(ovf, other);
+    return __simd_i32x4_div(*this, safeDiv);
+  }
+
+  /** Unchecked raw LLVM `sdiv` inside `unsafe { ... }` (UB if any divisor lane is `0` or `MIN / -1`). */
+  @UnsafeCall
+  @Inline(InlineMode.ALWAYS)
+  public I32x4 div(I32x4 other) {
+    return __simd_i32x4_div(*this, other);
+  }
+
+  /**
+   * Total branchless wrapping signed division (never throws, never UB):
+   * divisor `0` yields `0`, and `MIN / -1` wraps to `MIN`.
+   */
+  @Inline(InlineMode.ALWAYS)
+  public I32x4 divWrap(I32x4 other) {
+    SimdMask isZ = other.eq(zero());
+    SimdMask ovf = eq(splat(int.MIN_VALUE)).and(other.eq(splat(-1)));
+    I32x4 safeDiv = splat(1).select(isZ.or(ovf), other);
+    return zero().select(isZ, __simd_i32x4_div(*this, safeDiv));
+  }
+
+  /**
+   * Total branchless saturating/clamping signed division (never throws, never UB):
+   * divisor `0` yields `0`, and `MIN / -1` saturates to `MAX`.
+   */
+  @Inline(InlineMode.ALWAYS)
+  public I32x4 divSat(I32x4 other) {
+    SimdMask isZ = other.eq(zero());
+    SimdMask ovf = eq(splat(int.MIN_VALUE)).and(other.eq(splat(-1)));
+    I32x4 safeDiv = splat(1).select(isZ.or(ovf), other);
+    I32x4 q = __simd_i32x4_div(*this, safeDiv);
+    return splat(int.MAX_VALUE).select(ovf, zero().select(isZ, q));
+  }
   @Inline(InlineMode.ALWAYS) public I32x4 min(I32x4 other) { return __simd_i32x4_min(*this, other); }
   @Inline(InlineMode.ALWAYS) public I32x4 max(I32x4 other) { return __simd_i32x4_max(*this, other); }
   @Inline(InlineMode.ALWAYS) public I32x4 neg() { return __simd_i32x4_neg(*this); }
@@ -626,8 +994,33 @@ struct I32x4 {
   @Inline(InlineMode.ALWAYS) public I32x4 or(I32x4 other) { return __simd_i32x4_or(*this, other); }
   @Inline(InlineMode.ALWAYS) public I32x4 xor(I32x4 other) { return __simd_i32x4_xor(*this, other); }
   @Inline(InlineMode.ALWAYS) public I32x4 not() { return __simd_i32x4_not(*this); }
+  /**
+   * Safe lane-wise shift left using wrap/mask semantics (`shift & 31`).
+   *
+   * @apiNote Inside `unsafe { ... }`, the `@UnsafeCall` sibling emits an unmasked
+   * LLVM `shl` (caller guarantees `shift < 32`).
+   */
   @Inline(InlineMode.ALWAYS) public I32x4 shl(uint shift) { return __simd_i32x4_shl(*this, shift); }
+  /** Unchecked raw LLVM `shl` inside `unsafe { ... }` (UB/poison if `shift >= 32`). */
+  @UnsafeCall @Inline(InlineMode.ALWAYS) public I32x4 shl(uint shift) { return __simd_i32x4_shl_unchecked(*this, shift); }
+  /** Explicit wrap/mask shift left (`shift & 31`), guaranteed safe even inside `unsafe`. */
+  @Inline(InlineMode.ALWAYS) public I32x4 shlWrap(uint shift) { return __simd_i32x4_shl(*this, shift); }
+  /** Clamping/saturating shift left: returns `zero()` when `shift >= 32`. */
+  @Inline(InlineMode.ALWAYS) public I32x4 shlClamp(uint shift) { return shift >= 32u32 ? zero() : __simd_i32x4_shl(*this, shift); }
+
+  /**
+   * Safe lane-wise arithmetic shift right using wrap/mask semantics (`shift & 31`).
+   *
+   * @apiNote Inside `unsafe { ... }`, the `@UnsafeCall` sibling emits an unmasked
+   * LLVM `ashr` (caller guarantees `shift < 32`).
+   */
   @Inline(InlineMode.ALWAYS) public I32x4 shr(uint shift) { return __simd_i32x4_shr(*this, shift); }
+  /** Unchecked raw LLVM `ashr` inside `unsafe { ... }` (UB/poison if `shift >= 32`). */
+  @UnsafeCall @Inline(InlineMode.ALWAYS) public I32x4 shr(uint shift) { return __simd_i32x4_shr_unchecked(*this, shift); }
+  /** Explicit wrap/mask shift right (`shift & 31`), guaranteed safe even inside `unsafe`. */
+  @Inline(InlineMode.ALWAYS) public I32x4 shrWrap(uint shift) { return __simd_i32x4_shr(*this, shift); }
+  /** Clamping/saturating shift right: propagates the sign bit (`-1` or `0`) when `shift >= 32`. */
+  @Inline(InlineMode.ALWAYS) public I32x4 shrClamp(uint shift) { return shift >= 32u32 ? __simd_i32x4_shr(*this, 31u32) : __simd_i32x4_shr(*this, shift); }
   @Inline(InlineMode.ALWAYS) public SimdMask eq(I32x4 other) { return SimdMask(__simd_i32x4_cmpeq(*this, other), 4u32); }
   @Inline(InlineMode.ALWAYS) public SimdMask ne(I32x4 other) { return SimdMask(__simd_i32x4_cmpne(*this, other), 4u32); }
   @Inline(InlineMode.ALWAYS) public SimdMask lt(I32x4 other) { return SimdMask(__simd_i32x4_cmplt(*this, other), 4u32); }
@@ -724,7 +1117,41 @@ struct U64x2 {
   @Inline(InlineMode.ALWAYS) public U64x2 add(U64x2 other) { return __simd_u64x2_add(*this, other); }
   @Inline(InlineMode.ALWAYS) public U64x2 sub(U64x2 other) { return __simd_u64x2_sub(*this, other); }
   @Inline(InlineMode.ALWAYS) public U64x2 mul(U64x2 other) { return __simd_u64x2_mul(*this, other); }
-  @Inline(InlineMode.ALWAYS) public U64x2 div(U64x2 other) { return __simd_u64x2_div(*this, other); }
+  /**
+   * Safe lane-wise integer division.
+   *
+   * @throws ArithmeticException If any lane in `other` is `0`.
+   * @apiNote Inside an `unsafe { ... }` block, the `@UnsafeCall` sibling executes
+   * raw LLVM `udiv` without zero checks (caller guarantees all divisor lanes are non-zero).
+   */
+  @Inline(InlineMode.ALWAYS)
+  public U64x2 div(U64x2 other) {
+    if (other.eq(zero()).any) {
+      throw new ArithmeticException("U64x2.div: integer division by zero");
+    }
+    return __simd_u64x2_div(*this, other);
+  }
+
+  /** Unchecked raw LLVM `udiv` inside `unsafe { ... }` (UB if any divisor lane is `0`). */
+  @UnsafeCall
+  @Inline(InlineMode.ALWAYS)
+  public U64x2 div(U64x2 other) {
+    return __simd_u64x2_div(*this, other);
+  }
+
+  /** Total branchless wrapping division: lanes with divisor `0` yield `0` (never throws, never UB). */
+  @Inline(InlineMode.ALWAYS)
+  public U64x2 divWrap(U64x2 other) {
+    SimdMask isZ = other.eq(zero());
+    U64x2 safeDiv = splat(1ul).select(isZ, other);
+    return zero().select(isZ, __simd_u64x2_div(*this, safeDiv));
+  }
+
+  /** Total branchless saturating/clamping division: lanes with divisor `0` yield `0` (never throws, never UB). */
+  @Inline(InlineMode.ALWAYS)
+  public U64x2 divSat(U64x2 other) {
+    return divWrap(other);
+  }
   @Inline(InlineMode.ALWAYS) public U64x2 min(U64x2 other) { return __simd_u64x2_min(*this, other); }
   @Inline(InlineMode.ALWAYS) public U64x2 max(U64x2 other) { return __simd_u64x2_max(*this, other); }
   @Inline(InlineMode.ALWAYS) public U64x2 addSat(U64x2 other) { return __simd_u64x2_add_sat(*this, other); }
@@ -733,8 +1160,33 @@ struct U64x2 {
   @Inline(InlineMode.ALWAYS) public U64x2 or(U64x2 other) { return __simd_u64x2_or(*this, other); }
   @Inline(InlineMode.ALWAYS) public U64x2 xor(U64x2 other) { return __simd_u64x2_xor(*this, other); }
   @Inline(InlineMode.ALWAYS) public U64x2 not() { return __simd_u64x2_not(*this); }
+  /**
+   * Safe lane-wise shift left using wrap/mask semantics (`shift & 63`).
+   *
+   * @apiNote Inside `unsafe { ... }`, the `@UnsafeCall` sibling emits an unmasked
+   * LLVM `shl` (caller guarantees `shift < 64`).
+   */
   @Inline(InlineMode.ALWAYS) public U64x2 shl(uint shift) { return __simd_u64x2_shl(*this, shift); }
+  /** Unchecked raw LLVM `shl` inside `unsafe { ... }` (UB/poison if `shift >= 64`). */
+  @UnsafeCall @Inline(InlineMode.ALWAYS) public U64x2 shl(uint shift) { return __simd_u64x2_shl_unchecked(*this, shift); }
+  /** Explicit wrap/mask shift left (`shift & 63`), guaranteed safe even inside `unsafe`. */
+  @Inline(InlineMode.ALWAYS) public U64x2 shlWrap(uint shift) { return __simd_u64x2_shl(*this, shift); }
+  /** Clamping/saturating shift left: returns `zero()` when `shift >= 64`. */
+  @Inline(InlineMode.ALWAYS) public U64x2 shlClamp(uint shift) { return shift >= 64u32 ? zero() : __simd_u64x2_shl(*this, shift); }
+
+  /**
+   * Safe lane-wise logical shift right using wrap/mask semantics (`shift & 63`).
+   *
+   * @apiNote Inside `unsafe { ... }`, the `@UnsafeCall` sibling emits an unmasked
+   * LLVM `lshr` (caller guarantees `shift < 64`).
+   */
   @Inline(InlineMode.ALWAYS) public U64x2 shr(uint shift) { return __simd_u64x2_shr(*this, shift); }
+  /** Unchecked raw LLVM `lshr` inside `unsafe { ... }` (UB/poison if `shift >= 64`). */
+  @UnsafeCall @Inline(InlineMode.ALWAYS) public U64x2 shr(uint shift) { return __simd_u64x2_shr_unchecked(*this, shift); }
+  /** Explicit wrap/mask shift right (`shift & 63`), guaranteed safe even inside `unsafe`. */
+  @Inline(InlineMode.ALWAYS) public U64x2 shrWrap(uint shift) { return __simd_u64x2_shr(*this, shift); }
+  /** Clamping/saturating shift right: returns `zero()` when `shift >= 64`. */
+  @Inline(InlineMode.ALWAYS) public U64x2 shrClamp(uint shift) { return shift >= 64u32 ? zero() : __simd_u64x2_shr(*this, shift); }
   @Inline(InlineMode.ALWAYS) public SimdMask eq(U64x2 other) { return SimdMask(__simd_u64x2_cmpeq(*this, other), 2u32); }
   @Inline(InlineMode.ALWAYS) public SimdMask ne(U64x2 other) { return SimdMask(__simd_u64x2_cmpne(*this, other), 2u32); }
   @Inline(InlineMode.ALWAYS) public SimdMask lt(U64x2 other) { return SimdMask(__simd_u64x2_cmplt(*this, other), 2u32); }
@@ -831,7 +1283,54 @@ struct I64x2 {
   @Inline(InlineMode.ALWAYS) public I64x2 add(I64x2 other) { return __simd_i64x2_add(*this, other); }
   @Inline(InlineMode.ALWAYS) public I64x2 sub(I64x2 other) { return __simd_i64x2_sub(*this, other); }
   @Inline(InlineMode.ALWAYS) public I64x2 mul(I64x2 other) { return __simd_i64x2_mul(*this, other); }
-  @Inline(InlineMode.ALWAYS) public I64x2 div(I64x2 other) { return __simd_i64x2_div(*this, other); }
+  /**
+   * Safe lane-wise signed integer division (`MIN / -1` wraps to `MIN` in two's complement).
+   *
+   * @throws ArithmeticException If any lane in `other` is `0`.
+   * @apiNote Inside an `unsafe { ... }` block, the `@UnsafeCall` sibling executes
+   * raw LLVM `sdiv` without zero or `MIN / -1` guards (caller assumes valid operands).
+   */
+  @Inline(InlineMode.ALWAYS)
+  public I64x2 div(I64x2 other) {
+    if (other.eq(zero()).any) {
+      throw new ArithmeticException("I64x2.div: integer division by zero");
+    }
+    SimdMask ovf = eq(splat(long.MIN_VALUE)).and(other.eq(splat(-1l)));
+    I64x2 safeDiv = splat(1l).select(ovf, other);
+    return __simd_i64x2_div(*this, safeDiv);
+  }
+
+  /** Unchecked raw LLVM `sdiv` inside `unsafe { ... }` (UB if any divisor lane is `0` or `MIN / -1`). */
+  @UnsafeCall
+  @Inline(InlineMode.ALWAYS)
+  public I64x2 div(I64x2 other) {
+    return __simd_i64x2_div(*this, other);
+  }
+
+  /**
+   * Total branchless wrapping signed division (never throws, never UB):
+   * divisor `0` yields `0`, and `MIN / -1` wraps to `MIN`.
+   */
+  @Inline(InlineMode.ALWAYS)
+  public I64x2 divWrap(I64x2 other) {
+    SimdMask isZ = other.eq(zero());
+    SimdMask ovf = eq(splat(long.MIN_VALUE)).and(other.eq(splat(-1l)));
+    I64x2 safeDiv = splat(1l).select(isZ.or(ovf), other);
+    return zero().select(isZ, __simd_i64x2_div(*this, safeDiv));
+  }
+
+  /**
+   * Total branchless saturating/clamping signed division (never throws, never UB):
+   * divisor `0` yields `0`, and `MIN / -1` saturates to `MAX`.
+   */
+  @Inline(InlineMode.ALWAYS)
+  public I64x2 divSat(I64x2 other) {
+    SimdMask isZ = other.eq(zero());
+    SimdMask ovf = eq(splat(long.MIN_VALUE)).and(other.eq(splat(-1l)));
+    I64x2 safeDiv = splat(1l).select(isZ.or(ovf), other);
+    I64x2 q = __simd_i64x2_div(*this, safeDiv);
+    return splat(long.MAX_VALUE).select(ovf, zero().select(isZ, q));
+  }
   @Inline(InlineMode.ALWAYS) public I64x2 min(I64x2 other) { return __simd_i64x2_min(*this, other); }
   @Inline(InlineMode.ALWAYS) public I64x2 max(I64x2 other) { return __simd_i64x2_max(*this, other); }
   @Inline(InlineMode.ALWAYS) public I64x2 neg() { return __simd_i64x2_neg(*this); }
@@ -842,8 +1341,33 @@ struct I64x2 {
   @Inline(InlineMode.ALWAYS) public I64x2 or(I64x2 other) { return __simd_i64x2_or(*this, other); }
   @Inline(InlineMode.ALWAYS) public I64x2 xor(I64x2 other) { return __simd_i64x2_xor(*this, other); }
   @Inline(InlineMode.ALWAYS) public I64x2 not() { return __simd_i64x2_not(*this); }
+  /**
+   * Safe lane-wise shift left using wrap/mask semantics (`shift & 63`).
+   *
+   * @apiNote Inside `unsafe { ... }`, the `@UnsafeCall` sibling emits an unmasked
+   * LLVM `shl` (caller guarantees `shift < 64`).
+   */
   @Inline(InlineMode.ALWAYS) public I64x2 shl(uint shift) { return __simd_i64x2_shl(*this, shift); }
+  /** Unchecked raw LLVM `shl` inside `unsafe { ... }` (UB/poison if `shift >= 64`). */
+  @UnsafeCall @Inline(InlineMode.ALWAYS) public I64x2 shl(uint shift) { return __simd_i64x2_shl_unchecked(*this, shift); }
+  /** Explicit wrap/mask shift left (`shift & 63`), guaranteed safe even inside `unsafe`. */
+  @Inline(InlineMode.ALWAYS) public I64x2 shlWrap(uint shift) { return __simd_i64x2_shl(*this, shift); }
+  /** Clamping/saturating shift left: returns `zero()` when `shift >= 64`. */
+  @Inline(InlineMode.ALWAYS) public I64x2 shlClamp(uint shift) { return shift >= 64u32 ? zero() : __simd_i64x2_shl(*this, shift); }
+
+  /**
+   * Safe lane-wise arithmetic shift right using wrap/mask semantics (`shift & 63`).
+   *
+   * @apiNote Inside `unsafe { ... }`, the `@UnsafeCall` sibling emits an unmasked
+   * LLVM `ashr` (caller guarantees `shift < 64`).
+   */
   @Inline(InlineMode.ALWAYS) public I64x2 shr(uint shift) { return __simd_i64x2_shr(*this, shift); }
+  /** Unchecked raw LLVM `ashr` inside `unsafe { ... }` (UB/poison if `shift >= 64`). */
+  @UnsafeCall @Inline(InlineMode.ALWAYS) public I64x2 shr(uint shift) { return __simd_i64x2_shr_unchecked(*this, shift); }
+  /** Explicit wrap/mask shift right (`shift & 63`), guaranteed safe even inside `unsafe`. */
+  @Inline(InlineMode.ALWAYS) public I64x2 shrWrap(uint shift) { return __simd_i64x2_shr(*this, shift); }
+  /** Clamping/saturating shift right: propagates the sign bit (`-1` or `0`) when `shift >= 64`. */
+  @Inline(InlineMode.ALWAYS) public I64x2 shrClamp(uint shift) { return shift >= 64u32 ? __simd_i64x2_shr(*this, 63u32) : __simd_i64x2_shr(*this, shift); }
   @Inline(InlineMode.ALWAYS) public SimdMask eq(I64x2 other) { return SimdMask(__simd_i64x2_cmpeq(*this, other), 2u32); }
   @Inline(InlineMode.ALWAYS) public SimdMask ne(I64x2 other) { return SimdMask(__simd_i64x2_cmpne(*this, other), 2u32); }
   @Inline(InlineMode.ALWAYS) public SimdMask lt(I64x2 other) { return SimdMask(__simd_i64x2_cmplt(*this, other), 2u32); }

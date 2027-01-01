@@ -565,10 +565,12 @@ final class LlvmStringRuntimeEmitter {
             fn.emitTerminator("ret i1 false");
         } else if (platform.isLinux()) {
             module.declareExtern("getrandom", "declare i64 @getrandom(ptr, i64, i32)");
+            module.declareExtern("__errno_location", "declare ptr @__errno_location()");
             String offAddr = fn.emitEntryAlloca("i64", "off");
             fn.emit("store i64 0, ptr " + offAddr);
             String loopLbl = fn.nextLabel("gr.loop");
             String bodyLbl = fn.nextLabel("gr.body");
+            String errLbl = fn.nextLabel("gr.err");
             String okLbl = fn.nextLabel("gr.ok");
             String failLbl = fn.nextLabel("gr.fail");
             fn.emitTerminator("br label %" + loopLbl);
@@ -591,7 +593,22 @@ final class LlvmStringRuntimeEmitter {
             fn.emit(rem + " = sub i64 16, " + off);
             fn.emit(n + " = call i64 @getrandom(ptr " + dst + ", i64 " + rem + ", i32 0)");
             fn.emit(pos + " = icmp sgt i64 " + n + ", 0");
-            fn.emitTerminator("br i1 " + pos + ", label %" + advLbl + ", label %" + failLbl);
+            fn.emitTerminator("br i1 " + pos + ", label %" + advLbl + ", label %" + errLbl);
+
+            fn.startBlock(errLbl);
+            String isNeg = fn.nextTemp("isneg");
+            String chkEintrLbl = fn.nextLabel("gr.eintr");
+            fn.emit(isNeg + " = icmp slt i64 " + n + ", 0");
+            fn.emitTerminator("br i1 " + isNeg + ", label %" + chkEintrLbl + ", label %" + failLbl);
+
+            fn.startBlock(chkEintrLbl);
+            String errnoPtr = fn.nextTemp("ep");
+            String errnoVal = fn.nextTemp("ev");
+            String isEintr = fn.nextTemp("eintr");
+            fn.emit(errnoPtr + " = call ptr @__errno_location()");
+            fn.emit(errnoVal + " = load i32, ptr " + errnoPtr);
+            fn.emit(isEintr + " = icmp eq i32 " + errnoVal + ", 4");
+            fn.emitTerminator("br i1 " + isEintr + ", label %" + loopLbl + ", label %" + failLbl);
 
             fn.startBlock(advLbl);
             fn.emit(nextOff + " = add i64 " + off + ", " + n);

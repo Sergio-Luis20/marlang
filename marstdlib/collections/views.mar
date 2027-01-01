@@ -480,9 +480,11 @@ private class SynchronizedNavigableMap<K, V> implements NavigableMap<K, V> {
 /**
  * Returns a thread-safe synchronized wrapper around `collection`.
  *
- * @apiNote Individual method calls are synchronized on the returned wrapper,
- * but `iterator()` returns the backing iterator directly; callers must hold
- * `synchronized (view) { ... }` around manual iteration.
+ * @apiNote Individual method calls are serialized on the returned wrapper's monitor,
+ * **not** compound operations or iteration. `iterator()` returns the backing iterator
+ * directly (it does **not** take a snapshot): callers MUST hold
+ * `synchronized (view) { ... }` for the entire lifetime of any iteration loop
+ * (e.g. `synchronized (view) { var it = view.iterator(); while (it.hasNext()) { ... } }`).
  */
 <T> Collection<T> synchronized_collection(Collection<T> collection) {
   if (collection == null) {
@@ -494,9 +496,11 @@ private class SynchronizedNavigableMap<K, V> implements NavigableMap<K, V> {
 /**
  * Returns a thread-safe synchronized wrapper around `list`.
  *
- * @apiNote Individual method calls are synchronized on the returned wrapper,
- * but `iterator()` returns the backing iterator directly; callers must hold
- * `synchronized (view) { ... }` around manual iteration.
+ * @apiNote Individual method calls are serialized on the returned wrapper's monitor,
+ * **not** compound operations or iteration. `iterator()` returns the backing iterator
+ * directly (it does **not** take a snapshot): callers MUST hold
+ * `synchronized (view) { ... }` for the entire lifetime of any iteration loop
+ * (e.g. `synchronized (view) { var it = view.iterator(); while (it.hasNext()) { ... } }`).
  */
 <T> List<T> synchronized_list(List<T> list) {
   if (list == null) {
@@ -508,9 +512,11 @@ private class SynchronizedNavigableMap<K, V> implements NavigableMap<K, V> {
 /**
  * Returns a thread-safe synchronized wrapper around `set`.
  *
- * @apiNote Individual method calls are synchronized on the returned wrapper,
- * but `iterator()` returns the backing iterator directly; callers must hold
- * `synchronized (view) { ... }` around manual iteration.
+ * @apiNote Individual method calls are serialized on the returned wrapper's monitor,
+ * **not** compound operations or iteration. `iterator()` returns the backing iterator
+ * directly (it does **not** take a snapshot): callers MUST hold
+ * `synchronized (view) { ... }` for the entire lifetime of any iteration loop
+ * (e.g. `synchronized (view) { var it = view.iterator(); while (it.hasNext()) { ... } }`).
  */
 <T> Set<T> synchronized_set(Set<T> set) {
   if (set == null) {
@@ -522,9 +528,11 @@ private class SynchronizedNavigableMap<K, V> implements NavigableMap<K, V> {
 /**
  * Returns a thread-safe synchronized wrapper around `set`.
  *
- * @apiNote Individual method calls are synchronized on the returned wrapper,
- * but `iterator()` returns the backing iterator directly; callers must hold
- * `synchronized (view) { ... }` around manual iteration.
+ * @apiNote Individual method calls are serialized on the returned wrapper's monitor,
+ * **not** compound operations or iteration. `iterator()` returns the backing iterator
+ * directly (it does **not** take a snapshot): callers MUST hold
+ * `synchronized (view) { ... }` for the entire lifetime of any iteration loop
+ * (e.g. `synchronized (view) { var it = view.iterator(); while (it.hasNext()) { ... } }`).
  */
 <T> NavigableSet<T> synchronized_navigable_set(NavigableSet<T> set) {
   if (set == null) {
@@ -536,9 +544,11 @@ private class SynchronizedNavigableMap<K, V> implements NavigableMap<K, V> {
 /**
  * Returns a thread-safe synchronized wrapper around `queue`.
  *
- * @apiNote Individual method calls are synchronized on the returned wrapper,
- * but `iterator()` returns the backing iterator directly; callers must hold
- * `synchronized (view) { ... }` around manual iteration.
+ * @apiNote Individual method calls are serialized on the returned wrapper's monitor,
+ * **not** compound operations or iteration. `iterator()` returns the backing iterator
+ * directly (it does **not** take a snapshot): callers MUST hold
+ * `synchronized (view) { ... }` for the entire lifetime of any iteration loop
+ * (e.g. `synchronized (view) { var it = view.iterator(); while (it.hasNext()) { ... } }`).
  */
 <T> Queue<T> synchronized_queue(Queue<T> queue) {
   if (queue == null) {
@@ -550,9 +560,11 @@ private class SynchronizedNavigableMap<K, V> implements NavigableMap<K, V> {
 /**
  * Returns a thread-safe synchronized wrapper around `deque`.
  *
- * @apiNote Individual method calls are synchronized on the returned wrapper,
- * but `iterator()` returns the backing iterator directly; callers must hold
- * `synchronized (view) { ... }` around manual iteration.
+ * @apiNote Individual method calls are serialized on the returned wrapper's monitor,
+ * **not** compound operations or iteration. `iterator()` returns the backing iterator
+ * directly (it does **not** take a snapshot): callers MUST hold
+ * `synchronized (view) { ... }` for the entire lifetime of any iteration loop
+ * (e.g. `synchronized (view) { var it = view.iterator(); while (it.hasNext()) { ... } }`).
  */
 <T> Deque<T> synchronized_deque(Deque<T> deque) {
   if (deque == null) {
@@ -564,9 +576,11 @@ private class SynchronizedNavigableMap<K, V> implements NavigableMap<K, V> {
 /**
  * Returns a thread-safe synchronized wrapper around `map`.
  *
- * @apiNote Individual method calls are synchronized on the returned wrapper,
- * but `iterator()` returns the backing iterator directly; callers must hold
- * `synchronized (view) { ... }` around manual iteration.
+ * @apiNote Individual method calls are serialized on the returned wrapper's monitor,
+ * **not** compound operations or iteration. `iterator()` returns the backing iterator
+ * directly (it does **not** take a snapshot): callers MUST hold
+ * `synchronized (view) { ... }` for the entire lifetime of any iteration loop
+ * (e.g. `synchronized (view) { var it = view.iterator(); while (it.hasNext()) { ... } }`).
  */
 <K, V> Map<K, V> synchronized_map(Map<K, V> map) {
   if (map == null) {
@@ -578,9 +592,11 @@ private class SynchronizedNavigableMap<K, V> implements NavigableMap<K, V> {
 /**
  * Returns a thread-safe synchronized wrapper around `map`.
  *
- * @apiNote Individual method calls are synchronized on the returned wrapper,
- * but `iterator()` returns the backing iterator directly; callers must hold
- * `synchronized (view) { ... }` around manual iteration.
+ * @apiNote Individual method calls are serialized on the returned wrapper's monitor,
+ * **not** compound operations or iteration. `iterator()` returns the backing iterator
+ * directly (it does **not** take a snapshot): callers MUST hold
+ * `synchronized (view) { ... }` for the entire lifetime of any iteration loop
+ * (e.g. `synchronized (view) { var it = view.iterator(); while (it.hasNext()) { ... } }`).
  */
 <K, V> NavigableMap<K, V> synchronized_navigable_map(NavigableMap<K, V> map) {
   if (map == null) {

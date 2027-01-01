@@ -278,18 +278,32 @@ public class HttpClient implements Closeable {
       || status == HTTP_PERMANENT_REDIRECT;
   }
 
+  private static boolean isSafeRetryMethod(HttpMethod method) {
+    return method == HttpMethod.GET
+      || method == HttpMethod.HEAD
+      || method == HttpMethod.OPTIONS;
+  }
+
   private HttpResponse executeSingle(HttpMethod method, Url url, HttpHeaders origHeaders, ubyte[] body) {
     string key = url.originKey();
     HttpWireConn pooled = borrowConn(key);
     if (pooled != null) {
+      boolean allowRetry = isSafeRetryMethod(method);
       try {
-        HttpResponse maybeResp = exchangeOnConn(pooled, method, url, origHeaders, body, true);
+        HttpResponse maybeResp = exchangeOnConn(pooled, method, url, origHeaders, body, allowRetry);
         if (maybeResp != null) {
           return maybeResp;
         }
+      } catch (IOException ex) {
+        pooled.close();
+        if (!allowRetry) {
+          throw ex;
+        }
+        // Only safe/idempotent methods (GET/HEAD/OPTIONS) retry transparently on a stale keep-alive socket.
+        // Non-idempotent requests (POST/PUT/PATCH/DELETE) must never be silently resent after transmission.
       } catch (Throwable ex) {
         pooled.close();
-        // Transparently retry once on a fresh socket if pooled keep-alive connection was stale
+        throw ex;
       }
     }
 
@@ -391,8 +405,9 @@ public class HttpClient implements Closeable {
       || statusCode == HTTP_NO_CONTENT
       || statusCode == HTTP_NOT_MODIFIED;
 
+    boolean hasTe = respHeaders.contains("Transfer-Encoding");
     boolean isChunked = http_header_has_token(respHeaders, "Transfer-Encoding", "chunked");
-    ulong? contentLen = respHeaders.contentLength();
+    ulong? contentLen = hasTe ? null : respHeaders.contentLength();
     boolean serverWantsClose = http_header_has_token(respHeaders, "Connection", "close")
       || (version == "HTTP/1.0" && !http_header_has_token(respHeaders, "Connection", "keep-alive"));
     boolean canReuse = config.keepAlive && !serverWantsClose;

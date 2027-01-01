@@ -287,7 +287,13 @@ public class HttpServer implements Closeable {
             && req.headers.contains("Sec-WebSocket-Key")) {
           WebSocketHandler wsHandler = findWsHandler(reqPath);
           if (wsHandler != null) {
-            WebSocket ws = WebSocket.acceptServer(inS, outS, transport, req);
+            WebSocket ws;
+            try {
+              ws = WebSocket.acceptServer(inS, outS, transport, req);
+            } catch (WebSocketException wex) {
+              writeResponse(outS, HttpResponse.badRequest(wex.message), false, false);
+              return;
+            }
             try {
               wsHandler.onConnect(ws, req);
             } finally {
@@ -361,8 +367,18 @@ public class HttpServer implements Closeable {
       outS.flush();
     }
 
+    // RFC 9112 §6.3: reject ambiguous requests carrying both Transfer-Encoding and Content-Length
+    boolean hasTe = headers.contains("Transfer-Encoding");
+    boolean hasCl = headers.contains("Content-Length");
+    if (hasTe && hasCl) {
+      throw new HttpException("Ambiguous HTTP framing: both Transfer-Encoding and Content-Length present", HTTP_BAD_REQUEST);
+    }
+
     ubyte[] body;
-    if (http_header_has_token(headers, "Transfer-Encoding", "chunked")) {
+    if (hasTe) {
+      if (!http_header_has_token(headers, "Transfer-Encoding", "chunked")) {
+        throw new HttpException("Unsupported Transfer-Encoding (only 'chunked' is supported)", HTTP_BAD_REQUEST);
+      }
       body = http_read_chunked_body(inS, config.maxBodyBytes);
     } else {
       ulong? cl = headers.contentLength();
@@ -387,7 +403,10 @@ public class HttpServer implements Closeable {
       || resp.statusCode == HTTP_NOT_MODIFIED;
 
     boolean sendChunked = http_header_has_token(h, "Transfer-Encoding", "chunked");
-    if (!sendChunked && !hasNoBodyStatus && !h.contains("Content-Length")) {
+    if (sendChunked) {
+      // RFC 9112 §6.3: never emit Content-Length alongside Transfer-Encoding: chunked
+      h.remove("Content-Length");
+    } else if (!hasNoBodyStatus && !h.contains("Content-Length")) {
       h.set("Content-Length", "\{resp.body.length}");
     }
     if (!h.contains("Connection")) {

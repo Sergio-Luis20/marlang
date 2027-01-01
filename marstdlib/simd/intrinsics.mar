@@ -545,3 +545,32 @@ import parent simd;
 @Intrinsic("simd.reduce_min")  internal double __simd_f64x4_reduce_min(F64x4 a);
 @Intrinsic("simd.reduce_max")  internal double __simd_f64x4_reduce_max(F64x4 a);
 @Intrinsic("simd.reverse")     internal F64x4 __simd_f64x4_reverse(F64x4 a);
+
+// ==================== Unchecked Raw Shift Intrinsics (used by @UnsafeCall) ====================
+
+@Intrinsic("simd.shl_unchecked") internal U8x16 __simd_u8x16_shl_unchecked(U8x16 a, uint shift);
+@Intrinsic("simd.shr_unchecked") internal U8x16 __simd_u8x16_shr_unchecked(U8x16 a, uint shift);
+@Intrinsic("simd.shl_unchecked") internal I8x16 __simd_i8x16_shl_unchecked(I8x16 a, uint shift);
+@Intrinsic("simd.shr_unchecked") internal I8x16 __simd_i8x16_shr_unchecked(I8x16 a, uint shift);
+@Intrinsic("simd.shl_unchecked") internal U16x8 __simd_u16x8_shl_unchecked(U16x8 a, uint shift);
+@Intrinsic("simd.shr_unchecked") internal U16x8 __simd_u16x8_shr_unchecked(U16x8 a, uint shift);
+@Intrinsic("simd.shl_unchecked") internal I16x8 __simd_i16x8_shl_unchecked(I16x8 a, uint shift);
+@Intrinsic("simd.shr_unchecked") internal I16x8 __simd_i16x8_shr_unchecked(I16x8 a, uint shift);
+@Intrinsic("simd.shl_unchecked") internal U32x4 __simd_u32x4_shl_unchecked(U32x4 a, uint shift);
+@Intrinsic("simd.shr_unchecked") internal U32x4 __simd_u32x4_shr_unchecked(U32x4 a, uint shift);
+@Intrinsic("simd.shl_unchecked") internal I32x4 __simd_i32x4_shl_unchecked(I32x4 a, uint shift);
+@Intrinsic("simd.shr_unchecked") internal I32x4 __simd_i32x4_shr_unchecked(I32x4 a, uint shift);
+@Intrinsic("simd.shl_unchecked") internal U64x2 __simd_u64x2_shl_unchecked(U64x2 a, uint shift);
+@Intrinsic("simd.shr_unchecked") internal U64x2 __simd_u64x2_shr_unchecked(U64x2 a, uint shift);
+@Intrinsic("simd.shl_unchecked") internal I64x2 __simd_i64x2_shl_unchecked(I64x2 a, uint shift);
+@Intrinsic("simd.shr_unchecked") internal I64x2 __simd_i64x2_shr_unchecked(I64x2 a, uint shift);
+@Intrinsic("simd.shl_unchecked") internal U8x32 __simd_u8x32_shl_unchecked(U8x32 a, uint shift);
+@Intrinsic("simd.shr_unchecked") internal U8x32 __simd_u8x32_shr_unchecked(U8x32 a, uint shift);
+@Intrinsic("simd.shl_unchecked") internal I32x8 __simd_i32x8_shl_unchecked(I32x8 a, uint shift);
+@Intrinsic("simd.shr_unchecked") internal I32x8 __simd_i32x8_shr_unchecked(I32x8 a, uint shift);
+@Intrinsic("simd.shl_unchecked") internal U32x8 __simd_u32x8_shl_unchecked(U32x8 a, uint shift);
+@Intrinsic("simd.shr_unchecked") internal U32x8 __simd_u32x8_shr_unchecked(U32x8 a, uint shift);
+@Intrinsic("simd.shl_unchecked") internal I64x4 __simd_i64x4_shl_unchecked(I64x4 a, uint shift);
+@Intrinsic("simd.shr_unchecked") internal I64x4 __simd_i64x4_shr_unchecked(I64x4 a, uint shift);
+@Intrinsic("simd.shl_unchecked") internal U64x4 __simd_u64x4_shl_unchecked(U64x4 a, uint shift);
+@Intrinsic("simd.shr_unchecked") internal U64x4 __simd_u64x4_shr_unchecked(U64x4 a, uint shift);

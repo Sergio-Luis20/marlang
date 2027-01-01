@@ -113,6 +113,13 @@ public class FtpClientConfig {
   /** Prefer RFC 2428 `EPSV` over legacy `PASV` with automatic fallback (default `true`). */
   public boolean useEpsv;
 
+  /**
+   * Whether to honor the IPv4 host advertised in a `227 PASV` reply (`false` by default).
+   * When `false`, the client always connects to the control-channel host using only the
+   * advertised PASV port, preventing FTP bounce / SSRF redirection attacks.
+   */
+  public boolean allowPasvHostOverride;
+
   /** Initial transfer mode negotiated upon login (default `FtpTransferMode.BINARY`). */
   public FtpTransferMode transferMode;
 
@@ -125,6 +132,7 @@ public class FtpClientConfig {
     this.securityMode = FtpSecurityMode.PLAIN;
     this.tlsConfig = TlsConfig.defaultConfig();
     this.useEpsv = true;
+    this.allowPasvHostOverride = false;
     this.transferMode = FtpTransferMode.BINARY;
     this.maxMemoryTransferBytes = 64ul * 1024ul * 1024ul;
   }
@@ -138,6 +146,7 @@ public class FtpClientConfig {
   public FtpClientConfig withSecurityMode(FtpSecurityMode mode) { this.securityMode = mode; return this; }
   public FtpClientConfig withTlsConfig(TlsConfig cfg) { this.tlsConfig = cfg; return this; }
   public FtpClientConfig withUseEpsv(boolean enabled) { this.useEpsv = enabled; return this; }
+  public FtpClientConfig withAllowPasvHostOverride(boolean enabled) { this.allowPasvHostOverride = enabled; return this; }
   public FtpClientConfig withTransferMode(FtpTransferMode mode) { this.transferMode = mode; return this; }
   public FtpClientConfig withMaxMemoryTransferBytes(ulong maxBytes) { this.maxMemoryTransferBytes = maxBytes; return this; }
 }
@@ -498,6 +507,7 @@ public class FtpClient implements Closeable {
         .withSecurityMode(FtpSecurityMode.IMPLICIT_TLS)
         .withTlsConfig(cfg.tlsConfig)
         .withUseEpsv(cfg.useEpsv)
+        .withAllowPasvHostOverride(cfg.allowPasvHostOverride)
         .withTransferMode(cfg.transferMode);
     }
     FtpClient client = connect(url.host, url.port, cfg);
@@ -729,7 +739,8 @@ public class FtpClient implements Closeable {
       throw new FtpException("FTP PASV failed: \{pasv}", pasv.code);
     }
     FtpPassiveEndpoint ep = ftp_parse_pasv_endpoint(pasv.message, serverHost);
-    TcpStream ds = TcpStream.connect(ep.host, ep.port, config.connectTimeout);
+    string targetHost = config.allowPasvHostOverride ? ep.host : serverHost;
+    TcpStream ds = TcpStream.connect(targetHost, ep.port, config.connectTimeout);
     ds.setReadTimeout(config.readTimeout);
     ds.setWriteTimeout(config.readTimeout);
     return ds;

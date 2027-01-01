@@ -248,11 +248,45 @@ void test_concurrent_queues_blocking_queue_and_cow_list() {
   assert_equals("delta", listeners[3]);
 }
 
+void test_concurrent_hash_map_same_key_compute_if_absent_once() {
+  ConcurrentHashMap<int, int> map = new ConcurrentHashMap<int, int>(32ul);
+  AtomicInt mappingCalls = new AtomicInt(0);
+  AtomicInt successfulReaders = new AtomicInt(0);
+  CountDownLatch ready = new CountDownLatch(8ul);
+  CountDownLatch start = new CountDownLatch(1ul);
+
+  try (ThreadScope scope = new ThreadScope()) {
+    for (int i = 0; i < 8; i++) {
+      scope.spawn(() -> {
+        ready.countDown();
+        start.wait();
+        int value = map.computeIfAbsent(77, (int key) -> {
+          mappingCalls.incrementAndGet();
+          return key * 2;
+        });
+        if (value == 154) {
+          successfulReaders.incrementAndGet();
+        }
+      });
+    }
+
+    boolean allReady = ready.waitTimeout(Duration.ofSeconds(2l));
+    start.countDown();
+    assert_true(allReady);
+  }
+
+  assert_equals(1, mappingCalls.load());
+  assert_equals(8, successfulReaders.load());
+  assert_equals(1ul, map.size());
+  assert_equals(154, map[77]);
+}
+
 int main() {
   test_reentrant_lock();
   test_task_local_and_ambient();
   test_concurrent_hash_map_and_set();
   test_concurrent_queues_blocking_queue_and_cow_list();
+  test_concurrent_hash_map_same_key_compute_if_absent_once();
   stdout.println("ALL concurrent collections, ReentrantLock, TaskLocal & Ambient tests passed!");
   return 0;
 }

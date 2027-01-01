@@ -1,3 +1,4 @@
+import os;
 import concurrent;
 import mario;
 import testing;
@@ -46,8 +47,10 @@ void test_cyclic_barrier_reset_breaks_old_generation() {
     }
   });
 
-  // Wait until the worker has registered itself in the old generation.
+  // Wait until the worker has registered itself in the old generation (bounded watchdog).
+  Instant waitDeadline = Instant.now().plus(Duration.ofSeconds(3l));
   while (barrier.numberWaiting != 1ul) {
+    assert_false(waitDeadline.hasElapsed());
     sleep_millis(1l);
   }
 
@@ -145,7 +148,20 @@ void test_sub_millisecond_positive_timeout_is_not_truncated_to_zero() {
 }
 
 void test_latch_and_async_task_slot_lifecycle_without_handle_leaks() {
-  // Create/complete many CountDownLatches and AsyncTaskSlots without leaking OS handles.
+  // Warmup so runtime-internal handles stabilize before baseline measurement.
+  for (int i = 0; i < 10; i++) {
+    WaitEvent w = new WaitEvent();
+    w.signal();
+    w.close();
+  }
+  ulong beforeHandles = open_handle_count();
+
+  for (int i = 0; i < 250; i++) {
+    WaitEvent ev = new WaitEvent();
+    ev.signal();
+    assert_true(ev.waitTimeout(Duration.ofMillis(50l)));
+    ev.close();
+  }
   for (int i = 0; i < 200; i++) {
     CountDownLatch latch = new CountDownLatch(1ul);
     latch.countDown();
@@ -159,6 +175,37 @@ void test_latch_and_async_task_slot_lifecycle_without_handle_leaks() {
       assert_equals(v, h.blockGet());
     }
   }
+
+  ulong afterHandles = open_handle_count();
+  if (beforeHandles > 0ul && afterHandles > 0ul) {
+    // Handle/FD count must not grow linearly across 550+ event/task lifecycles.
+    assert_true(afterHandles <= beforeHandles + 32ul);
+  }
+}
+
+void test_wait_event_concurrent_close_and_signal_no_crash_or_hang() {
+  for (int round = 0; round < 30; round++) {
+    WaitEvent ev = new WaitEvent();
+    CountDownLatch ready = new CountDownLatch(2ul);
+    JoinHandle<boolean> w1 = spawn_run("we-waiter-1", () -> {
+      ready.countDown();
+      ev.waitTimeout(Duration.ofSeconds(2l));
+    });
+    JoinHandle<boolean> w2 = spawn_run("we-waiter-2", () -> {
+      ready.countDown();
+      ev.wait();
+    });
+    assert_true(ready.waitTimeout(Duration.ofSeconds(2l)));
+    if ((round & 1) == 0) {
+      ev.signal();
+      ev.close();
+    } else {
+      ev.close();
+      ev.signal();
+    }
+    assert_true(w1.joinTimeout(Duration.ofSeconds(3l)).isPresent);
+    assert_true(w2.joinTimeout(Duration.ofSeconds(3l)).isPresent);
+  }
 }
 
 int main() {
@@ -168,6 +215,7 @@ int main() {
   test_timeout_zero_and_negative_boundaries();
   test_sub_millisecond_positive_timeout_is_not_truncated_to_zero();
   test_latch_and_async_task_slot_lifecycle_without_handle_leaks();
+  test_wait_event_concurrent_close_and_signal_no_crash_or_hang();
   stdout.println("Concurrency regression tests passed!");
   return 0;
 }
