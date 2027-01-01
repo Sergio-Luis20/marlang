@@ -1,0 +1,353 @@
+import parent security;
+
+/**
+ * Internal `Hasher` adapter allowing an `Hmac` instance to be used seamlessly
+ * with `HashingInputStream` and `HashingOutputStream`.
+ */
+private class HmacHasherAdapter implements Hasher {
+  private Hmac mac;
+
+  HmacHasherAdapter(Hmac mac) {
+    this.mac = mac;
+  }
+
+  @Override
+  ulong digestSize() {
+    return mac.digestSize;
+  }
+
+  @Override
+  ulong blockSize() {
+    return 64;
+  }
+
+  @Override
+  void update(Slice<const ubyte> data) {
+    mac.update(data);
+  }
+
+  @Override
+  ubyte[] digest() {
+    return mac.digest();
+  }
+
+  @Override
+  void reset() {
+    mac.reset();
+  }
+}
+
+/**
+ * `mario.InputStream` wrapper that incrementally feeds every byte read through
+ * a cryptographic `Hasher` (SHA-1/256/384/512, BLAKE2b) or `Hmac`.
+ *
+ * @see HashingOutputStream
+ * @see Hasher
+ * @see Hmac
+ * @since 0.1.7
+ */
+class HashingInputStream extends InputStream {
+  private InputStream input;
+  private Hasher activeHasher;
+  private boolean hashingEnabled;
+  private ulong hashedCount;
+  private boolean closeUnderlying;
+
+  /** Whether incoming bytes are currently absorbed into the underlying hasher. */
+  boolean enabled {
+    get { return hashingEnabled; }
+    set { hashingEnabled = value; }
+  }
+
+  /** Total number of bytes absorbed by the hasher since creation or `resetHasher()`. */
+  ulong bytesHashed => hashedCount;
+
+  @Override
+  ulong available {
+    get {
+      ensureOpen();
+      return input.available;
+    }
+  }
+
+  /** Wraps `input` with an existing `Hasher` (`closeUnderlying = true`). */
+  HashingInputStream(InputStream input, Hasher hasher) {
+    this(input, hasher, true);
+  }
+
+  /** Wraps `input` with an existing `Hasher` and configurable close ownership. */
+  HashingInputStream(InputStream input, Hasher hasher, boolean closeUnderlying) {
+    super(input != null ? input.fileDescriptor : -1, false);
+    if (input == null) {
+      throw new IllegalArgumentException("input must not be null");
+    }
+    if (hasher == null) {
+      throw new IllegalArgumentException("hasher must not be null");
+    }
+    this.input = input;
+    this.activeHasher = hasher;
+    this.hashingEnabled = true;
+    this.hashedCount = 0;
+    this.closeUnderlying = closeUnderlying;
+  }
+
+  /** Wraps `input` with a fresh `Hasher` for `alg` (`closeUnderlying = true`). */
+  HashingInputStream(InputStream input, HashAlgorithm alg) {
+    this(input, new_hasher(alg), true);
+  }
+
+  /** Wraps `input` with a fresh `Hasher` for `alg` and configurable close ownership. */
+  HashingInputStream(InputStream input, HashAlgorithm alg, boolean closeUnderlying) {
+    this(input, new_hasher(alg), closeUnderlying);
+  }
+
+  /** Wraps `input` with a streaming `Hmac` authenticator (`closeUnderlying = true`). */
+  HashingInputStream(InputStream input, Hmac mac) {
+    this(input, mac, true);
+  }
+
+  /** Wraps `input` with a streaming `Hmac` authenticator and configurable close ownership. */
+  HashingInputStream(InputStream input, Hmac mac, boolean closeUnderlying) {
+    super(input != null ? input.fileDescriptor : -1, false);
+    if (input == null) {
+      throw new IllegalArgumentException("input must not be null");
+    }
+    if (mac == null) {
+      throw new IllegalArgumentException("mac must not be null");
+    }
+    this.input = input;
+    this.activeHasher = new HmacHasherAdapter(mac);
+    this.hashingEnabled = true;
+    this.hashedCount = 0;
+    this.closeUnderlying = closeUnderlying;
+  }
+
+  @Override
+  protected void ensureOpen() {
+    if (closed) {
+      throw new IOException("HashingInputStream is closed");
+    }
+  }
+
+  @Override
+  synchronized ulong read(byte* ptr, ulong offset, ulong length) {
+    ensureOpen();
+    ulong n = input.read(ptr, offset, length);
+    if (n > 0 && hashingEnabled) {
+      const ubyte* u = (const ubyte*) ptr;
+      activeHasher.update(u[offset..offset + n]);
+      hashedCount += n;
+    }
+    return n;
+  }
+
+  @Override
+  synchronized ubyte? readByte() {
+    ensureOpen();
+    ubyte? b = input.readByte();
+    if (b != null && hashingEnabled) {
+      ubyte[1] one = { b! };
+      activeHasher.update(one);
+      hashedCount++;
+    }
+    return b;
+  }
+
+  /** Finalizes and returns the computed digest bytes (resetting the hasher). */
+  synchronized ubyte[] digest() {
+    return activeHasher.digest();
+  }
+
+  /** Finalizes and returns the computed digest as lowercase hexadecimal (resetting the hasher). */
+  synchronized string hexDigest() {
+    return activeHasher.hexDigest();
+  }
+
+  /**
+   * Finalizes the digest and compares it against `expectedDigest` in constant time.
+   *
+   * @param expectedDigest Expected digest or MAC bytes.
+   * @return `true` if the computed digest matches `expectedDigest`.
+   */
+  synchronized boolean verify(Slice<const ubyte> expectedDigest) {
+    ubyte[] actual = activeHasher.digest();
+    boolean ok = constant_time_equal(actual, expectedDigest);
+    secure_zero(actual);
+    return ok;
+  }
+
+  /** Resets the underlying hasher state and `bytesHashed` counter to `0`. */
+  synchronized void resetHasher() {
+    activeHasher.reset();
+    hashedCount = 0;
+  }
+
+  @Override
+  synchronized void close() {
+    if (closed) {
+      return;
+    }
+    closed = true;
+    if (closeUnderlying) {
+      input.close();
+    }
+  }
+}
+
+/**
+ * `mario.OutputStream` wrapper that incrementally feeds every byte written
+ * through a cryptographic `Hasher` (SHA-1/256/384/512, BLAKE2b) or `Hmac`.
+ *
+ * @see HashingInputStream
+ * @see Hasher
+ * @see Hmac
+ * @since 0.1.7
+ */
+class HashingOutputStream extends OutputStream {
+  private OutputStream out;
+  private Hasher activeHasher;
+  private boolean hashingEnabled;
+  private ulong hashedCount;
+  private boolean closeUnderlying;
+
+  /** Whether outgoing bytes are currently absorbed into the underlying hasher. */
+  boolean enabled {
+    get { return hashingEnabled; }
+    set { hashingEnabled = value; }
+  }
+
+  /** Total number of bytes absorbed by the hasher since creation or `resetHasher()`. */
+  ulong bytesHashed => hashedCount;
+
+  /** Wraps `out` with an existing `Hasher` (`closeUnderlying = true`). */
+  HashingOutputStream(OutputStream out, Hasher hasher) {
+    this(out, hasher, true);
+  }
+
+  /** Wraps `out` with an existing `Hasher` and configurable close ownership. */
+  HashingOutputStream(OutputStream out, Hasher hasher, boolean closeUnderlying) {
+    super(out != null ? out.fileDescriptor : -1, false);
+    if (out == null) {
+      throw new IllegalArgumentException("out must not be null");
+    }
+    if (hasher == null) {
+      throw new IllegalArgumentException("hasher must not be null");
+    }
+    this.out = out;
+    this.activeHasher = hasher;
+    this.hashingEnabled = true;
+    this.hashedCount = 0;
+    this.closeUnderlying = closeUnderlying;
+  }
+
+  /** Wraps `out` with a fresh `Hasher` for `alg` (`closeUnderlying = true`). */
+  HashingOutputStream(OutputStream out, HashAlgorithm alg) {
+    this(out, new_hasher(alg), true);
+  }
+
+  /** Wraps `out` with a fresh `Hasher` for `alg` and configurable close ownership. */
+  HashingOutputStream(OutputStream out, HashAlgorithm alg, boolean closeUnderlying) {
+    this(out, new_hasher(alg), closeUnderlying);
+  }
+
+  /** Wraps `out` with a streaming `Hmac` authenticator (`closeUnderlying = true`). */
+  HashingOutputStream(OutputStream out, Hmac mac) {
+    this(out, mac, true);
+  }
+
+  /** Wraps `out` with a streaming `Hmac` authenticator and configurable close ownership. */
+  HashingOutputStream(OutputStream out, Hmac mac, boolean closeUnderlying) {
+    super(out != null ? out.fileDescriptor : -1, false);
+    if (out == null) {
+      throw new IllegalArgumentException("out must not be null");
+    }
+    if (mac == null) {
+      throw new IllegalArgumentException("mac must not be null");
+    }
+    this.out = out;
+    this.activeHasher = new HmacHasherAdapter(mac);
+    this.hashingEnabled = true;
+    this.hashedCount = 0;
+    this.closeUnderlying = closeUnderlying;
+  }
+
+  @Override
+  protected void ensureOpen() {
+    if (closed) {
+      throw new IOException("HashingOutputStream is closed");
+    }
+  }
+
+  @Override
+  synchronized ulong write(const byte* ptr, ulong offset, ulong length) {
+    ensureOpen();
+    ulong n = out.write(ptr, offset, length);
+    if (n > 0 && hashingEnabled) {
+      const ubyte* u = (const ubyte*) ptr;
+      activeHasher.update(u[offset..offset + n]);
+      hashedCount += n;
+    }
+    return n;
+  }
+
+  @Override
+  synchronized void writeByte(ubyte value) {
+    ensureOpen();
+    out.writeByte(value);
+    if (hashingEnabled) {
+      ubyte[1] one = { value };
+      activeHasher.update(one);
+      hashedCount++;
+    }
+  }
+
+  /** Finalizes and returns the computed digest bytes (resetting the hasher). */
+  synchronized ubyte[] digest() {
+    return activeHasher.digest();
+  }
+
+  /** Finalizes and returns the computed digest as lowercase hexadecimal (resetting the hasher). */
+  synchronized string hexDigest() {
+    return activeHasher.hexDigest();
+  }
+
+  /**
+   * Finalizes the digest and compares it against `expectedDigest` in constant time.
+   *
+   * @param expectedDigest Expected digest or MAC bytes.
+   * @return `true` if the computed digest matches `expectedDigest`.
+   */
+  synchronized boolean verify(Slice<const ubyte> expectedDigest) {
+    ubyte[] actual = activeHasher.digest();
+    boolean ok = constant_time_equal(actual, expectedDigest);
+    secure_zero(actual);
+    return ok;
+  }
+
+  /** Resets the underlying hasher state and `bytesHashed` counter to `0`. */
+  synchronized void resetHasher() {
+    activeHasher.reset();
+    hashedCount = 0;
+  }
+
+  @Override
+  synchronized void flush() {
+    ensureOpen();
+    out.flush();
+  }
+
+  @Override
+  synchronized void close() {
+    if (closed) {
+      return;
+    }
+    try {
+      out.flush();
+    } finally {
+      closed = true;
+      if (closeUnderlying) {
+        out.close();
+      }
+    }
+  }
+}

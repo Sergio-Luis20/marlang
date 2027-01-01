@@ -377,6 +377,7 @@ final class LlvmRuntimeEmitter {
         module.addTypeDefinition(LlvmTypeMapper.STATIC_DUMMY_FIELD_LLVM_TYPE + " = type { "
                 + LlvmTypeMapper.SLICE_LLVM_TYPE + ", ptr, i64, i32, ptr, i64 }");
         module.addTypeDefinition(LlvmTypeMapper.STATIC_DUMMY_DESC_LLVM_TYPE + " = type { i64, ptr, ptr, ptr }");
+        module.addTypeDefinition(LlvmTypeMapper.DYN_SLICE_DESC_LLVM_TYPE + " = type { ptr, ptr }");
     }
 
     void declareOoTypes() {

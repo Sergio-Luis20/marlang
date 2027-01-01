@@ -227,8 +227,19 @@ public class TypeParser {
                 type = new OptionalType(new OptionalType(type, qqTok), qqTok);
             } else if (tokens.check(TokenType.OPEN_BRACKET) && tokens.peek(1).type() == TokenType.CLOSE_BRACKET) {
                 tokens.advance(); // consume '['
-                tokens.advance(); // consume ']'
-                type = new ArrayType(type);
+                Token closeBr = tokens.advance(); // consume ']'
+                type = new ArrayType(type, null, closeBr, 1);
+                if (tokens.match(TokenType.KW_CONST)) {
+                    type = new QualifiedType(type, true, false, type.pos().to(tokens.previous().pos()));
+                }
+            } else if (rectangularArraySuffixLengthAt(tokens, 0) > 0) {
+                tokens.advance(); // consume '['
+                int commas = 0;
+                while (tokens.match(TokenType.COMMA)) {
+                    commas++;
+                }
+                Token closeBr = tokens.consume(TokenType.CLOSE_BRACKET, "Expected ']' in rectangular array type.");
+                type = new ArrayType(type, null, closeBr, commas + 1);
                 if (tokens.match(TokenType.KW_CONST)) {
                     type = new QualifiedType(type, true, false, type.pos().to(tokens.previous().pos()));
                 }
@@ -557,6 +568,9 @@ public class TypeParser {
             } else if (pt == TokenType.OPEN_BRACKET && tokens.peek(offset + 1).type() == TokenType.CLOSE_BRACKET) {
                 offset += 2;
                 if (tokens.peek(offset).type() == TokenType.KW_CONST) offset++;
+            } else if (rectangularArraySuffixLengthAt(tokens, offset) > 0) {
+                offset += rectangularArraySuffixLengthAt(tokens, offset);
+                if (tokens.peek(offset).type() == TokenType.KW_CONST) offset++;
             } else if (allowFixedArray && isFixedArraySuffixAt(tokens, offset, allowFunctionType)) {
                 offset += 3;
             } else if (allowFunctionType && pt == TokenType.OPEN_PAREN) {
@@ -696,6 +710,22 @@ public class TypeParser {
                 || type == TokenType.INT_HEX_LIT
                 || type == TokenType.INT_BIN_LIT
                 || type == TokenType.INT_OCTAL_LIT;
+    }
+
+
+    private static int rectangularArraySuffixLengthAt(TokenStream tokens, int offset) {
+        if (tokens.peek(offset).type() != TokenType.OPEN_BRACKET
+                || tokens.peek(offset + 1).type() != TokenType.COMMA) {
+            return 0;
+        }
+        int cur = offset + 1;
+        while (tokens.peek(cur).type() == TokenType.COMMA) {
+            cur++;
+        }
+        if (tokens.peek(cur).type() == TokenType.CLOSE_BRACKET) {
+            return (cur - offset) + 1;
+        }
+        return 0;
     }
 
     private static boolean isFixedArraySuffixAt(TokenStream tokens, int offset, boolean allowFunctionType) {

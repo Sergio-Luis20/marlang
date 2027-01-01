@@ -691,7 +691,7 @@ final class LlvmExceptionCodegen {
             case MemberAccessExpression m -> containsTryExpression(m.object());
             case CallExpression c -> containsTryExpression(c.callee())
                     || c.arguments().stream().anyMatch(LlvmExceptionCodegen::containsTryExpression);
-            case IndexExpression i -> containsTryExpression(i.target()) || containsTryExpression(i.index());
+            case IndexExpression i -> containsTryExpression(i.target()) || i.indices().stream().anyMatch(LlvmExceptionCodegen::containsTryExpression);
             case SliceExpression s -> containsTryExpression(s.target())
                     || containsTryExpression(s.start()) || containsTryExpression(s.end());
             case NullAssertionExpression n -> containsTryExpression(n.expression());
@@ -703,7 +703,7 @@ final class LlvmExceptionCodegen {
             case NewObjectExpression no -> no.arguments().stream().anyMatch(LlvmExceptionCodegen::containsTryExpression);
             case NewBraceExpression nb -> containsTryExpression(nb.initializer());
             case NewValueExpression nv -> containsTryExpression(nv.value());
-            case NewArrayExpression na -> containsTryExpression(na.size());
+            case NewArrayExpression na -> na.dimensions().stream().anyMatch(LlvmExceptionCodegen::containsTryExpression);
             case StackArrayAllocationExpression sa -> containsTryExpression(sa.size());
             case StringInterpolationExpression si -> si.expressions().stream().anyMatch(LlvmExceptionCodegen::containsTryExpression);
             case InitializerExpression init -> init.fields().stream().anyMatch(f -> containsTryExpression(f.value()));

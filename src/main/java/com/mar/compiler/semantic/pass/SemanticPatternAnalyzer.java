@@ -317,9 +317,9 @@ final class SemanticPatternAnalyzer {
                     return TypeCheckKind.ALWAYS_FALSE;
                 }
             }
-            if (inner instanceof CompositeSemanticType sc && sc.isValueType()
-                    && target instanceof CompositeSemanticType tc && tc.isInterface()
-                    && sc.isSubtypeOf(tc)) {
+            if (target instanceof CompositeSemanticType tc && tc.isInterface()
+                    && ((inner instanceof CompositeSemanticType sc && sc.isValueType() && sc.isSubtypeOf(tc))
+                    || BuiltinTypes.satisfiesCompanionInterface(inner, tc))) {
                 return TypeCheckKind.NON_NULL_ONLY;
             }
             if (inGeneric) {
@@ -506,6 +506,10 @@ final class SemanticPatternAnalyzer {
                 );
                 return TypeCheckKind.ALWAYS_FALSE;
             }
+        }
+        if (target instanceof CompositeSemanticType tc && tc.isInterface()
+                && BuiltinTypes.satisfiesCompanionInterface(source, tc)) {
+            return source.isNullable() ? TypeCheckKind.NON_NULL_ONLY : TypeCheckKind.ALWAYS_TRUE;
         }
         if (source instanceof ManagedRefSemanticType(SemanticType refTarget)
                 && refTarget instanceof CompositeSemanticType sc && sc.isValueType()

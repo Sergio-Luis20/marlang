@@ -20,6 +20,7 @@ public final class LlvmTypeMapper {
     public static final String DYN_VAL_LLVM_TYPE = "%__mar_dyn_val";
     public static final String DYN_ENTRY_LLVM_TYPE = "%__mar_dyn_entry";
     public static final String DYN_DUMMY_LLVM_TYPE = "%__mar_dyn_dummy";
+    public static final String DYN_SLICE_DESC_LLVM_TYPE = "%__mar_dyn_slice_desc";
     public static final String STATIC_DUMMY_FIELD_LLVM_TYPE = "%__mar_static_dummy_field";
     public static final String STATIC_DUMMY_DESC_LLVM_TYPE = "%__mar_static_dummy_desc";
 
@@ -46,6 +47,7 @@ public final class LlvmTypeMapper {
             case PointerSemanticType _, FunctionSemanticType _,
                  ObjectSemanticType _, NullType _ -> "ptr";
             case SliceSemanticType _, StringSemanticType _ -> SLICE_LLVM_TYPE;
+            case RectangularArraySemanticType rect -> "{ ptr, [" + rect.rank() + " x i64] }";
             case SliceViewSemanticType _ -> SLICE_VIEW_LLVM_TYPE;
             case FixedArraySemanticType fa -> "[" + fa.length() + " x " + map(fa.elementType()) + "]";
             case CompositeSemanticType c -> switch (c.kind()) {
@@ -92,7 +94,7 @@ public final class LlvmTypeMapper {
             case PointerSemanticType _, FunctionSemanticType _,
                  ObjectSemanticType _, NullType _ -> "null";
             case SliceSemanticType _, StringSemanticType _,
-                 SliceViewSemanticType _, FixedArraySemanticType _ -> "zeroinitializer";
+                 SliceViewSemanticType _, FixedArraySemanticType _, RectangularArraySemanticType _ -> "zeroinitializer";
             case CompositeSemanticType c -> (c.isClass() || c.isDummy()) ? "null" : (c.isEnum() ? "0" : "zeroinitializer");
             case QualifiedSemanticType q -> zeroValue(q.innerType());
             case OptionalSemanticType _ -> "zeroinitializer";

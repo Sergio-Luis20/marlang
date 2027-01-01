@@ -347,7 +347,9 @@ final class LlvmDummyCodegen {
         runtime.requireDummyRuntime();
         ResolvedMember member = model.getResolvedMember(mem).orElseThrow();
         LlvmValue obj = cg.eval(mem.object(), ctx);
-        LlvmValue recv = cg.builtInGen.autoDerefIfNeeded(obj, member, fn);
+        LlvmValue recv = obj.semanticType() == DynamicValueType.INSTANCE
+                ? emitUnboxDynValToNonNullDummy(obj, fn)
+                : cg.builtInGen.autoDerefIfNeeded(obj, member, fn);
         LlvmValue keyStr = LlvmRuntimeEmitter.buildConstantStringValue(module.internString(member.name()), fn);
         LlvmValue rhs = cg.eval(expr.value(), ctx);
         LlvmValue boxed = emitBoxDynamicValue(rhs, rhs.semanticType(), fn);
@@ -463,6 +465,8 @@ final class LlvmDummyCodegen {
             } else if (f.type() instanceof DummySemanticType) {
                 runtime.requireDummyTypeInfo();
                 tiOperand = "@" + LlvmRuntimeEmitter.DUMMY_TYPEINFO_GLOBAL;
+            } else if (f.type() instanceof SliceSemanticType(SemanticType sliceElem)) {
+                tiOperand = ensureDynSliceDescriptor(sliceElem);
             }
             long fSize = model.layout().sizeOf(f.type()).orElse(8L);
             metaEntries.add(LlvmTypeMapper.STATIC_DUMMY_FIELD_LLVM_TYPE + " { "
@@ -525,8 +529,8 @@ final class LlvmDummyCodegen {
             case OptionalSemanticType _ -> 10;
             case PointerSemanticType _, FunctionSemanticType _, DummySemanticType _, ObjectSemanticType _, TypeSemanticType _ -> 8;
             case ManagedRefSemanticType r -> r.target() instanceof FunctionSemanticType ? 9 : 8;
-            case SliceSemanticType _ -> 9;
-            case SliceViewSemanticType _, FixedArraySemanticType _ -> 10;
+            case SliceSemanticType _ -> 11;
+            case SliceViewSemanticType _, FixedArraySemanticType _, RectangularArraySemanticType _ -> 10;
             case CompositeSemanticType c -> switch (c.kind()) {
                 case CLASS, DUMMY -> 8;
                 case INTERFACE -> 9;
@@ -719,6 +723,15 @@ final class LlvmDummyCodegen {
             }
             return new LlvmValue(LlvmTypeMapper.DYN_VAL_LLVM_TYPE,
                     packDynValIr(fn, 8, typeName.globalName(), pi, "0", tiOperand), DynamicValueType.INSTANCE);
+        }
+        if (type instanceof SliceSemanticType(SemanticType sliceElem) && LlvmTypeMapper.SLICE_LLVM_TYPE.equals(val.llvmType())) {
+            String p = fn.nextTemp("bfp"), l = fn.nextTemp("bfl"), pi = fn.nextTemp("bfpi");
+            fn.emit(p + " = extractvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + val.operand() + ", 0");
+            fn.emit(l + " = extractvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + val.operand() + ", 1");
+            fn.emit(pi + " = ptrtoint ptr " + p + " to i64");
+            String descPtr = ensureDynSliceDescriptor(sliceElem);
+            return new LlvmValue(LlvmTypeMapper.DYN_VAL_LLVM_TYPE,
+                    packDynValIr(fn, 11, typeName.globalName(), pi, l, descPtr), DynamicValueType.INSTANCE);
         }
         if (LlvmTypeMapper.SLICE_LLVM_TYPE.equals(val.llvmType())) {
             String p = fn.nextTemp("bfp"), l = fn.nextTemp("bfl"), pi = fn.nextTemp("bfpi");
@@ -990,9 +1003,8 @@ final class LlvmDummyCodegen {
             }
         } else if (LlvmTypeMapper.SLICE_LLVM_TYPE.equals(dstLlvm)) {
             String okLbl = fn.nextLabel("ubx.sl");
-            String ok = fn.nextTemp("uslok");
-            fn.emit(ok + " = icmp eq i32 " + tag + ", 9");
-            fn.emitTerminator("br i1 " + ok + ", label %" + okLbl + ", label %" + trapLbl);
+            fn.emitTerminator("switch i32 " + tag + ", label %" + trapLbl
+                    + " [ i32 11, label %" + okLbl + " i32 9, label %" + okLbl + " ]");
             fn.startBlock(okLbl);
             String sp = fn.nextTemp("uslp");
             fn.emit(sp + " = inttoptr i64 " + lo + " to ptr");
@@ -1102,5 +1114,322 @@ final class LlvmDummyCodegen {
 
         fn.startBlock(doneLbl);
         return cg.loadSlot(resSlot, targetType, "ubx.res", fn);
+    }
+
+    // ==================== DynamicValue Direct Chaining & Slice Descriptors ====================
+
+    private String ensureDynSliceDescriptor(SemanticType elemType) {
+        runtime.declareDummyTypes();
+        runtime.requireArcDynVal();
+        cg.ensureTypeDefinitionsFor(elemType);
+
+        String descRaw = NameMangler.mangleDynSliceDesc(elemType);
+        String descName = "@" + descRaw;
+        if (!cg.emittedThunks.add(descRaw)) {
+            return descName;
+        }
+
+        SemanticType uElem = QualifiedSemanticType.unwrap(elemType);
+        boolean elemConst = QualifiedSemanticType.isConst(elemType);
+        boolean elemWeak = QualifiedSemanticType.isWeak(elemType);
+        String elemLlvm = LlvmTypeMapper.map(uElem);
+
+        // 1. getElemFn(ptr %data, i64 %len, i64 %idx) -> %__mar_dyn_val
+        String getRaw = NameMangler.mangleDynSliceGet(elemType);
+        {
+            FunctionBuilder gfn = new FunctionBuilder(
+                    cg.buildFunctionHeader(LlvmTypeMapper.DYN_VAL_LLVM_TYPE, getRaw, "ptr %data, i64 %len, i64 %idx", false, true, false)
+            );
+            String mark = cg.arcGen.initFunctionEntryArcMark(gfn);
+            String oob = gfn.nextTemp("dsg.oob");
+            String oobLbl = gfn.nextLabel("dsg.trap");
+            String okLbl = gfn.nextLabel("dsg.ok");
+            gfn.emit(oob + " = icmp uge i64 %idx, %len");
+            gfn.emitTerminator("br i1 " + oob + ", label %" + oobLbl + ", label %" + okLbl);
+
+            gfn.startBlock(oobLbl);
+            runtime.emitThrowBuiltin(BuiltinTypes.INDEX_OUT_OF_BOUNDS_EXCEPTION, "Dynamic slice index out of bounds", gfn);
+
+            gfn.startBlock(okLbl);
+            String ep = gfn.nextTemp("dsg.ep");
+            gfn.emit(ep + " = getelementptr " + elemLlvm + ", ptr %data, i64 %idx");
+            LlvmValue elemVal = cg.arcGen.emitLoadSlot(ep, uElem, "dsg.el", false, elemWeak, true, gfn);
+            LlvmValue boxed = emitBoxDynamicValue(elemVal, uElem, gfn);
+            gfn.emit("call void @" + LlvmRuntimeEmitter.ARC_RETAIN_DYNVAL_FN + "(" + boxed.typed() + ")");
+            cg.arcGen.emitArcUnwindTo(mark, gfn);
+            gfn.emitTerminator("ret " + boxed.typed());
+            module.addFunction(gfn);
+        }
+
+        // 2. setElemFn(ptr %data, i64 %len, i64 %idx, %__mar_dyn_val %val) -> void
+        String setRaw = NameMangler.mangleDynSliceSet(elemType);
+        {
+            FunctionBuilder sfn = new FunctionBuilder(
+                    cg.buildFunctionHeader("void", setRaw, "ptr %data, i64 %len, i64 %idx, " + LlvmTypeMapper.DYN_VAL_LLVM_TYPE + " %val", false, true, false)
+            );
+            if (elemConst) {
+                runtime.emitThrowBuiltin(BuiltinTypes.UNSUPPORTED_OPERATION_EXCEPTION, "Cannot mutate element of read-only slice", sfn);
+            } else {
+                String mark = cg.arcGen.initFunctionEntryArcMark(sfn);
+                String oob = sfn.nextTemp("dss.oob");
+                String oobLbl = sfn.nextLabel("dss.trap");
+                String okLbl = sfn.nextLabel("dss.ok");
+                sfn.emit(oob + " = icmp uge i64 %idx, %len");
+                sfn.emitTerminator("br i1 " + oob + ", label %" + oobLbl + ", label %" + okLbl);
+
+                sfn.startBlock(oobLbl);
+                runtime.emitThrowBuiltin(BuiltinTypes.INDEX_OUT_OF_BOUNDS_EXCEPTION, "Dynamic slice index out of bounds", sfn);
+
+                sfn.startBlock(okLbl);
+                LlvmValue unboxed = emitUnboxDynamicValue(
+                        new LlvmValue(LlvmTypeMapper.DYN_VAL_LLVM_TYPE, "%val", DynamicValueType.INSTANCE),
+                        uElem, false, sfn
+                );
+                String ep = sfn.nextTemp("dss.ep");
+                sfn.emit(ep + " = getelementptr " + elemLlvm + ", ptr %data, i64 %idx");
+                cg.arcGen.emitStoreManagedSlot(ep, uElem, unboxed, elemWeak, false, true, sfn);
+                cg.arcGen.emitArcUnwindTo(mark, sfn);
+                sfn.emitTerminator("ret void");
+            }
+            module.addFunction(sfn);
+        }
+
+        cg.addGlobalDef(
+                descRaw, true, false,
+                "constant " + LlvmTypeMapper.DYN_SLICE_DESC_LLVM_TYPE + " { ptr @" + getRaw + ", ptr @" + setRaw + " }"
+        );
+        return descName;
+    }
+
+    LlvmValue emitUnboxDynValToNonNullDummy(LlvmValue dynVal, FunctionBuilder fn) {
+        LlvmValue dumPtr = emitUnboxDynamicValue(dynVal, DummySemanticType.INSTANCE, false, fn);
+        String isNull = fn.nextTemp("dch.null");
+        String trapLbl = fn.nextLabel("dch.npe");
+        String okLbl = fn.nextLabel("dch.ok");
+        fn.emit(isNull + " = icmp eq ptr " + dumPtr.operand() + ", null");
+        fn.emitTerminator("br i1 " + isNull + ", label %" + trapLbl + ", label %" + okLbl);
+
+        fn.startBlock(trapLbl);
+        runtime.emitThrowBuiltin(BuiltinTypes.NULL_POINTER_EXCEPTION, "Cannot access member on null dynamic dummy value", fn);
+
+        fn.startBlock(okLbl);
+        return dumPtr;
+    }
+
+    LlvmValue emitDynamicValueFieldRead(LlvmValue dynVal, String fieldName, boolean safe, FunctionBuilder fn) {
+        runtime.requireDummyRuntime();
+        runtime.requireOoCheckClassCast();
+        runtime.requireDummyTypeInfo();
+
+        String resSlot = fn.emitEntryAlloca(LlvmTypeMapper.DYN_VAL_LLVM_TYPE, "dch.res");
+        String tag = fn.nextTemp("dch.tag");
+        String lo = fn.nextTemp("dch.lo");
+        String hi = fn.nextTemp("dch.hi");
+        fn.emit(tag + " = extractvalue " + LlvmTypeMapper.DYN_VAL_LLVM_TYPE + " " + dynVal.operand() + ", 0");
+        fn.emit(lo + " = extractvalue " + LlvmTypeMapper.DYN_VAL_LLVM_TYPE + " " + dynVal.operand() + ", 2");
+        fn.emit(hi + " = extractvalue " + LlvmTypeMapper.DYN_VAL_LLVM_TYPE + " " + dynVal.operand() + ", 3");
+
+        String nullLbl = fn.nextLabel("dch.null");
+        String dumLbl = fn.nextLabel("dch.dum");
+        String castLbl = fn.nextLabel("dch.cast");
+        String doneLbl = fn.nextLabel("dch.done");
+        boolean isLength = "length".equals(fieldName);
+        String lenLbl = isLength ? fn.nextLabel("dch.len") : null;
+
+        StringBuilder sw = new StringBuilder();
+        sw.append("switch i32 ").append(tag).append(", label %").append(castLbl).append(" [ ")
+                .append("i32 0, label %").append(nullLbl)
+                .append(" i32 8, label %").append(dumLbl);
+        if (isLength) {
+            sw.append(" i32 7, label %").append(lenLbl)
+                    .append(" i32 11, label %").append(lenLbl);
+        }
+        sw.append(" ]");
+        fn.emitTerminator(sw.toString());
+
+        fn.startBlock(nullLbl);
+        if (safe) {
+            String nulTn = module.internString("null").globalName();
+            fn.emit("store " + LlvmTypeMapper.DYN_VAL_LLVM_TYPE + " " + packDynValIr(fn, 0, nulTn, "0", "0") + ", ptr " + resSlot);
+            fn.emitTerminator("br label %" + doneLbl);
+        } else {
+            runtime.emitThrowBuiltin(BuiltinTypes.NULL_POINTER_EXCEPTION, "Cannot read field '" + fieldName + "' on null or missing dynamic value", fn);
+        }
+
+        if (isLength) {
+            fn.startBlock(lenLbl);
+            String uTn = module.internString("ulong").globalName();
+            fn.emit("store " + LlvmTypeMapper.DYN_VAL_LLVM_TYPE + " " + packDynValIr(fn, 2, uTn, hi, "0") + ", ptr " + resSlot);
+            fn.emitTerminator("br label %" + doneLbl);
+        }
+
+        fn.startBlock(dumLbl);
+        String pv = fn.nextTemp("dch.pv");
+        String pvNull = fn.nextTemp("dch.pvn");
+        String dumNonNull = fn.nextLabel("dch.dumnn");
+        fn.emit(pv + " = inttoptr i64 " + lo + " to ptr");
+        fn.emit(pvNull + " = icmp eq ptr " + pv + ", null");
+        fn.emitTerminator("br i1 " + pvNull + ", label %" + nullLbl + ", label %" + dumNonNull);
+
+        fn.startBlock(dumNonNull);
+        fn.emit("call void @" + LlvmRuntimeEmitter.OO_CHECK_CLASS_CAST_FN
+                + "(ptr " + pv + ", ptr @" + LlvmRuntimeEmitter.DUMMY_TYPEINFO_GLOBAL + ")");
+        LlvmValue keyStr = LlvmRuntimeEmitter.buildConstantStringValue(module.internString(fieldName), fn);
+        String dRes = fn.nextTemp("dch.get");
+        fn.emit(dRes + " = call " + LlvmTypeMapper.DYN_VAL_LLVM_TYPE + " @" + LlvmRuntimeEmitter.DUMMY_GET_FN
+                + "(ptr " + pv + ", " + keyStr.typed() + ")");
+        fn.emit("store " + LlvmTypeMapper.DYN_VAL_LLVM_TYPE + " " + dRes + ", ptr " + resSlot);
+        fn.emitTerminator("br label %" + doneLbl);
+
+        fn.startBlock(castLbl);
+        runtime.emitThrowBuiltin(BuiltinTypes.CAST_EXCEPTION, "Dynamic value does not support member access '." + fieldName + "'", fn);
+
+        fn.startBlock(doneLbl);
+        String loaded = fn.nextTemp("dch.out");
+        fn.emit(loaded + " = load " + LlvmTypeMapper.DYN_VAL_LLVM_TYPE + ", ptr " + resSlot);
+        return cg.arcGen.trackOwnedTemp(new LlvmValue(LlvmTypeMapper.DYN_VAL_LLVM_TYPE, loaded, DynamicValueType.INSTANCE), fn);
+    }
+
+    LlvmValue emitDynamicValueIndexRead(IndexExpression expr, CodegenContext ctx) {
+        FunctionBuilder fn = ctx.fn();
+        runtime.requireDummyRuntime();
+        LlvmValue dynVal = cg.eval(expr.target(), ctx);
+        LlvmValue idxVal = cg.eval(expr.index(), ctx);
+
+        if (QualifiedSemanticType.unwrap(idxVal.semanticType()) == StringSemanticType.INSTANCE) {
+            LlvmValue dum = emitUnboxDynValToNonNullDummy(dynVal, fn);
+            String res = fn.nextTemp("didx.get");
+            fn.emit(res + " = call " + LlvmTypeMapper.DYN_VAL_LLVM_TYPE + " @" + LlvmRuntimeEmitter.DUMMY_GET_FN
+                    + "(ptr " + dum.operand() + ", " + idxVal.typed() + ")");
+            return cg.arcGen.trackOwnedTemp(new LlvmValue(LlvmTypeMapper.DYN_VAL_LLVM_TYPE, res, DynamicValueType.INSTANCE), fn);
+        }
+
+        LlvmValue idx64 = cg.opGen.convertValue(idxVal, PrimitiveType.ULONG, fn);
+        String resSlot = fn.emitEntryAlloca(LlvmTypeMapper.DYN_VAL_LLVM_TYPE, "didx.res");
+        String tag = fn.nextTemp("didx.tag");
+        String lo = fn.nextTemp("didx.lo");
+        String hi = fn.nextTemp("didx.hi");
+        String ti = fn.nextTemp("didx.ti");
+        fn.emit(tag + " = extractvalue " + LlvmTypeMapper.DYN_VAL_LLVM_TYPE + " " + dynVal.operand() + ", 0");
+        fn.emit(lo + " = extractvalue " + LlvmTypeMapper.DYN_VAL_LLVM_TYPE + " " + dynVal.operand() + ", 2");
+        fn.emit(hi + " = extractvalue " + LlvmTypeMapper.DYN_VAL_LLVM_TYPE + " " + dynVal.operand() + ", 3");
+        fn.emit(ti + " = extractvalue " + LlvmTypeMapper.DYN_VAL_LLVM_TYPE + " " + dynVal.operand() + ", 4");
+
+        String nullLbl = fn.nextLabel("didx.null");
+        String sliceLbl = fn.nextLabel("didx.sl");
+        String strLbl = fn.nextLabel("didx.str");
+        String castLbl = fn.nextLabel("didx.cast");
+        String doneLbl = fn.nextLabel("didx.done");
+
+        fn.emitTerminator("switch i32 " + tag + ", label %" + castLbl + " [ "
+                + "i32 0, label %" + nullLbl
+                + " i32 11, label %" + sliceLbl
+                + " i32 7, label %" + strLbl + " ]");
+
+        fn.startBlock(nullLbl);
+        runtime.emitThrowBuiltin(BuiltinTypes.NULL_POINTER_EXCEPTION, "Cannot index null or missing dynamic value", fn);
+
+        fn.startBlock(sliceLbl);
+        String descOk = fn.nextTemp("didx.dok");
+        String sliceGo = fn.nextLabel("didx.slgo");
+        fn.emit(descOk + " = icmp ne ptr " + ti + ", null");
+        fn.emitTerminator("br i1 " + descOk + ", label %" + sliceGo + ", label %" + castLbl);
+
+        fn.startBlock(sliceGo);
+        String getFnPtr = fn.nextTemp("didx.gfp"), getFn = fn.nextTemp("didx.gf"), dataP = fn.nextTemp("didx.dp"), slVal = fn.nextTemp("didx.slv");
+        fn.emit(getFnPtr + " = getelementptr " + LlvmTypeMapper.DYN_SLICE_DESC_LLVM_TYPE + ", ptr " + ti + ", i32 0, i32 0");
+        fn.emit(getFn + " = load ptr, ptr " + getFnPtr);
+        fn.emit(dataP + " = inttoptr i64 " + lo + " to ptr");
+        fn.emit(slVal + " = call " + LlvmTypeMapper.DYN_VAL_LLVM_TYPE + " " + getFn
+                + "(ptr " + dataP + ", i64 " + hi + ", i64 " + idx64.operand() + ")");
+        fn.emit("store " + LlvmTypeMapper.DYN_VAL_LLVM_TYPE + " " + slVal + ", ptr " + resSlot);
+        fn.emitTerminator("br label %" + doneLbl);
+
+        fn.startBlock(strLbl);
+        String sOob = fn.nextTemp("didx.soob");
+        String sOobLbl = fn.nextLabel("didx.strap");
+        String sOkLbl = fn.nextLabel("didx.sok");
+        fn.emit(sOob + " = icmp uge i64 " + idx64.operand() + ", " + hi);
+        fn.emitTerminator("br i1 " + sOob + ", label %" + sOobLbl + ", label %" + sOkLbl);
+
+        fn.startBlock(sOobLbl);
+        runtime.emitThrowBuiltin(BuiltinTypes.INDEX_OUT_OF_BOUNDS_EXCEPTION, "Dynamic string index out of bounds", fn);
+
+        fn.startBlock(sOkLbl);
+        String sp = fn.nextTemp("didx.sp"), sbp = fn.nextTemp("didx.sbp"), sb = fn.nextTemp("didx.sb"), sb64 = fn.nextTemp("didx.sb64");
+        fn.emit(sp + " = inttoptr i64 " + lo + " to ptr");
+        fn.emit(sbp + " = getelementptr i8, ptr " + sp + ", i64 " + idx64.operand());
+        fn.emit(sb + " = load i8, ptr " + sbp);
+        fn.emit(sb64 + " = zext i8 " + sb + " to i64");
+        String ubTn = module.internString("ubyte").globalName();
+        fn.emit("store " + LlvmTypeMapper.DYN_VAL_LLVM_TYPE + " " + packDynValIr(fn, 2, ubTn, sb64, "0") + ", ptr " + resSlot);
+        fn.emitTerminator("br label %" + doneLbl);
+
+        fn.startBlock(castLbl);
+        runtime.emitThrowBuiltin(BuiltinTypes.CAST_EXCEPTION, "Dynamic value is not indexable", fn);
+
+        fn.startBlock(doneLbl);
+        String out = fn.nextTemp("didx.out");
+        fn.emit(out + " = load " + LlvmTypeMapper.DYN_VAL_LLVM_TYPE + ", ptr " + resSlot);
+        return cg.arcGen.trackOwnedTemp(new LlvmValue(LlvmTypeMapper.DYN_VAL_LLVM_TYPE, out, DynamicValueType.INSTANCE), fn);
+    }
+
+    LlvmValue emitDynamicValueIndexAssignment(AssignmentExpression expr, IndexExpression idxExpr, CodegenContext ctx) {
+        FunctionBuilder fn = ctx.fn();
+        runtime.requireDummyRuntime();
+        LlvmValue dynVal = cg.eval(idxExpr.target(), ctx);
+        LlvmValue idxVal = cg.eval(idxExpr.index(), ctx);
+        LlvmValue rhs = cg.eval(expr.value(), ctx);
+        LlvmValue boxed = emitBoxDynamicValue(rhs, rhs.semanticType(), fn);
+
+        if (QualifiedSemanticType.unwrap(idxVal.semanticType()) == StringSemanticType.INSTANCE) {
+            LlvmValue dum = emitUnboxDynValToNonNullDummy(dynVal, fn);
+            String ch = fn.nextTemp("didxs.ch");
+            fn.emit(ch + " = call i1 @" + LlvmRuntimeEmitter.DUMMY_SET_FN
+                    + "(ptr " + dum.operand() + ", " + idxVal.typed() + ", " + boxed.typed() + ", i1 true)");
+            return boxed;
+        }
+
+        LlvmValue idx64 = cg.opGen.convertValue(idxVal, PrimitiveType.ULONG, fn);
+        String tag = fn.nextTemp("didxs.tag");
+        String lo = fn.nextTemp("didxs.lo");
+        String hi = fn.nextTemp("didxs.hi");
+        String ti = fn.nextTemp("didxs.ti");
+        fn.emit(tag + " = extractvalue " + LlvmTypeMapper.DYN_VAL_LLVM_TYPE + " " + dynVal.operand() + ", 0");
+        fn.emit(lo + " = extractvalue " + LlvmTypeMapper.DYN_VAL_LLVM_TYPE + " " + dynVal.operand() + ", 2");
+        fn.emit(hi + " = extractvalue " + LlvmTypeMapper.DYN_VAL_LLVM_TYPE + " " + dynVal.operand() + ", 3");
+        fn.emit(ti + " = extractvalue " + LlvmTypeMapper.DYN_VAL_LLVM_TYPE + " " + dynVal.operand() + ", 4");
+
+        String nullLbl = fn.nextLabel("didxs.null");
+        String sliceLbl = fn.nextLabel("didxs.sl");
+        String castLbl = fn.nextLabel("didxs.cast");
+        String doneLbl = fn.nextLabel("didxs.done");
+
+        fn.emitTerminator("switch i32 " + tag + ", label %" + castLbl + " [ "
+                + "i32 0, label %" + nullLbl
+                + " i32 11, label %" + sliceLbl + " ]");
+
+        fn.startBlock(nullLbl);
+        runtime.emitThrowBuiltin(BuiltinTypes.NULL_POINTER_EXCEPTION, "Cannot assign indexed element on null dynamic value", fn);
+
+        fn.startBlock(sliceLbl);
+        String descOk = fn.nextTemp("didxs.dok");
+        String sliceGo = fn.nextLabel("didxs.slgo");
+        fn.emit(descOk + " = icmp ne ptr " + ti + ", null");
+        fn.emitTerminator("br i1 " + descOk + ", label %" + sliceGo + ", label %" + castLbl);
+
+        fn.startBlock(sliceGo);
+        String setFnPtr = fn.nextTemp("didxs.sfp"), setFn = fn.nextTemp("didxs.sf"), dataP = fn.nextTemp("didxs.dp");
+        fn.emit(setFnPtr + " = getelementptr " + LlvmTypeMapper.DYN_SLICE_DESC_LLVM_TYPE + ", ptr " + ti + ", i32 0, i32 1");
+        fn.emit(setFn + " = load ptr, ptr " + setFnPtr);
+        fn.emit(dataP + " = inttoptr i64 " + lo + " to ptr");
+        fn.emit("call void " + setFn + "(ptr " + dataP + ", i64 " + hi + ", i64 " + idx64.operand() + ", " + boxed.typed() + ")");
+        fn.emitTerminator("br label %" + doneLbl);
+
+        fn.startBlock(castLbl);
+        runtime.emitThrowBuiltin(BuiltinTypes.CAST_EXCEPTION, "Dynamic value does not support indexed assignment", fn);
+
+        fn.startBlock(doneLbl);
+        return boxed;
     }
 }

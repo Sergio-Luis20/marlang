@@ -719,9 +719,12 @@ public class StatementParser {
     private static MarType applyInnerQualifier(MarType type, boolean addConst, boolean addWeak) {
         return switch (type) {
             case PointerType p -> new PointerType(applyInnerQualifier(p.baseType(), addConst, addWeak));
-            case ArrayType a -> a.isFixedSize()
-                    ? new ArrayType(applyInnerQualifier(a.baseType(), addConst, addWeak), a.sizeToken(), a.closeBracketToken())
-                    : new ArrayType(applyInnerQualifier(a.baseType(), addConst, addWeak));
+            case ArrayType a -> new ArrayType(
+                    applyInnerQualifier(a.baseType(), addConst, addWeak),
+                    a.sizeToken(),
+                    a.closeBracketToken(),
+                    a.rank()
+            );
             case ManagedReferenceType m -> new ManagedReferenceType(applyInnerQualifier(m.baseType(), addConst, addWeak));
             case QualifiedType q -> new QualifiedType(q.baseType(), q.isConst() || addConst, q.isWeak() || addWeak, q.pos());
             default -> new QualifiedType(type, addConst, addWeak, type.pos());

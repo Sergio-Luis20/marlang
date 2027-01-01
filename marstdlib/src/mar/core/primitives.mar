@@ -11,7 +11,7 @@ internal extern cent __mar_parse_ieee_bits(string text, int expBits, int fracBit
  *
  * @since 0.1.0
  */
-private struct Byte {
+private struct Byte implements Signed {
   private byte _value;
 
   /** Number of bits used to represent a `byte` (`8`). */
@@ -44,7 +44,7 @@ private struct Byte {
  *
  * @since 0.1.0
  */
-private struct Short {
+private struct Short implements Signed {
   private short _value;
 
   /** Number of bits used to represent a `short` (`16`). */
@@ -77,7 +77,7 @@ private struct Short {
  *
  * @since 0.1.0
  */
-private struct Int {
+private struct Int implements Signed {
   private int _value;
 
   /** Number of bits used to represent an `int` (`32`). */
@@ -110,7 +110,7 @@ private struct Int {
  *
  * @since 0.1.0
  */
-private struct Long {
+private struct Long implements Signed {
   private long _value;
 
   /** Number of bits used to represent a `long` (`64`). */
@@ -143,7 +143,7 @@ private struct Long {
  *
  * @since 0.1.0
  */
-private struct Cent {
+private struct Cent implements Signed {
   private cent _value;
 
   /** Number of bits used to represent a `cent` (`128`). */
@@ -217,7 +217,7 @@ private struct Cent {
  *
  * @since 0.1.0
  */
-private struct UByte {
+private struct UByte implements Unsigned {
   private ubyte _value;
 
   /** Number of bits used to represent a `ubyte` (`8`). */
@@ -250,7 +250,7 @@ private struct UByte {
  *
  * @since 0.1.0
  */
-private struct UShort {
+private struct UShort implements Unsigned {
   private ushort _value;
 
   /** Number of bits used to represent a `ushort` (`16`). */
@@ -283,7 +283,7 @@ private struct UShort {
  *
  * @since 0.1.0
  */
-private struct UInt {
+private struct UInt implements Unsigned {
   private uint _value;
 
   /** Number of bits used to represent a `uint` (`32`). */
@@ -316,7 +316,7 @@ private struct UInt {
  *
  * @since 0.1.0
  */
-private struct ULong {
+private struct ULong implements Unsigned {
   private ulong _value;
 
   /** Number of bits used to represent a `ulong` (`64`). */
@@ -349,7 +349,7 @@ private struct ULong {
  *
  * @since 0.1.0
  */
-private struct UCent {
+private struct UCent implements Unsigned {
   private ucent _value;
 
   /** Number of bits used to represent a `ucent` (`128`). */
@@ -413,7 +413,7 @@ private struct UCent {
  *
  * @since 0.1.0
  */
-private struct Half {
+private struct Half implements FloatingPoint {
   private half _value;
 
   /** Number of bits used to represent a `half` (`16`). */
@@ -497,7 +497,7 @@ private struct Half {
  *
  * @since 0.1.0
  */
-private struct Float {
+private struct Float implements FloatingPoint {
   private float _value;
 
   /** Number of bits used to represent a `float` (`32`). */
@@ -581,7 +581,7 @@ private struct Float {
  *
  * @since 0.1.0
  */
-private struct Double {
+private struct Double implements FloatingPoint {
   private double _value;
 
   /** Number of bits used to represent a `double` (`64`). */
@@ -665,7 +665,7 @@ private struct Double {
  *
  * @since 0.1.0
  */
-private struct Decimal {
+private struct Decimal implements FloatingPoint {
   private decimal _value;
 
   /** Number of bits used to represent a `decimal` (`128`). */

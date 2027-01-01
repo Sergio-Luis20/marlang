@@ -421,3 +421,62 @@ string embed_string(string path);
  */
 @Intrinsic("mar.embed_dir")
 Slice<const EmbeddedEntry> embed_dir(string path);
+
+/**
+ * Sequential read-only forward cursor over elements of type `T`.
+ *
+ * Promoted to `core` so built-in types (such as `string` via `String implements ReadOnlyIterable<char>`)
+ * and all `collections` containers share a single zero-coupling iteration contract.
+ *
+ * @see ReadOnlyIterable
+ * @since 0.1.7
+ */
+interface ReadOnlyIterator<T> {
+  /** Returns `true` if there is at least one more element to visit. */
+  boolean hasNext();
+
+  /**
+   * Advances the cursor and returns the next element.
+   *
+   * @throws NoSuchElementException If no more elements remain.
+   */
+  T next();
+}
+
+/**
+ * Marks a container that can produce a read-only cursor (`ReadOnlyIterator<T>`)
+ * over its elements.
+ *
+ * @see ReadOnlyIterator
+ * @since 0.1.7
+ */
+interface ReadOnlyIterable<T> {
+  /** Returns a new read-only iterator positioned before the first element. */
+  ReadOnlyIterator<T> iterator();
+
+  /**
+   * Invokes `action` for each element in iteration order.
+   *
+   * @throws NullPointerException If `action` is `null`.
+   */
+  default void forEach(Consumer<T> action) {
+    if (action == null) {
+      throw new NullPointerException("action must not be null.");
+    }
+    ReadOnlyIterator<T> it = iterator();
+    while (it.hasNext()) {
+      action.accept(it.next());
+    }
+  }
+
+  @UnsafeCall
+  default void forEach(Consumer<T> action) {
+    if (action == null) {
+      throw new NullPointerException("action must not be null.");
+    }
+    ReadOnlyIterator<T> it = iterator();
+    while (it.hasNext()) {
+      action.accept(it.next());
+    }
+  }
+}

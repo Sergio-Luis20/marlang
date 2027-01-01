@@ -75,7 +75,7 @@ final class LlvmArcCodegen {
         return switch (type) {
             case PrimitiveType _, PointerSemanticType _, FunctionSemanticType _, TypeSemanticType _ -> false;
             case ObjectSemanticType _, DummySemanticType _, ManagedRefSemanticType _,
-                 StringSemanticType _, SliceSemanticType _, SliceViewSemanticType _,
+                 StringSemanticType _, SliceSemanticType _, SliceViewSemanticType _, RectangularArraySemanticType _,
                  DynamicValueType _ -> true;
             case QualifiedSemanticType q -> needsArc(q.innerType(), visiting);
             case OptionalSemanticType opt -> needsArc(opt.innerType(), visiting);
@@ -719,6 +719,12 @@ final class LlvmArcCodegen {
             fn.emit("call void @" + ptrOp + "(ptr " + p + ")");
             return;
         }
+        if (type instanceof RectangularArraySemanticType) {
+            String p = fn.nextTemp("arc.rp");
+            fn.emit(p + " = extractvalue " + LlvmTypeMapper.map(type) + " " + operand + ", 0");
+            fn.emit("call void @" + ptrOp + "(ptr " + p + ")");
+            return;
+        }
         if (type instanceof SliceViewSemanticType) {
             String own = fn.nextTemp("arc.svo");
             fn.emit(own + " = extractvalue " + LlvmTypeMapper.SLICE_VIEW_LLVM_TYPE + " " + operand + ", 2");
@@ -837,6 +843,12 @@ final class LlvmArcCodegen {
         if (type == StringSemanticType.INSTANCE || type instanceof SliceSemanticType) {
             String p = fn.nextTemp("arc.sp");
             fn.emit(p + " = extractvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + operand + ", 0");
+            fn.emit("call void @" + ptrOp + "(ptr " + p + ")");
+            return;
+        }
+        if (type instanceof RectangularArraySemanticType) {
+            String p = fn.nextTemp("arc.rp");
+            fn.emit(p + " = extractvalue " + LlvmTypeMapper.map(type) + " " + operand + ", 0");
             fn.emit("call void @" + ptrOp + "(ptr " + p + ")");
             return;
         }

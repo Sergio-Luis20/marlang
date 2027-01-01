@@ -9,6 +9,8 @@ public enum MemberKind {
     SLICE_GET,
     SLICE_SET,
     SLICE_SLICE,
+    RECT_DIM,
+    RECT_RANK,
     STRING_LENGTH,
     STRING_BUFFER,
     STRING_C_STRING,

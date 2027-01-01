@@ -72,6 +72,17 @@ public final class TypeCompatibility {
             }
             return uTgt.equals(uSrc);
         }
+        if (target instanceof RectangularArraySemanticType(SemanticType tgtElem, int tgtRank)) {
+            boolean tgtConst = QualifiedSemanticType.isConst(tgtElem);
+            boolean tgtWeak = QualifiedSemanticType.isWeak(tgtElem);
+            SemanticType uTgt = QualifiedSemanticType.unwrap(tgtElem);
+            if (source instanceof RectangularArraySemanticType(SemanticType srcElem, int srcRank) && tgtRank == srcRank) {
+                boolean srcConst = QualifiedSemanticType.isConst(srcElem);
+                boolean srcWeak = QualifiedSemanticType.isWeak(srcElem);
+                return tgtWeak == srcWeak && (!srcConst || tgtConst) && uTgt.equals(QualifiedSemanticType.unwrap(srcElem));
+            }
+            return false;
+        }
         if (target instanceof SliceSemanticType(SemanticType tgtElem)) {
             boolean tgtConst = QualifiedSemanticType.isConst(tgtElem);
             boolean tgtWeak = QualifiedSemanticType.isWeak(tgtElem);
@@ -153,7 +164,8 @@ public final class TypeCompatibility {
             return true;
         }
         if (target instanceof CompositeSemanticType tc && tc.isInterface()
-                && BuiltinTypes.satisfiesBuiltInComparableProtocol(source, tc)) {
+                && (BuiltinTypes.satisfiesBuiltInComparableProtocol(source, tc)
+                || BuiltinTypes.satisfiesCompanionInterface(source, tc))) {
             return true;
         }
         if (target instanceof CompositeSemanticType tc && tc.isInterface()
@@ -502,7 +514,7 @@ public final class TypeCompatibility {
             case PrimitiveType p -> !p.isVoid() || allowVoid;
             case PointerSemanticType _, FunctionSemanticType _ -> true;
             case ObjectSemanticType _ -> allowObjectVararg;
-            case SliceSemanticType _, SliceViewSemanticType _, FixedArraySemanticType _,
+            case SliceSemanticType _, SliceViewSemanticType _, FixedArraySemanticType _, RectangularArraySemanticType _,
                  ManagedRefSemanticType _, StringSemanticType _, NullType _ -> false;
             case CompositeSemanticType composite -> composite.isCApiCompatible();
             case QualifiedSemanticType q -> isCApiCompatible(q.innerType(), allowVoid, allowObjectVararg);

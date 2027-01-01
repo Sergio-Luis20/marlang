@@ -350,6 +350,26 @@ final class LlvmOperatorCodegen {
             return cg.negateBooleanIfNeeded(eq, negate, "strne", fn);
         }
 
+        if (left.semanticType() instanceof RectangularArraySemanticType lr
+                && right.semanticType() instanceof RectangularArraySemanticType rr
+                && lr.rank() == rr.rank()) {
+            String rLlvm = LlvmTypeMapper.map(lr);
+            String lp = fn.nextTemp("rlp"), rp = fn.nextTemp("rrp");
+            String acc = fn.nextTemp("rpeq");
+            fn.emit(lp + " = extractvalue " + rLlvm + " " + left.operand() + ", 0");
+            fn.emit(rp + " = extractvalue " + rLlvm + " " + right.operand() + ", 0");
+            fn.emit(acc + " = icmp eq ptr " + lp + ", " + rp);
+            for (int d = 0; d < lr.rank(); d++) {
+                String ld = fn.nextTemp("rld" + d), rd = fn.nextTemp("rrd" + d);
+                String deq = fn.nextTemp("rdeq" + d), nextAcc = fn.nextTemp("racc" + d);
+                fn.emit(ld + " = extractvalue " + rLlvm + " " + left.operand() + ", 1, " + d);
+                fn.emit(rd + " = extractvalue " + rLlvm + " " + right.operand() + ", 1, " + d);
+                fn.emit(deq + " = icmp eq i64 " + ld + ", " + rd);
+                fn.emit(nextAcc + " = and i1 " + acc + ", " + deq);
+                acc = nextAcc;
+            }
+            return cg.negateBooleanIfNeeded(acc, negate, "rne", fn);
+        }
         if (left.semanticType() instanceof SliceSemanticType && right.semanticType() instanceof SliceSemanticType) {
             String lp = fn.nextTemp("lp"), ll = fn.nextTemp("ll");
             String rp = fn.nextTemp("rp"), rl = fn.nextTemp("rl");
@@ -924,6 +944,9 @@ final class LlvmOperatorCodegen {
             fn.emit(raw + " = extractvalue " + val.llvmType() + " " + val.operand() + ", 1");
             return convertValue(new LlvmValue(LlvmTypeMapper.map(srcInner), raw, srcInner), targetType, fn);
         }
+        if (targetType instanceof RectangularArraySemanticType && srcType instanceof RectangularArraySemanticType) {
+            return new LlvmValue(LlvmTypeMapper.map(targetType), val.operand(), targetType);
+        }
         if (targetType instanceof SliceSemanticType && srcType instanceof SliceSemanticType) {
             return new LlvmValue(LlvmTypeMapper.SLICE_LLVM_TYPE, val.operand(), targetType);
         }
@@ -1124,6 +1147,27 @@ final class LlvmOperatorCodegen {
                 LlvmValue ifaceVal = new LlvmValue(
                         LlvmTypeMapper.IFACE_LLVM_TYPE,
                         LlvmRuntimeEmitter.packInterface(fn, box, itable, "cmpif"),
+                        tc
+                );
+                return cg.arcGen.trackOwnedTemp(ifaceVal, fn);
+            }
+            // Built-in primitive or string -> Interface declared on its Mar companion struct (e.g. string -> ReadOnlyIterable<char>)
+            if (BuiltinTypes.satisfiesCompanionInterface(srcType, tc)) {
+                CompositeSemanticType companion = BuiltinTypes.primitiveCompanionOf(srcType);
+                cg.requireBuiltinType(companion);
+                runtime.requireArcRuntime();
+                cg.ooMeta.ensureItableDeclared(companion, tc);
+                String dropOp = cg.arcGen.needsArc(srcType)
+                        ? cg.arcGen.getSlotReleaseFnOperand(srcType, false)
+                        : "null";
+                String box = fn.nextTemp("compbox");
+                fn.emit(box + " = call ptr @" + LlvmRuntimeEmitter.ARC_ALLOC_UNINIT_FN
+                        + "(i64 " + companion.sizeBytes() + ", ptr " + dropOp + ")");
+                cg.arcGen.emitRetainValue(val, fn);
+                fn.emit("store " + val.typed() + ", ptr " + box);
+                LlvmValue ifaceVal = new LlvmValue(
+                        LlvmTypeMapper.IFACE_LLVM_TYPE,
+                        LlvmRuntimeEmitter.packInterface(fn, box, "@" + NameMangler.mangleItable(companion, tc), "compif"),
                         tc
                 );
                 return cg.arcGen.trackOwnedTemp(ifaceVal, fn);

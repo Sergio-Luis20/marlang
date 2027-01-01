@@ -1672,6 +1672,9 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         } else if (baseIterType instanceof FixedArraySemanticType(SemanticType elem, long _)) {
             kind = SemanticModel.ForEachKind.FIXED_ARRAY;
             sourceElemType = elem;
+        } else if (baseIterType instanceof RectangularArraySemanticType(SemanticType elem, int _)) {
+            kind = SemanticModel.ForEachKind.RECT_ARRAY;
+            sourceElemType = elem;
         } else if (baseIterType == StringSemanticType.INSTANCE) {
             kind = SemanticModel.ForEachKind.STRING_UTF8;
             sourceElemType = PrimitiveType.CHAR;
@@ -3313,7 +3316,8 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
     @Override
     public SemanticType visitIndexExpression(IndexExpression expr, AnalysisContext context) {
         // Desambiguação de 'MyType[n]' ou 'T[n]' (alocação de array na stack de tipo usuário ou parâmetro genérico).
-        if (expr.target() instanceof IdentifierExpression idExpr
+        if (!expr.isMultiIndex()
+                && expr.target() instanceof IdentifierExpression idExpr
                 && !isValueIdentifierInScope(idExpr.token().lexeme(), context)) {
             SemanticType boundType = context.typeBindings().get(idExpr.token().lexeme());
             if (boundType != null) {
@@ -3343,7 +3347,8 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             }
         }
 
-        if (expr.target() instanceof MemberAccessExpression mem
+        if (!expr.isMultiIndex()
+                && expr.target() instanceof MemberAccessExpression mem
                 && mem.object() instanceof IdentifierExpression(Token token)
                 && !isValueIdentifierInScope(token.lexeme(), context)
                 && model.getImportedModuleAlias(token.lexeme()).isPresent()) {
@@ -3363,7 +3368,49 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
 
         SemanticType targetType = visitExpression(expr.target(), context.withoutCalleeAndExpectedType());
         if (targetType.isError()) {
-            visitExpression(expr.index(), context.withoutCalleeAndExpectedType());
+            for (Expression ix : expr.indices()) {
+                visitExpression(ix, context.withoutCalleeAndExpectedType());
+            }
+            return ErrorType.INSTANCE;
+        }
+
+        SemanticType unwrappedTarget = QualifiedSemanticType.unwrap(targetType);
+        if (unwrappedTarget instanceof RectangularArraySemanticType(SemanticType rectElem, int rectRank)) {
+            if (expr.indices().size() != rectRank) {
+                model.diagnostics().error(
+                        "E3050",
+                        expr.pos(),
+                        "Rectangular array '" + unwrappedTarget.displayName() + "' requires " + rectRank
+                                + " indices, got " + expr.indices().size() + "."
+                );
+            }
+            for (Expression ix : expr.indices()) {
+                SemanticType ixType = visitExpression(ix, context.withoutCalleeAndExpectedType());
+                BigInteger ixLit = extractIntLiteralValue(ix);
+                if (!ixType.isError()) {
+                    if (!ixType.isInteger()) {
+                        model.diagnostics().error("E3050", ix.pos(), "Index expression must be an integer (got '" + ixType.displayName() + "').");
+                    } else if (ixLit != null && ixLit.signum() < 0) {
+                        model.diagnostics().error("E3051", ix.pos(), "Index expression cannot be negative.");
+                    }
+                }
+            }
+            if (context.isUnsafeContext()) {
+                model.markUnchecked(expr);
+            }
+            return QualifiedSemanticType.unwrap(rectElem);
+        }
+
+        if (expr.isMultiIndex()) {
+            for (Expression ix : expr.indices()) {
+                visitExpression(ix, context.withoutCalleeAndExpectedType());
+            }
+            model.diagnostics().error(
+                    "E3053",
+                    expr.pos(),
+                    "Multi-dimensional indexing '[i, j, ...]' is only supported on rectangular arrays (got '"
+                            + targetType.displayName() + "')."
+            );
             return ErrorType.INSTANCE;
         }
 
@@ -3382,6 +3429,21 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         }
         // Also allow 1-level auto-deref on raw pointer to CompositeSemanticType ONLY if the pointee implements Indexable
         // (preserving raw pointer arithmetic indexing ptr[i] for non-Indexable pointees!)
+
+        if (QualifiedSemanticType.unwrap(targetType) == DynamicValueType.INSTANCE) {
+            SemanticType dynIdxType = visitExpression(expr.index(), context.withoutCalleeAndExpectedType());
+            BigInteger dynIdxLit = extractIntLiteralValue(expr.index());
+            if (!dynIdxType.isError()) {
+                SemanticType uIdx = QualifiedSemanticType.unwrap(dynIdxType);
+                if (!uIdx.isInteger() && uIdx != StringSemanticType.INSTANCE) {
+                    model.diagnostics().error("E3050", expr.index().pos(),
+                            "Dynamic index expression must be an integer or 'string' (got '" + dynIdxType.displayName() + "').");
+                } else if (uIdx.isInteger() && dynIdxLit != null && dynIdxLit.signum() < 0) {
+                    model.diagnostics().error("E3051", expr.index().pos(), "Index expression cannot be negative.");
+                }
+            }
+            return DynamicValueType.INSTANCE;
+        }
 
         SemanticType indexType = visitExpression(expr.index(), context.withoutCalleeAndExpectedType());
         BigInteger indexLit = extractIntLiteralValue(expr.index());
@@ -3941,8 +4003,10 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
     @Override
     public SemanticType visitNewArrayExpression(NewArrayExpression expr, AnalysisContext context) {
         SemanticType elemType = resolver(context).resolve(expr.elementType());
-        SemanticType sizeType = visitExpression(expr.size(), context.withoutCalleeAndExpectedType());
-        checkAllocationSize(expr.size().pos(), sizeType, extractIntLiteralValue(expr.size()));
+        for (Expression dimExpr : expr.dimensions()) {
+            SemanticType sizeType = visitExpression(dimExpr, context.withoutCalleeAndExpectedType());
+            checkAllocationSize(dimExpr.pos(), sizeType, extractIntLiteralValue(dimExpr));
+        }
 
         if (elemType.isError()) {
             return ErrorType.INSTANCE;
@@ -3950,6 +4014,9 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         if (elemType.isVoid() || !model.layout().isSized(elemType)) {
             model.diagnostics().error("E3055", expr.elementType().pos(), "Cannot allocate array of unsized type '" + elemType.displayName() + "'.");
             return ErrorType.INSTANCE;
+        }
+        if (expr.isRectangular()) {
+            return new RectangularArraySemanticType(elemType, expr.rank());
         }
         return new SliceSemanticType(elemType);
     }
@@ -5486,9 +5553,11 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             case IndexExpression idx -> model.getStackArrayAllocation(idx).isEmpty()
                     && model.getExpressionType(idx.target())
                     .map(t -> (t instanceof SliceSemanticType(SemanticType se) && !QualifiedSemanticType.isConst(se))
+                            || (t instanceof RectangularArraySemanticType(SemanticType re, int _) && !QualifiedSemanticType.isConst(re))
                             || (t instanceof SliceViewSemanticType(SemanticType ve) && !QualifiedSemanticType.isConst(ve))
                             || (t instanceof FixedArraySemanticType(SemanticType fe, long _) && !QualifiedSemanticType.isConst(fe) && isModifiableLValue(idx.target(), context))
-                            || (t instanceof PointerSemanticType(SemanticType pointee) && !pointee.isVoid() && !QualifiedSemanticType.isConst(pointee)))
+                            || (t instanceof PointerSemanticType(SemanticType pointee) && !pointee.isVoid() && !QualifiedSemanticType.isConst(pointee))
+                            || QualifiedSemanticType.unwrap(t) == DynamicValueType.INSTANCE)
                     .orElse(false);
             case UnaryExpression unary when unary.operator().type() == TokenType.STAR ->
                     model.getExpressionType(unary.operand())
@@ -5532,6 +5601,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                     && model.getIndexProtocolPlan(idx).isEmpty()
                     && model.getExpressionType(idx.target())
                     .map(t -> (t instanceof SliceSemanticType(SemanticType se) && (!forbidConst || !QualifiedSemanticType.isConst(se)))
+                            || (t instanceof RectangularArraySemanticType(SemanticType re, int _) && (!forbidConst || !QualifiedSemanticType.isConst(re)))
                             || (t instanceof SliceViewSemanticType(SemanticType ve) && (!forbidConst || !QualifiedSemanticType.isConst(ve)))
                             || (t instanceof FixedArraySemanticType(SemanticType fe, long _) && (!forbidConst || !QualifiedSemanticType.isConst(fe)) && isAddressableLValue(idx.target(), context, forbidConst))
                             || (t instanceof PointerSemanticType(SemanticType pointee) && !pointee.isVoid() && (!forbidConst || !QualifiedSemanticType.isConst(pointee))))

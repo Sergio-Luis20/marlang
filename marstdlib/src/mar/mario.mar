@@ -11,6 +11,8 @@
  * @since 0.1.0
  */
 import child mario.*;
+import bytes;
+import mem as mem;
 import validation;
 import strings;
 import collections;

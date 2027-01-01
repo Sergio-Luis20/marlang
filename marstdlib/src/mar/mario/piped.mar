@@ -1,0 +1,437 @@
+import parent mario;
+
+/**
+ * Internal bounded circular byte buffer shared between a connected
+ * `PipedOutputStream` and `PipedInputStream`.
+ *
+ * Uses `concurrent.WaitEvent` for interruptible, cooperative blocking across
+ * both OS threads and Fibers, automatically closing its native wait handles
+ * once both ends of the pipe are closed.
+ */
+private class PipeBuffer {
+  private ubyte[] ring;
+  private ulong head;
+  private ulong count;
+  private boolean readerClosed;
+  private boolean writerClosed;
+  private WaitEvent dataAvailable;
+  private WaitEvent spaceAvailable;
+
+  PipeBuffer(ulong capacity) {
+    this.ring = new ubyte[gt(capacity, 0, "Pipe buffer size must be greater than 0.")];
+    this.head = 0;
+    this.count = 0;
+    this.readerClosed = false;
+    this.writerClosed = false;
+    this.dataAvailable = new WaitEvent();
+    this.spaceAvailable = new WaitEvent();
+    this.spaceAvailable.signal();
+  }
+
+  ulong capacity => ring.length;
+
+  ulong availableBytes() {
+    synchronized (this) {
+      return count;
+    }
+  }
+
+  private void cleanupIfBothClosed() {
+    if (readerClosed && writerClosed) {
+      dataAvailable.close();
+      spaceAvailable.close();
+    }
+  }
+
+  void closeReader() {
+    synchronized (this) {
+      if (readerClosed) {
+        return;
+      }
+      readerClosed = true;
+      dataAvailable.signal();
+      spaceAvailable.signal();
+      cleanupIfBothClosed();
+    }
+  }
+
+  void closeWriter() {
+    synchronized (this) {
+      if (writerClosed) {
+        return;
+      }
+      writerClosed = true;
+      dataAvailable.signal();
+      spaceAvailable.signal();
+      cleanupIfBothClosed();
+    }
+  }
+
+  ulong writeBytes(const byte* ptr, ulong offset, ulong length) {
+    if (length == 0) {
+      synchronized (this) {
+        if (writerClosed) {
+          throw new IOException("PipedOutputStream is closed");
+        }
+        if (readerClosed) {
+          throw new IOException("Pipe broken: reader end is closed");
+        }
+      }
+      return 0;
+    }
+    if (ptr == null) {
+      throw new IllegalArgumentException("Source buffer pointer cannot be null");
+    }
+
+    ulong written = 0;
+    while (written < length) {
+      boolean mustWait = false;
+      synchronized (this) {
+        if (writerClosed) {
+          throw new IOException("PipedOutputStream is closed");
+        }
+        if (readerClosed) {
+          throw new IOException("Pipe broken: reader end is closed");
+        }
+        ulong freeSpace = ring.length - count;
+        if (freeSpace == 0) {
+          spaceAvailable.reset();
+          mustWait = true;
+        } else {
+          ulong toCopy = length - written;
+          if (toCopy > freeSpace) {
+            toCopy = freeSpace;
+          }
+          ulong tail = (head + count) % ring.length;
+          ulong firstPart = ring.length - tail;
+          if (firstPart > toCopy) {
+            firstPart = toCopy;
+          }
+          mem.copy((void*) (ring.buffer + tail), (const void*) (ptr + offset + written), firstPart);
+          ulong secondPart = toCopy - firstPart;
+          if (secondPart > 0) {
+            mem.copy((void*) ring.buffer, (const void*) (ptr + offset + written + firstPart), secondPart);
+          }
+          count += toCopy;
+          written += toCopy;
+          dataAvailable.signal();
+          if (count == ring.length) {
+            spaceAvailable.reset();
+          }
+        }
+      }
+      if (mustWait) {
+        spaceAvailable.wait();
+      }
+    }
+    return written;
+  }
+
+  ulong readBytes(byte* ptr, ulong offset, ulong length) {
+    if (length == 0) {
+      synchronized (this) {
+        if (readerClosed) {
+          throw new IOException("PipedInputStream is closed");
+        }
+      }
+      return 0;
+    }
+    if (ptr == null) {
+      throw new IllegalArgumentException("Destination buffer pointer cannot be null");
+    }
+
+    while (true) {
+      synchronized (this) {
+        if (readerClosed) {
+          throw new IOException("PipedInputStream is closed");
+        }
+        if (count > 0) {
+          ulong toCopy = length < count ? length : count;
+          ulong firstPart = ring.length - head;
+          if (firstPart > toCopy) {
+            firstPart = toCopy;
+          }
+          mem.copy((void*) (ptr + offset), (const void*) (ring.buffer + head), firstPart);
+          ulong secondPart = toCopy - firstPart;
+          if (secondPart > 0) {
+            mem.copy((void*) (ptr + offset + firstPart), (const void*) ring.buffer, secondPart);
+          }
+          head = (head + toCopy) % ring.length;
+          count -= toCopy;
+          spaceAvailable.signal();
+          if (count == 0 && !writerClosed) {
+            dataAvailable.reset();
+          }
+          return toCopy;
+        }
+        if (writerClosed) {
+          return 0;
+        }
+        dataAvailable.reset();
+      }
+      dataAvailable.wait();
+    }
+  }
+}
+
+/**
+ * In-memory piped input stream that receives bytes written to a connected
+ * `PipedOutputStream`.
+ *
+ * Thread-safe, Fiber-friendly, and interruptible (throws `InterruptedException`
+ * if the reading thread or fiber is interrupted while waiting for data).
+ *
+ * @see PipedOutputStream
+ * @see InputStream
+ * @since 0.1.7
+ */
+class PipedInputStream extends InputStream {
+  /** Default internal ring-buffer capacity in bytes (8 KiB). */
+  static const ulong DEFAULT_BUFFER_SIZE = 8192;
+
+  private PipeBuffer pipe;
+  private ulong configuredCapacity;
+
+  /**
+   * Creates an unconnected `PipedInputStream` with the default 8 KiB buffer.
+   */
+  PipedInputStream() {
+    this(DEFAULT_BUFFER_SIZE);
+  }
+
+  /**
+   * Creates an unconnected `PipedInputStream` with a custom ring-buffer size.
+   *
+   * @param bufferSize Internal ring-buffer size in bytes (must be greater than 0).
+   * @throws IllegalArgumentException If `bufferSize == 0`.
+   */
+  PipedInputStream(ulong bufferSize) {
+    super(-1, false);
+    this.configuredCapacity = gt(bufferSize, 0, "Pipe buffer size must be greater than 0.");
+    this.pipe = null;
+  }
+
+  /**
+   * Creates a `PipedInputStream` connected to `src` with the default 8 KiB buffer.
+   *
+   * @param src Output end to connect to.
+   * @throws IllegalArgumentException If `src` is `null`.
+   * @throws IOException If `src` is already connected or closed.
+   */
+  PipedInputStream(PipedOutputStream src) {
+    this(src, DEFAULT_BUFFER_SIZE);
+  }
+
+  /**
+   * Creates a `PipedInputStream` connected to `src` with a custom buffer size.
+   *
+   * @param src Output end to connect to.
+   * @param bufferSize Internal ring-buffer size in bytes (must be greater than 0).
+   * @throws IllegalArgumentException If `src` is `null` or `bufferSize == 0`.
+   * @throws IOException If `src` is already connected or closed.
+   */
+  PipedInputStream(PipedOutputStream src, ulong bufferSize) {
+    this(bufferSize);
+    connect(src);
+  }
+
+  internal PipeBuffer attachPipe(PipeBuffer shared) {
+    if (closed) {
+      throw new IOException("Cannot connect a closed PipedInputStream");
+    }
+    if (pipe != null) {
+      throw new IOException("PipedInputStream is already connected");
+    }
+    pipe = shared;
+    return pipe;
+  }
+
+  internal ulong defaultCapacity => configuredCapacity;
+
+  /**
+   * Connects this input stream to the given `PipedOutputStream`.
+   *
+   * @param src Output end to connect.
+   * @throws IllegalArgumentException If `src` is `null`.
+   * @throws IOException If either end is already connected or closed.
+   */
+  void connect(PipedOutputStream src) {
+    not_null(src, "src");
+    src.connect(this);
+  }
+
+  @Override
+  ulong available {
+    get {
+      ensureOpen();
+      return pipe.availableBytes();
+    }
+  }
+
+  @Override
+  protected void ensureOpen() {
+    if (closed) {
+      throw new IOException("PipedInputStream is closed");
+    }
+    if (pipe == null) {
+      throw new IOException("PipedInputStream is not connected");
+    }
+  }
+
+  @Override
+  ulong read(byte* ptr, ulong offset, ulong length) {
+    ensureOpen();
+    return pipe.readBytes(ptr, offset, length);
+  }
+
+  @Override
+  ulong read(byte* ptr, ulong length) {
+    return read(ptr, 0, length);
+  }
+
+  @Override
+  ulong read(ubyte[] buffer) {
+    return read((byte*) buffer.buffer, 0, buffer.length);
+  }
+
+  @Override
+  ulong read(Slice<ubyte> buffer) {
+    return read((byte*) buffer.buffer, 0, buffer.length);
+  }
+
+  @Override
+  ubyte? readByte() {
+    ensureOpen();
+    ubyte[1] one = { 0 };
+    ulong n = pipe.readBytes((byte*) &one[0], 0, 1);
+    if (n == 0) {
+      return null;
+    }
+    return one[0];
+  }
+
+  @Override
+  void close() {
+    closed = true;
+    PipeBuffer p = pipe;
+    if (p != null) {
+      p.closeReader();
+    }
+  }
+}
+
+/**
+ * In-memory piped output stream that writes bytes into a connected
+ * `PipedInputStream`.
+ *
+ * Thread-safe, Fiber-friendly, and interruptible (throws `InterruptedException`
+ * if the writing thread or fiber is interrupted while waiting for buffer space).
+ *
+ * @see PipedInputStream
+ * @see OutputStream
+ * @since 0.1.7
+ */
+class PipedOutputStream extends OutputStream {
+  private PipeBuffer pipe;
+
+  /** Creates an unconnected `PipedOutputStream`. */
+  PipedOutputStream() {
+    super(-1, false);
+    this.pipe = null;
+  }
+
+  /**
+   * Creates a `PipedOutputStream` connected to `sink`.
+   *
+   * @param sink Input end to connect to.
+   * @throws IllegalArgumentException If `sink` is `null`.
+   * @throws IOException If `sink` is already connected or closed.
+   */
+  PipedOutputStream(PipedInputStream sink) {
+    this();
+    connect(sink);
+  }
+
+  /**
+   * Connects this output stream to the given `PipedInputStream`.
+   *
+   * @param sink Input end to connect.
+   * @throws IllegalArgumentException If `sink` is `null`.
+   * @throws IOException If either end is already connected or closed.
+   */
+  void connect(PipedInputStream sink) {
+    not_null(sink, "sink");
+    if (closed) {
+      throw new IOException("Cannot connect a closed PipedOutputStream");
+    }
+    if (pipe != null) {
+      throw new IOException("PipedOutputStream is already connected");
+    }
+    PipeBuffer shared = new PipeBuffer(sink.defaultCapacity);
+    try {
+      sink.attachPipe(shared);
+      pipe = shared;
+    } catch (IOException ex) {
+      shared.closeReader();
+      shared.closeWriter();
+      throw ex;
+    }
+  }
+
+  @Override
+  protected void ensureOpen() {
+    if (closed) {
+      throw new IOException("PipedOutputStream is closed");
+    }
+    if (pipe == null) {
+      throw new IOException("PipedOutputStream is not connected");
+    }
+  }
+
+  @Override
+  ulong write(const byte* ptr, ulong offset, ulong length) {
+    ensureOpen();
+    return pipe.writeBytes(ptr, offset, length);
+  }
+
+  @Override
+  ulong write(const byte* ptr, ulong length) {
+    return write(ptr, 0, length);
+  }
+
+  @Override
+  ulong write(ubyte[] data) {
+    return write((const byte*) data.buffer, 0, data.length);
+  }
+
+  @Override
+  ulong write(Slice<ubyte> data) {
+    return write((const byte*) data.buffer, 0, data.length);
+  }
+
+  @Override
+  ulong write(string text) {
+    return write((const byte*) text.cString(), 0, text.length);
+  }
+
+  @Override
+  void writeByte(ubyte value) {
+    ensureOpen();
+    ubyte[1] one = { value };
+    pipe.writeBytes((const byte*) &one[0], 0, 1);
+  }
+
+  @Override
+  void flush() {
+    ensureOpen();
+  }
+
+  @Override
+  void close() {
+    closed = true;
+    PipeBuffer p = pipe;
+    if (p != null) {
+      p.closeWriter();
+    }
+  }
+}

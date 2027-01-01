@@ -5,6 +5,8 @@ import mem;
 import security;
 import testing;
 
+extern long __mar_arc_live_count();
+
 void test_constant_time_and_zero() {
   ubyte[] a = { 1, 2, 3, 4 };
   ubyte[] b = { 1, 2, 3, 4 };
@@ -382,6 +384,57 @@ void test_rsa_pkcs1v15_and_pss() {
   assert_true(rsa_pss_verify(pub, HashAlgorithm.SHA384, msg, pss384));
 }
 
+
+void test_hashing_streams() {
+  long baseLive = __mar_arc_live_count();
+  {
+    string payload = "The quick brown fox jumps over the lazy dog";
+    string expectedSha256 = sha256_hex(payload);
+
+    // 1. HashingOutputStream (SHA-256 + pause/resume via enabled)
+    ByteArrayOutputStream sink = new ByteArrayOutputStream();
+    try (HashingOutputStream hout = new HashingOutputStream(sink, HashAlgorithm.SHA256, false)) {
+      hout.write("The quick ");
+      hout.enabled = false;
+      hout.write("IGNORED");
+      hout.enabled = true;
+      hout.write("brown fox jumps over the lazy do");
+      hout.writeByte((ubyte) 'g');
+      assert_equals(payload.length, hout.bytesHashed);
+      assert_equals(expectedSha256, hout.hexDigest());
+    }
+    assert_equals("The quick IGNOREDbrown fox jumps over the lazy dog", sink.toString());
+
+    // 2. HashingInputStream (SHA-256 + constant-time verify)
+    ubyte[] expectedBytes = sha256(payload.toBytes());
+    try (HashingInputStream hin = new HashingInputStream(new ByteArrayInputStream(payload.toBytes()), HashAlgorithm.SHA256)) {
+      ubyte[] out = hin.readAllBytes();
+      assert_equals(payload, string.fromBytes(out));
+      assert_equals(payload.length, hin.bytesHashed);
+      assert_true(hin.verify(expectedBytes));
+    }
+
+    // 3. Streaming HMAC-SHA256 via HashingOutputStream & HashingInputStream
+    ubyte[] key = "super-secret-key".toBytes();
+    ubyte[] expectedMac = hmac_sha256(key, payload.toBytes());
+    Hmac outMac = new Hmac(HashAlgorithm.SHA256, key);
+    ByteArrayOutputStream macSink = new ByteArrayOutputStream();
+    try (HashingOutputStream hmOut = new HashingOutputStream(macSink, outMac, false)) {
+      hmOut.write(payload);
+      assert_true(hmOut.verify(expectedMac));
+    }
+    outMac.wipe();
+
+    Hmac inMac = new Hmac(HashAlgorithm.SHA256, key);
+    try (HashingInputStream hmIn = new HashingInputStream(new ByteArrayInputStream(macSink.toByteArray()), inMac)) {
+      var _ = hmIn.readAllBytes();
+      assert_true(hmIn.verify(expectedMac));
+    }
+    inMac.wipe();
+  }
+  assert_equals(baseLive, __mar_arc_live_count());
+}
+
 int main() {
   test_constant_time_and_zero();
   test_sha_and_blake2b_vectors();
@@ -391,6 +444,7 @@ int main() {
   test_x25519_and_ed25519();
   test_p256_ecdhe_and_ecdsa();
   test_rsa_pkcs1v15_and_pss();
+  test_hashing_streams();
   stdout.println("ALL security tests passed!");
   return 0;
 }

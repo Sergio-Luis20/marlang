@@ -879,7 +879,8 @@ public final class GenericInstantiator {
             return true;
         }
         if (upperBound instanceof CompositeSemanticType bc && bc.isInterface()
-                && BuiltinTypes.satisfiesBuiltInComparableProtocol(arg, bc)) {
+                && (BuiltinTypes.satisfiesBuiltInComparableProtocol(arg, bc)
+                || BuiltinTypes.satisfiesCompanionInterface(arg, bc))) {
             return true;
         }
         if (upperBound instanceof CompositeSemanticType bc && bc.isInterface()
@@ -997,8 +998,15 @@ public final class GenericInstantiator {
                     && unifyType(opt.baseType(), inner, inferParams, inferred, resolver);
             case PointerType ptr -> actual instanceof PointerSemanticType(SemanticType pointee)
                     && unifyType(ptr.baseType(), QualifiedSemanticType.unwrap(pointee), inferParams, inferred, resolver);
-            case ArrayType arr -> actual instanceof SliceSemanticType(SemanticType elem)
-                    && unifyType(arr.baseType(), elem, inferParams, inferred, resolver);
+            case ArrayType arr -> {
+                if (arr.isRectangular()) {
+                    yield actual instanceof RectangularArraySemanticType(SemanticType elem, int rank)
+                            && rank == arr.rank()
+                            && unifyType(arr.baseType(), elem, inferParams, inferred, resolver);
+                }
+                yield actual instanceof SliceSemanticType(SemanticType elem)
+                        && unifyType(arr.baseType(), elem, inferParams, inferred, resolver);
+            }
             case ManagedReferenceType mref -> {
                 if (actual instanceof ManagedRefSemanticType(SemanticType target)) {
                     yield unifyType(mref.baseType(), target, inferParams, inferred, resolver);
@@ -1077,7 +1085,7 @@ public final class GenericInstantiator {
                 CompositeSemanticType actualComp = switch (actual) {
                     case CompositeSemanticType c -> c;
                     case ManagedRefSemanticType(SemanticType inner) when inner instanceof CompositeSemanticType c -> c;
-                    default -> null;
+                    default -> BuiltinTypes.primitiveCompanionOf(actual);
                 };
                 if (actualComp == null) {
                     yield false;
@@ -1305,9 +1313,12 @@ public final class GenericInstantiator {
                     subst.get(st.type().lexeme());
             case PointerType p -> new PointerType(substituteAstType(p.baseType(), subst));
             case ManagedReferenceType m -> new ManagedReferenceType(substituteAstType(m.baseType(), subst));
-            case ArrayType a -> a.isFixedSize()
-                    ? new ArrayType(substituteAstType(a.baseType(), subst), a.sizeToken())
-                    : new ArrayType(substituteAstType(a.baseType(), subst));
+            case ArrayType a -> new ArrayType(
+                    substituteAstType(a.baseType(), subst),
+                    a.sizeToken(),
+                    a.closeBracketToken(),
+                    a.rank()
+            );
             case ParameterizedType pt -> new ParameterizedType(
                     pt.baseType(),
                     pt.parameterTypes().stream().map(a -> substituteAstType(a, subst)).toList()

@@ -1,0 +1,920 @@
+import parent mario;
+
+// ==================== Null Streams (/dev/null) ====================
+
+/**
+ * Empty input stream that immediately reports end-of-stream (EOF) on every read.
+ *
+ * @see NullOutputStream
+ * @see InputStream
+ * @since 0.1.7
+ */
+class NullInputStream extends InputStream {
+  /** Constructs a new `NullInputStream`. */
+  NullInputStream() {
+    super(-1, false);
+  }
+
+  @Override
+  ulong available {
+    get {
+      ensureOpen();
+      return 0;
+    }
+  }
+
+  @Override
+  protected void ensureOpen() {
+    if (closed) {
+      throw new IOException("NullInputStream is closed");
+    }
+  }
+
+  @Override
+  synchronized ulong read(byte* ptr, ulong offset, ulong length) {
+    ensureOpen();
+    if (length > 0 && ptr == null) {
+      throw new IllegalArgumentException("Destination buffer pointer cannot be null");
+    }
+    return 0;
+  }
+
+  @Override
+  synchronized ubyte? readByte() {
+    ensureOpen();
+    return null;
+  }
+
+  @Override
+  synchronized void close() {
+    closed = true;
+  }
+}
+
+/**
+ * Sink output stream that silently discards all written bytes (equivalent to `/dev/null`).
+ *
+ * @see NullInputStream
+ * @see OutputStream
+ * @since 0.1.7
+ */
+class NullOutputStream extends OutputStream {
+  /** Constructs a new `NullOutputStream`. */
+  NullOutputStream() {
+    super(-1, false);
+  }
+
+  @Override
+  protected void ensureOpen() {
+    if (closed) {
+      throw new IOException("NullOutputStream is closed");
+    }
+  }
+
+  @Override
+  synchronized ulong write(const byte* ptr, ulong offset, ulong length) {
+    ensureOpen();
+    if (length > 0 && ptr == null) {
+      throw new IllegalArgumentException("Source buffer pointer cannot be null");
+    }
+    return length;
+  }
+
+  @Override
+  synchronized void writeByte(ubyte value) {
+    ensureOpen();
+  }
+
+  @Override
+  synchronized void flush() {
+    ensureOpen();
+  }
+
+  @Override
+  synchronized void close() {
+    closed = true;
+  }
+}
+
+// ==================== LimitedInputStream ====================
+
+/**
+ * Input stream wrapper that enforces an upper bound of `limit` bytes read from
+ * an underlying `InputStream`.
+ *
+ * - In **truncate mode** (`strict = false`, default): returns EOF (`0` / `null`)
+ *   once `limit` bytes have been read without touching extra bytes in the underlying stream.
+ * - In **strict mode** (`strict = true`): once `limit` bytes have been read, probes
+ *   the underlying stream and throws `IOException` if any extra byte is present
+ *   (useful for DoS protection and exact-size framing).
+ *
+ * @see InputStream
+ * @since 0.1.7
+ */
+class LimitedInputStream extends InputStream {
+  private InputStream input;
+  private ulong maxBytes;
+  private ulong readSoFar;
+  private boolean strictMode;
+  private boolean closeUnderlying;
+  private boolean verifiedEof;
+
+  /** Configured maximum number of bytes allowed to be read. */
+  ulong limit => maxBytes;
+
+  /** Total number of bytes read through this wrapper so far. */
+  ulong bytesRead => readSoFar;
+
+  /** Number of bytes remaining before reaching `limit`. */
+  ulong remaining => readSoFar < maxBytes ? maxBytes - readSoFar : 0;
+
+  /** Whether exceeding `limit` throws `IOException` instead of returning EOF. */
+  boolean isStrict => strictMode;
+
+  @Override
+  ulong available {
+    get {
+      ensureOpen();
+      ulong rem = remaining;
+      if (rem == 0) {
+        return 0;
+      }
+      ulong inner = input.available;
+      return inner < rem ? inner : rem;
+    }
+  }
+
+  /**
+   * Wraps `input` in truncate mode (`strict = false`, `closeUnderlying = true`).
+   *
+   * @param input Underlying input stream.
+   * @param limit Maximum number of bytes to expose.
+   * @throws IllegalArgumentException If `input` is `null`.
+   */
+  LimitedInputStream(InputStream input, ulong limit) {
+    this(input, limit, false, true);
+  }
+
+  /**
+   * Wraps `input` with configurable `strict` enforcement (`closeUnderlying = true`).
+   *
+   * @param input Underlying input stream.
+   * @param limit Maximum number of bytes allowed.
+   * @param strict If `true`, throws `IOException` when the underlying stream contains more than `limit` bytes.
+   * @throws IllegalArgumentException If `input` is `null`.
+   */
+  LimitedInputStream(InputStream input, ulong limit, boolean strict) {
+    this(input, limit, strict, true);
+  }
+
+  /**
+   * Wraps `input` with full configuration.
+   *
+   * @param input Underlying input stream.
+   * @param limit Maximum number of bytes allowed.
+   * @param strict If `true`, throws `IOException` when the underlying stream contains more than `limit` bytes.
+   * @param closeUnderlying Whether `close()` also closes `input`.
+   * @throws IllegalArgumentException If `input` is `null`.
+   */
+  LimitedInputStream(InputStream input, ulong limit, boolean strict, boolean closeUnderlying) {
+    super(not_null(input, "input").fileDescriptor, false);
+    this.input = input;
+    this.maxBytes = limit;
+    this.readSoFar = 0;
+    this.strictMode = strict;
+    this.closeUnderlying = closeUnderlying;
+    this.verifiedEof = false;
+  }
+
+  @Override
+  protected void ensureOpen() {
+    if (closed) {
+      throw new IOException("LimitedInputStream is closed");
+    }
+  }
+
+  private void checkStrictOverflow() {
+    if (!strictMode || verifiedEof) {
+      return;
+    }
+    ubyte? extra = input.readByte();
+    if (extra != null) {
+      throw new IOException("InputStream exceeded limit of \{maxBytes} bytes");
+    }
+    verifiedEof = true;
+  }
+
+  @Override
+  synchronized ulong read(byte* ptr, ulong offset, ulong length) {
+    ensureOpen();
+    if (length == 0) {
+      return 0;
+    }
+    if (ptr == null) {
+      throw new IllegalArgumentException("Destination buffer pointer cannot be null");
+    }
+    ulong rem = remaining;
+    if (rem == 0) {
+      checkStrictOverflow();
+      return 0;
+    }
+    ulong capped = length < rem ? length : rem;
+    ulong n = input.read(ptr, offset, capped);
+    readSoFar += n;
+    return n;
+  }
+
+  @Override
+  synchronized ubyte? readByte() {
+    ensureOpen();
+    if (remaining == 0) {
+      checkStrictOverflow();
+      return null;
+    }
+    ubyte? b = input.readByte();
+    if (b != null) {
+      readSoFar++;
+    }
+    return b;
+  }
+
+  @Override
+  synchronized void close() {
+    if (closed) {
+      return;
+    }
+    closed = true;
+    if (closeUnderlying) {
+      input.close();
+    }
+  }
+}
+
+// ==================== Counting Streams ====================
+
+/**
+ * Input stream decorator that tracks the exact number of bytes read from an
+ * underlying `InputStream`.
+ *
+ * @see CountingOutputStream
+ * @see InputStream
+ * @since 0.1.7
+ */
+class CountingInputStream extends InputStream {
+  private InputStream input;
+  private ulong count;
+  private boolean closeUnderlying;
+
+  /** Total number of bytes read since construction or the last `resetCount()`. */
+  ulong bytesRead => count;
+
+  @Override
+  ulong available {
+    get {
+      ensureOpen();
+      return input.available;
+    }
+  }
+
+  /**
+   * Wraps `input` (`closeUnderlying = true`).
+   *
+   * @param input Underlying input stream.
+   * @throws IllegalArgumentException If `input` is `null`.
+   */
+  CountingInputStream(InputStream input) {
+    this(input, true);
+  }
+
+  /**
+   * Wraps `input` with configurable close ownership.
+   *
+   * @param input Underlying input stream.
+   * @param closeUnderlying Whether `close()` also closes `input`.
+   * @throws IllegalArgumentException If `input` is `null`.
+   */
+  CountingInputStream(InputStream input, boolean closeUnderlying) {
+    super(not_null(input, "input").fileDescriptor, false);
+    this.input = input;
+    this.count = 0;
+    this.closeUnderlying = closeUnderlying;
+  }
+
+  /** Resets `bytesRead` back to `0`. */
+  synchronized void resetCount() {
+    count = 0;
+  }
+
+  @Override
+  protected void ensureOpen() {
+    if (closed) {
+      throw new IOException("CountingInputStream is closed");
+    }
+  }
+
+  @Override
+  synchronized ulong read(byte* ptr, ulong offset, ulong length) {
+    ensureOpen();
+    ulong n = input.read(ptr, offset, length);
+    count += n;
+    return n;
+  }
+
+  @Override
+  synchronized ubyte? readByte() {
+    ensureOpen();
+    ubyte? b = input.readByte();
+    if (b != null) {
+      count++;
+    }
+    return b;
+  }
+
+  @Override
+  synchronized void close() {
+    if (closed) {
+      return;
+    }
+    closed = true;
+    if (closeUnderlying) {
+      input.close();
+    }
+  }
+}
+
+/**
+ * Output stream decorator that tracks the exact number of bytes written to an
+ * underlying `OutputStream`.
+ *
+ * @see CountingInputStream
+ * @see OutputStream
+ * @since 0.1.7
+ */
+class CountingOutputStream extends OutputStream {
+  private OutputStream out;
+  private ulong count;
+  private boolean closeUnderlying;
+
+  /** Total number of bytes written since construction or the last `resetCount()`. */
+  ulong bytesWritten => count;
+
+  /**
+   * Wraps `out` (`closeUnderlying = true`).
+   *
+   * @param out Underlying output stream.
+   * @throws IllegalArgumentException If `out` is `null`.
+   */
+  CountingOutputStream(OutputStream out) {
+    this(out, true);
+  }
+
+  /**
+   * Wraps `out` with configurable close ownership.
+   *
+   * @param out Underlying output stream.
+   * @param closeUnderlying Whether `close()` also closes `out`.
+   * @throws IllegalArgumentException If `out` is `null`.
+   */
+  CountingOutputStream(OutputStream out, boolean closeUnderlying) {
+    super(not_null(out, "out").fileDescriptor, false);
+    this.out = out;
+    this.count = 0;
+    this.closeUnderlying = closeUnderlying;
+  }
+
+  /** Resets `bytesWritten` back to `0`. */
+  synchronized void resetCount() {
+    count = 0;
+  }
+
+  @Override
+  protected void ensureOpen() {
+    if (closed) {
+      throw new IOException("CountingOutputStream is closed");
+    }
+  }
+
+  @Override
+  synchronized ulong write(const byte* ptr, ulong offset, ulong length) {
+    ensureOpen();
+    ulong n = out.write(ptr, offset, length);
+    count += n;
+    return n;
+  }
+
+  @Override
+  synchronized void writeByte(ubyte value) {
+    ensureOpen();
+    out.writeByte(value);
+    count++;
+  }
+
+  @Override
+  synchronized void flush() {
+    ensureOpen();
+    out.flush();
+  }
+
+  @Override
+  synchronized void close() {
+    if (closed) {
+      return;
+    }
+    try {
+      out.flush();
+    } finally {
+      closed = true;
+      if (closeUnderlying) {
+        out.close();
+      }
+    }
+  }
+}
+
+// ==================== TeeOutputStream ====================
+
+/**
+ * Output stream that replicates every write and flush to two or more target
+ * `OutputStream` instances in order.
+ *
+ * @see OutputStream
+ * @since 0.1.7
+ */
+class TeeOutputStream extends OutputStream {
+  private OutputStream[] targets;
+  private boolean closeTargets;
+
+  /** Number of target output streams receiving writes. */
+  ulong targetCount => targets.length;
+
+  /**
+   * Creates a `TeeOutputStream` writing to `primary` and `branch` (`closeTargets = true`).
+   *
+   * @param primary First target stream.
+   * @param branch Second target stream.
+   * @throws IllegalArgumentException If either stream is `null`.
+   */
+  TeeOutputStream(OutputStream primary, OutputStream branch) {
+    this(primary, branch, true);
+  }
+
+  /**
+   * Creates a `TeeOutputStream` writing to `primary` and `branch` with configurable close behavior.
+   *
+   * @param primary First target stream.
+   * @param branch Second target stream.
+   * @param closeTargets Whether `close()` also closes every target stream.
+   * @throws IllegalArgumentException If either stream is `null`.
+   */
+  TeeOutputStream(OutputStream primary, OutputStream branch, boolean closeTargets) {
+    super(-1, false);
+    not_null(primary, "primary");
+    not_null(branch, "branch");
+    OutputStream[] arr = new OutputStream[2];
+    arr[0] = primary;
+    arr[1] = branch;
+    this.targets = arr;
+    this.closeTargets = closeTargets;
+  }
+
+  /**
+   * Creates a `TeeOutputStream` broadcasting to all streams in `targets` (`closeTargets = true`).
+   *
+   * @param targets Non-empty array of non-null target output streams.
+   * @throws IllegalArgumentException If `targets` is empty or contains `null`.
+   */
+  TeeOutputStream(OutputStream[] targets) {
+    this(targets, true);
+  }
+
+  /**
+   * Creates a `TeeOutputStream` broadcasting to all streams in `targets`.
+   *
+   * @param targets Non-empty array of non-null target output streams.
+   * @param closeTargets Whether `close()` also closes every target stream.
+   * @throws IllegalArgumentException If `targets` is empty or contains `null`.
+   */
+  TeeOutputStream(OutputStream[] targets, boolean closeTargets) {
+    super(-1, false);
+    if (targets.length == 0) {
+      throw new IllegalArgumentException("TeeOutputStream requires at least one target stream");
+    }
+    OutputStream[] copy = new OutputStream[targets.length];
+    for (ulong i = 0; i < targets.length; i++) {
+      copy[i] = not_null(targets[i], "targets[\{i}]");
+    }
+    this.targets = copy;
+    this.closeTargets = closeTargets;
+  }
+
+  @Override
+  protected void ensureOpen() {
+    if (closed) {
+      throw new IOException("TeeOutputStream is closed");
+    }
+  }
+
+  @Override
+  synchronized ulong write(const byte* ptr, ulong offset, ulong length) {
+    ensureOpen();
+    if (length == 0) {
+      return 0;
+    }
+    if (ptr == null) {
+      throw new IllegalArgumentException("Source buffer pointer cannot be null");
+    }
+    for (ulong i = 0; i < targets.length; i++) {
+      ulong n = targets[i].write(ptr, offset, length);
+      if (n != length) {
+        throw new IOException("Short write in TeeOutputStream on target \{i}");
+      }
+    }
+    return length;
+  }
+
+  @Override
+  synchronized void writeByte(ubyte value) {
+    ensureOpen();
+    for (ulong i = 0; i < targets.length; i++) {
+      targets[i].writeByte(value);
+    }
+  }
+
+  @Override
+  synchronized void flush() {
+    ensureOpen();
+    for (ulong i = 0; i < targets.length; i++) {
+      targets[i].flush();
+    }
+  }
+
+  @Override
+  synchronized void close() {
+    if (closed) {
+      return;
+    }
+    closed = true;
+    IOException firstErr = null;
+    for (ulong i = 0; i < targets.length; i++) {
+      try {
+        if (closeTargets) {
+          targets[i].close();
+        } else {
+          targets[i].flush();
+        }
+      } catch (IOException ex) {
+        if (firstErr == null) {
+          firstErr = ex;
+        }
+      }
+    }
+    if (firstErr != null) {
+      throw firstErr;
+    }
+  }
+}
+
+// ==================== SequenceInputStream ====================
+
+/**
+ * Logical concatenation of two or more `InputStream` instances read sequentially
+ * without copying their contents.
+ *
+ * Each underlying stream is read until EOF before advancing to the next one
+ * (closing completed streams when `closeUnderlying` is `true`).
+ *
+ * @see InputStream
+ * @since 0.1.7
+ */
+class SequenceInputStream extends InputStream {
+  private InputStream[] sources;
+  private ulong currentIndex;
+  private boolean closeUnderlying;
+
+  @Override
+  ulong available {
+    get {
+      ensureOpen();
+      if (currentIndex >= sources.length) {
+        return 0;
+      }
+      return sources[currentIndex].available;
+    }
+  }
+
+  /**
+   * Concatenates `first` followed by `second` (`closeUnderlying = true`).
+   *
+   * @param first First input stream.
+   * @param second Second input stream.
+   * @throws IllegalArgumentException If either stream is `null`.
+   */
+  SequenceInputStream(InputStream first, InputStream second) {
+    this(first, second, true);
+  }
+
+  /**
+   * Concatenates `first` followed by `second` with configurable close behavior.
+   *
+   * @param first First input stream.
+   * @param second Second input stream.
+   * @param closeUnderlying Whether finished/remaining streams are closed automatically.
+   * @throws IllegalArgumentException If either stream is `null`.
+   */
+  SequenceInputStream(InputStream first, InputStream second, boolean closeUnderlying) {
+    super(-1, false);
+    not_null(first, "first");
+    not_null(second, "second");
+    InputStream[] arr = new InputStream[2];
+    arr[0] = first;
+    arr[1] = second;
+    this.sources = arr;
+    this.currentIndex = 0;
+    this.closeUnderlying = closeUnderlying;
+  }
+
+  /**
+   * Concatenates all streams in `streams` in order (`closeUnderlying = true`).
+   *
+   * @param streams Array of non-null input streams (may be empty).
+   * @throws IllegalArgumentException If any element is `null`.
+   */
+  SequenceInputStream(InputStream[] streams) {
+    this(streams, true);
+  }
+
+  /**
+   * Concatenates all streams in `streams` in order.
+   *
+   * @param streams Array of non-null input streams (may be empty).
+   * @param closeUnderlying Whether finished/remaining streams are closed automatically.
+   * @throws IllegalArgumentException If any element is `null`.
+   */
+  SequenceInputStream(InputStream[] streams, boolean closeUnderlying) {
+    super(-1, false);
+    InputStream[] copy = new InputStream[streams.length];
+    for (ulong i = 0; i < streams.length; i++) {
+      copy[i] = not_null(streams[i], "streams[\{i}]");
+    }
+    this.sources = copy;
+    this.currentIndex = 0;
+    this.closeUnderlying = closeUnderlying;
+  }
+
+  @Override
+  protected void ensureOpen() {
+    if (closed) {
+      throw new IOException("SequenceInputStream is closed");
+    }
+  }
+
+  private void advanceSource() {
+    if (currentIndex < sources.length) {
+      if (closeUnderlying) {
+        sources[currentIndex].close();
+      }
+      currentIndex++;
+    }
+  }
+
+  @Override
+  synchronized ulong read(byte* ptr, ulong offset, ulong length) {
+    ensureOpen();
+    if (length == 0) {
+      return 0;
+    }
+    if (ptr == null) {
+      throw new IllegalArgumentException("Destination buffer pointer cannot be null");
+    }
+    while (currentIndex < sources.length) {
+      ulong n = sources[currentIndex].read(ptr, offset, length);
+      if (n > 0) {
+        return n;
+      }
+      advanceSource();
+    }
+    return 0;
+  }
+
+  @Override
+  synchronized ubyte? readByte() {
+    ensureOpen();
+    while (currentIndex < sources.length) {
+      ubyte? b = sources[currentIndex].readByte();
+      if (b != null) {
+        return b;
+      }
+      advanceSource();
+    }
+    return null;
+  }
+
+  @Override
+  synchronized void close() {
+    if (closed) {
+      return;
+    }
+    closed = true;
+    if (!closeUnderlying) {
+      currentIndex = sources.length;
+      return;
+    }
+    IOException firstErr = null;
+    while (currentIndex < sources.length) {
+      try {
+        sources[currentIndex].close();
+      } catch (IOException ex) {
+        if (firstErr == null) {
+          firstErr = ex;
+        }
+      }
+      currentIndex++;
+    }
+    if (firstErr != null) {
+      throw firstErr;
+    }
+  }
+}
+
+// ==================== PushbackInputStream ====================
+
+/**
+ * Input stream wrapper with an internal LIFO pushback buffer allowing previously
+ * read bytes to be returned via `unread(...)` (ideal for magic-byte sniffing,
+ * BOM detection, and lookahead parsers).
+ *
+ * @see InputStream
+ * @since 0.1.7
+ */
+class PushbackInputStream extends InputStream {
+  /** Default pushback buffer capacity in bytes. */
+  static const ulong DEFAULT_PUSHBACK_SIZE = 8;
+
+  private InputStream input;
+  private ubyte[] buf;
+  private ulong pos;
+  private boolean closeUnderlying;
+
+  /** Number of pushed-back bytes currently queued to be read next. */
+  ulong pushbackAvailable => buf.length - pos;
+
+  /** Maximum pushback buffer capacity in bytes. */
+  ulong pushbackCapacity => buf.length;
+
+  @Override
+  ulong available {
+    get {
+      ensureOpen();
+      return (buf.length - pos) + input.available;
+    }
+  }
+
+  /**
+   * Wraps `input` with the default 8-byte pushback buffer (`closeUnderlying = true`).
+   *
+   * @param input Underlying input stream.
+   * @throws IllegalArgumentException If `input` is `null`.
+   */
+  PushbackInputStream(InputStream input) {
+    this(input, DEFAULT_PUSHBACK_SIZE, true);
+  }
+
+  /**
+   * Wraps `input` with a custom pushback buffer capacity (`closeUnderlying = true`).
+   *
+   * @param input Underlying input stream.
+   * @param bufferSize Maximum number of bytes that can be unread simultaneously (must be > 0).
+   * @throws IllegalArgumentException If `input` is `null` or `bufferSize == 0`.
+   */
+  PushbackInputStream(InputStream input, ulong bufferSize) {
+    this(input, bufferSize, true);
+  }
+
+  /**
+   * Wraps `input` with custom pushback capacity and close ownership.
+   *
+   * @param input Underlying input stream.
+   * @param bufferSize Maximum number of bytes that can be unread simultaneously (must be > 0).
+   * @param closeUnderlying Whether `close()` also closes `input`.
+   * @throws IllegalArgumentException If `input` is `null` or `bufferSize == 0`.
+   */
+  PushbackInputStream(InputStream input, ulong bufferSize, boolean closeUnderlying) {
+    super(not_null(input, "input").fileDescriptor, false);
+    this.input = input;
+    this.buf = new ubyte[gt(bufferSize, 0, "Pushback buffer size must be greater than 0.")];
+    this.pos = this.buf.length;
+    this.closeUnderlying = closeUnderlying;
+  }
+
+  @Override
+  protected void ensureOpen() {
+    if (closed) {
+      throw new IOException("PushbackInputStream is closed");
+    }
+  }
+
+  /**
+   * Pushes a single byte back into the front of the stream so it is returned by the next read.
+   *
+   * @param value Byte to push back.
+   * @throws IOException If the stream is closed or the pushback buffer is full.
+   */
+  synchronized void unread(ubyte value) {
+    ensureOpen();
+    if (pos == 0) {
+      throw new IOException("Pushback buffer overflow (capacity \{buf.length})");
+    }
+    pos--;
+    buf[pos] = value;
+  }
+
+  /**
+   * Pushes `length` bytes from `ptr + offset` back into the front of the stream,
+   * preserving their original order on subsequent reads.
+   *
+   * @param ptr Pointer to source bytes.
+   * @param offset Starting byte offset.
+   * @param length Number of bytes to push back.
+   * @throws IllegalArgumentException If `ptr` is `null` and `length > 0`.
+   * @throws IOException If the stream is closed or `length` exceeds available pushback space.
+   */
+  synchronized void unread(const byte* ptr, ulong offset, ulong length) {
+    ensureOpen();
+    if (length == 0) {
+      return;
+    }
+    if (ptr == null) {
+      throw new IllegalArgumentException("Source buffer pointer cannot be null");
+    }
+    if (length > pos) {
+      throw new IOException("Pushback buffer overflow (needed \{length} bytes, free \{pos})");
+    }
+    pos -= length;
+    mem.copy((void*) (buf.buffer + pos), (const void*) (ptr + offset), length);
+  }
+
+  /**
+   * Pushes all bytes of `data` back into the front of the stream.
+   *
+   * @param data Bytes to push back.
+   * @throws IOException If the stream is closed or pushback buffer space is exceeded.
+   */
+  synchronized void unread(ubyte[] data) {
+    unread((const byte*) data.buffer, 0, data.length);
+  }
+
+  /**
+   * Pushes all bytes of `data` back into the front of the stream.
+   *
+   * @param data Slice view of bytes to push back.
+   * @throws IOException If the stream is closed or pushback buffer space is exceeded.
+   */
+  synchronized void unread(Slice<const ubyte> data) {
+    unread((const byte*) data.buffer, 0, data.length);
+  }
+
+  @Override
+  synchronized ulong read(byte* ptr, ulong offset, ulong length) {
+    ensureOpen();
+    if (length == 0) {
+      return 0;
+    }
+    if (ptr == null) {
+      throw new IllegalArgumentException("Destination buffer pointer cannot be null");
+    }
+    ulong avail = buf.length - pos;
+    if (avail > 0) {
+      ulong take = length < avail ? length : avail;
+      mem.copy((void*) (ptr + offset), (const void*) (buf.buffer + pos), take);
+      pos += take;
+      if (take == length) {
+        return take;
+      }
+      ulong more = input.read(ptr, offset + take, length - take);
+      return take + more;
+    }
+    return input.read(ptr, offset, length);
+  }
+
+  @Override
+  synchronized ubyte? readByte() {
+    ensureOpen();
+    if (pos < buf.length) {
+      ubyte b = buf[pos];
+      pos++;
+      return b;
+    }
+    return input.readByte();
+  }
+
+  @Override
+  synchronized void close() {
+    if (closed) {
+      return;
+    }
+    closed = true;
+    if (closeUnderlying) {
+      input.close();
+    }
+  }
+}

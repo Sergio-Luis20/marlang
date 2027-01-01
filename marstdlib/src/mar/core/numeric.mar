@@ -16,7 +16,7 @@ import parent core;
  * @see FloatingPoint
  * @since 0.1.2
  */
-interface Number {
+sealed interface Number permits Integer, SignedNumber {
 }
 
 /**
@@ -30,7 +30,7 @@ interface Number {
  * @see Unsigned
  * @since 0.1.2
  */
-interface Integer extends Number {
+sealed interface Integer extends Number permits Signed, Unsigned {
 }
 
 /**
@@ -42,7 +42,7 @@ interface Integer extends Number {
  * @see FloatingPoint
  * @since 0.1.2
  */
-interface SignedNumber extends Number {
+sealed interface SignedNumber extends Number permits Signed, FloatingPoint {
 }
 
 /**
@@ -53,7 +53,7 @@ interface SignedNumber extends Number {
  * @see SignedNumber
  * @since 0.1.2
  */
-interface Signed extends Integer, SignedNumber {
+sealed interface Signed extends Integer, SignedNumber permits Byte, Short, Int, Long, Cent {
 }
 
 /**
@@ -63,7 +63,7 @@ interface Signed extends Integer, SignedNumber {
  * @see Integer
  * @since 0.1.2
  */
-interface Unsigned extends Integer {
+sealed interface Unsigned extends Integer permits UByte, UShort, UInt, ULong, UCent {
 }
 
 /**
@@ -73,5 +73,5 @@ interface Unsigned extends Integer {
  * @see SignedNumber
  * @since 0.1.2
  */
-interface FloatingPoint extends SignedNumber {
+sealed interface FloatingPoint extends SignedNumber permits Half, Float, Double, Decimal {
 }

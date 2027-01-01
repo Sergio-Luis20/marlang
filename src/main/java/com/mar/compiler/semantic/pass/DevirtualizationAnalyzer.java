@@ -384,7 +384,7 @@ public final class DevirtualizationAnalyzer {
             case MemberAccessExpression m -> collectFieldWritesInExpr(m.object(), field, rhsOut, unsafeOut);
             case IndexExpression i -> {
                 collectFieldWritesInExpr(i.target(), field, rhsOut, unsafeOut);
-                collectFieldWritesInExpr(i.index(), field, rhsOut, unsafeOut);
+                for (Expression ix : i.indices()) collectFieldWritesInExpr(ix, field, rhsOut, unsafeOut);
             }
             case SliceExpression s -> {
                 collectFieldWritesInExpr(s.target(), field, rhsOut, unsafeOut);
@@ -419,7 +419,9 @@ public final class DevirtualizationAnalyzer {
             case NewObjectExpression no -> {
                 for (Expression a : no.arguments()) collectFieldWritesInExpr(a, field, rhsOut, unsafeOut);
             }
-            case NewArrayExpression na -> collectFieldWritesInExpr(na.size(), field, rhsOut, unsafeOut);
+            case NewArrayExpression na -> {
+                for (Expression d : na.dimensions()) collectFieldWritesInExpr(d, field, rhsOut, unsafeOut);
+            }
             case NewValueExpression nv -> collectFieldWritesInExpr(nv.value(), field, rhsOut, unsafeOut);
             case NewBraceExpression nb -> collectFieldWritesInExpr(nb.initializer(), field, rhsOut, unsafeOut);
             case InitializerExpression in -> {
@@ -684,7 +686,7 @@ public final class DevirtualizationAnalyzer {
             case MemberAccessExpression m -> collectLocalsAndMutationsInExpr(m.object(), localInits, mutated);
             case IndexExpression i -> {
                 collectLocalsAndMutationsInExpr(i.target(), localInits, mutated);
-                collectLocalsAndMutationsInExpr(i.index(), localInits, mutated);
+                for (Expression ix : i.indices()) collectLocalsAndMutationsInExpr(ix, localInits, mutated);
             }
             case SliceExpression s -> {
                 collectLocalsAndMutationsInExpr(s.target(), localInits, mutated);
@@ -729,7 +731,9 @@ public final class DevirtualizationAnalyzer {
             case NewObjectExpression no -> {
                 for (Expression a : no.arguments()) collectLocalsAndMutationsInExpr(a, localInits, mutated);
             }
-            case NewArrayExpression na -> collectLocalsAndMutationsInExpr(na.size(), localInits, mutated);
+            case NewArrayExpression na -> {
+                for (Expression d : na.dimensions()) collectLocalsAndMutationsInExpr(d, localInits, mutated);
+            }
             case NewValueExpression nv -> collectLocalsAndMutationsInExpr(nv.value(), localInits, mutated);
             case NewBraceExpression nb -> collectLocalsAndMutationsInExpr(nb.initializer(), localInits, mutated);
             case InitializerExpression in -> {

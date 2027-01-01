@@ -276,11 +276,17 @@ final class LlvmBuiltInCodegen {
         return switch (member.kind()) {
             case SLICE_BUFFER -> {
                 String p = fn.nextTemp("slice.buf");
-                String srcLlvm = (base.semanticType() instanceof SliceViewSemanticType)
-                        ? LlvmTypeMapper.SLICE_VIEW_LLVM_TYPE
-                        : LlvmTypeMapper.SLICE_LLVM_TYPE;
+                String srcLlvm = (base.semanticType() instanceof RectangularArraySemanticType)
+                        ? LlvmTypeMapper.map(base.semanticType())
+                        : ((base.semanticType() instanceof SliceViewSemanticType)
+                           ? LlvmTypeMapper.SLICE_VIEW_LLVM_TYPE
+                           : LlvmTypeMapper.SLICE_LLVM_TYPE);
                 fn.emit(p + " = extractvalue " + srcLlvm + " " + base.operand() + ", 0");
                 yield new LlvmValue("ptr", p, member.type());
+            }
+            case RECT_RANK -> {
+                RectangularArraySemanticType rect = (RectangularArraySemanticType) base.semanticType();
+                yield new LlvmValue("i64", Integer.toString(rect.rank()), PrimitiveType.ULONG);
             }
             case STRING_BUFFER -> {
                 runtime.requireStrCString();
@@ -289,15 +295,7 @@ final class LlvmBuiltInCodegen {
                 yield new LlvmValue("ptr", p, member.type());
             }
             case SLICE_LENGTH, STRING_LENGTH -> {
-                if (base.semanticType() instanceof FixedArraySemanticType fa) {
-                    yield new LlvmValue("i64", Long.toString(fa.length()), PrimitiveType.ULONG);
-                }
-                String srcLlvm = (base.semanticType() instanceof SliceViewSemanticType)
-                        ? LlvmTypeMapper.SLICE_VIEW_LLVM_TYPE
-                        : LlvmTypeMapper.SLICE_LLVM_TYPE;
-                String len = fn.nextTemp("len");
-                fn.emit(len + " = extractvalue " + srcLlvm + " " + base.operand() + ", 1");
-                yield new LlvmValue("i64", len, PrimitiveType.ULONG);
+                yield new LlvmValue("i64", extractLengthOperand(base, fn), PrimitiveType.ULONG);
             }
             default -> throw new IllegalStateException("Unexpected field MemberKind: " + member.kind());
         };
@@ -354,6 +352,9 @@ final class LlvmBuiltInCodegen {
             CodegenContext ctx
     ) {
         FunctionBuilder fn = ctx.fn();
+        if (recv.semanticType() == DynamicValueType.INSTANCE && kind.name().startsWith("DUMMY_")) {
+            recv = cg.dummyGen.emitUnboxDynValToNonNullDummy(recv, fn);
+        }
         return switch (kind) {
             case STRING_C_STRING -> {
                 runtime.requireStrCString();
@@ -393,17 +394,8 @@ final class LlvmBuiltInCodegen {
                 LlvmValue arg = cg.opGen.convertValue(cg.eval(arguments.getFirst(), ctx), recv.semanticType(), fn);
                 yield emitCompareTo(recv, arg, fn);
             }
-            case SLICE_SIZE -> {
-                if (recv.semanticType() instanceof FixedArraySemanticType fa) {
-                    yield new LlvmValue("i64", Long.toString(fa.length()), PrimitiveType.ULONG);
-                }
-                String srcLlvm = (recv.semanticType() instanceof SliceViewSemanticType)
-                        ? LlvmTypeMapper.SLICE_VIEW_LLVM_TYPE
-                        : LlvmTypeMapper.SLICE_LLVM_TYPE;
-                String len = fn.nextTemp("len");
-                fn.emit(len + " = extractvalue " + srcLlvm + " " + recv.operand() + ", 1");
-                yield new LlvmValue("i64", len, PrimitiveType.ULONG);
-            }
+            case SLICE_SIZE -> new LlvmValue("i64", extractLengthOperand(recv, fn), PrimitiveType.ULONG);
+            case RECT_DIM -> emitRectDimMethod(recv, arguments, ctx.inUnsafe || model.isUnchecked(call), ctx);
             case SLICE_CLONE -> emitSliceClone(recv, fn);
             case SLICE_TO_ARRAY -> emitSliceToArray(recv, fn);
             case SLICE_GET -> emitArrayGetMethod(recv, arguments, ctx.inUnsafe || model.isUnchecked(call), ctx);
@@ -561,9 +553,22 @@ final class LlvmBuiltInCodegen {
         };
     }
 
-    private String extractLengthOperand(LlvmValue recv, FunctionBuilder fn) {
+    String extractLengthOperand(LlvmValue recv, FunctionBuilder fn) {
         if (recv.semanticType() instanceof FixedArraySemanticType fa) {
             return Long.toString(fa.length());
+        }
+        if (recv.semanticType() instanceof RectangularArraySemanticType rect) {
+            String rLlvm = LlvmTypeMapper.map(rect);
+            String acc = fn.nextTemp("rlen0");
+            fn.emit(acc + " = extractvalue " + rLlvm + " " + recv.operand() + ", 1, 0");
+            for (int d = 1; d < rect.rank(); d++) {
+                String dk = fn.nextTemp("rlen" + d);
+                String prod = fn.nextTemp("rprod" + d);
+                fn.emit(dk + " = extractvalue " + rLlvm + " " + recv.operand() + ", 1, " + d);
+                fn.emit(prod + " = mul i64 " + acc + ", " + dk);
+                acc = prod;
+            }
+            return acc;
         }
         String srcLlvm = (recv.semanticType() instanceof SliceViewSemanticType)
                 ? LlvmTypeMapper.SLICE_VIEW_LLVM_TYPE
@@ -571,6 +576,33 @@ final class LlvmBuiltInCodegen {
         String len = fn.nextTemp("len");
         fn.emit(len + " = extractvalue " + srcLlvm + " " + recv.operand() + ", 1");
         return len;
+    }
+
+    private LlvmValue emitRectDimMethod(LlvmValue recv, List<Expression> arguments, boolean unchecked, CodegenContext ctx) {
+        FunctionBuilder fn = ctx.fn();
+        RectangularArraySemanticType rect = (RectangularArraySemanticType) recv.semanticType();
+        String rLlvm = LlvmTypeMapper.map(rect);
+        LlvmValue axis = cg.opGen.convertValue(cg.eval(arguments.getFirst(), ctx), PrimitiveType.ULONG, fn);
+        if (!unchecked) {
+            String oob = fn.nextTemp("rdim.oob");
+            String oobLbl = fn.nextLabel("rdim.trap");
+            String okLbl = fn.nextLabel("rdim.ok");
+            fn.emit(oob + " = icmp uge i64 " + axis.operand() + ", " + rect.rank());
+            fn.emitTerminator("br i1 " + oob + ", label %" + oobLbl + ", label %" + okLbl);
+            fn.startBlock(oobLbl);
+            runtime.emitThrowBuiltin(BuiltinTypes.INDEX_OUT_OF_BOUNDS_EXCEPTION, "Rectangular array axis index out of bounds", fn);
+            fn.startBlock(okLbl);
+        }
+        String dimsVal = fn.nextTemp("rdim.arr");
+        String dimsArrTy = "[" + rect.rank() + " x i64]";
+        String dimsSlot = fn.emitEntryAlloca(dimsArrTy, "rdim.slot");
+        fn.emit(dimsVal + " = extractvalue " + rLlvm + " " + recv.operand() + ", 1");
+        fn.emit("store " + dimsArrTy + " " + dimsVal + ", ptr " + dimsSlot);
+        String ep = fn.nextTemp("rdim.ep");
+        String res = fn.nextTemp("rdim.val");
+        fn.emit(ep + " = getelementptr i64, ptr " + dimsSlot + ", i64 " + axis.operand());
+        fn.emit(res + " = load i64, ptr " + ep);
+        return new LlvmValue("i64", res, PrimitiveType.ULONG);
     }
 
     private LlvmValue emitSliceToArray(LlvmValue recv, FunctionBuilder fn) {
@@ -581,6 +613,11 @@ final class LlvmBuiltInCodegen {
             elemType = elementType;
             srcBuf = cg.spillToTempSlot(recv, fn);
             len = Long.toString(length);
+        } else if (recv.semanticType() instanceof RectangularArraySemanticType rect) {
+            elemType = rect.elementType();
+            srcBuf = fn.nextTemp("ta.rbuf");
+            fn.emit(srcBuf + " = extractvalue " + LlvmTypeMapper.map(rect) + " " + recv.operand() + ", 0");
+            len = extractLengthOperand(recv, fn);
         } else if (recv.semanticType() instanceof SliceViewSemanticType(SemanticType elementType)) {
             elemType = elementType;
             srcBuf = fn.nextTemp("ta.buf");
@@ -608,6 +645,19 @@ final class LlvmBuiltInCodegen {
                 cg.arcGen.emitRetainValue(recv, fn);
             }
             return recv;
+        }
+        if (recv.semanticType() instanceof RectangularArraySemanticType rect) {
+            String rLlvm = LlvmTypeMapper.map(rect);
+            LlvmValue flatCopy = emitSliceToArray(recv, fn);
+            String newBuf = fn.nextTemp("rc.buf");
+            String origDims = fn.nextTemp("rc.dims");
+            String r0 = fn.nextTemp("rc.v0");
+            String r1 = fn.nextTemp("rc.v1");
+            fn.emit(newBuf + " = extractvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + flatCopy.operand() + ", 0");
+            fn.emit(origDims + " = extractvalue " + rLlvm + " " + recv.operand() + ", 1");
+            fn.emit(r0 + " = insertvalue " + rLlvm + " undef, ptr " + newBuf + ", 0");
+            fn.emit(r1 + " = insertvalue " + rLlvm + " " + r0 + ", [" + rect.rank() + " x i64] " + origDims + ", 1");
+            return new LlvmValue(rLlvm, r1, rect);
         }
         if (recv.semanticType() instanceof SliceViewSemanticType sv) {
             // Slice<T>.clone() returns a fresh independent Slice<T> owning its own new ARC buffer
@@ -1036,6 +1086,22 @@ final class LlvmBuiltInCodegen {
                 return new LlvmValue("i64", emitMix64(raw64, fn), PrimitiveType.LONG);
             }
         }
+        if (type instanceof RectangularArraySemanticType rect) {
+            String rLlvm = LlvmTypeMapper.map(rect);
+            String p = fn.nextTemp("rp");
+            String pi = fn.nextTemp("rpi");
+            fn.emit(p + " = extractvalue " + rLlvm + " " + val.operand() + ", 0");
+            fn.emit(pi + " = ptrtoint ptr " + p + " to i64");
+            String acc = emitMix64(pi, fn);
+            for (int d = 0; d < rect.rank(); d++) {
+                String dk = fn.nextTemp("rd" + d);
+                String next = fn.nextTemp("rhm" + d);
+                fn.emit(dk + " = extractvalue " + rLlvm + " " + val.operand() + ", 1, " + d);
+                fn.emit(next + " = xor i64 " + acc + ", " + emitMix64(dk, fn));
+                acc = next;
+            }
+            return new LlvmValue("i64", acc, PrimitiveType.LONG);
+        }
         if (type instanceof SliceSemanticType || type instanceof SliceViewSemanticType) {
             String srcLlvm = (type instanceof SliceViewSemanticType)
                     ? LlvmTypeMapper.SLICE_VIEW_LLVM_TYPE
@@ -1372,6 +1438,18 @@ final class LlvmBuiltInCodegen {
                 fn.emit(res + " = call " + LlvmTypeMapper.SLICE_LLVM_TYPE + " @" + LlvmRuntimeEmitter.F64_TO_STR_FN + "(double " + d.operand() + ")");
                 return new LlvmValue(LlvmTypeMapper.SLICE_LLVM_TYPE, res, StringSemanticType.INSTANCE);
             }
+        }
+        if (type instanceof RectangularArraySemanticType rect) {
+            runtime.requireSliceToStr();
+            String rLlvm = LlvmTypeMapper.map(rect);
+            String bp = fn.nextTemp("rt.p");
+            fn.emit(bp + " = extractvalue " + rLlvm + " " + val.operand() + ", 0");
+            String bl = extractLengthOperand(val, fn);
+            String sl = LlvmRuntimeEmitter.packSlice(fn, bp, bl, "rt.sl");
+            String res = fn.nextTemp("rtstr");
+            fn.emit(res + " = call " + LlvmTypeMapper.SLICE_LLVM_TYPE + " @" + LlvmRuntimeEmitter.SLICE_TO_STR_FN
+                    + "(" + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + sl + ")");
+            return new LlvmValue(LlvmTypeMapper.SLICE_LLVM_TYPE, res, StringSemanticType.INSTANCE);
         }
         if (type instanceof SliceSemanticType) {
             runtime.requireSliceToStr();

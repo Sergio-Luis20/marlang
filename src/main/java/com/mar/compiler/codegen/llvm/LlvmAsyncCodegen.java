@@ -1588,7 +1588,7 @@ final class LlvmAsyncCodegen {
             case MemberAccessExpression m -> collectExprLocals(m.object(), locals, twrResources);
             case IndexExpression i -> {
                 collectExprLocals(i.target(), locals, twrResources);
-                collectExprLocals(i.index(), locals, twrResources);
+                for (Expression ix : i.indices()) collectExprLocals(ix, locals, twrResources);
             }
             case SliceExpression s -> {
                 collectExprLocals(s.target(), locals, twrResources);
@@ -1612,7 +1612,9 @@ final class LlvmAsyncCodegen {
             case NewObjectExpression no -> {
                 for (Expression a : no.arguments()) collectExprLocals(a, locals, twrResources);
             }
-            case NewArrayExpression na -> collectExprLocals(na.size(), locals, twrResources);
+            case NewArrayExpression na -> {
+                for (Expression d : na.dimensions()) collectExprLocals(d, locals, twrResources);
+            }
             case NewValueExpression nv -> collectExprLocals(nv.value(), locals, twrResources);
             case NewBraceExpression nb -> collectExprLocals(nb.initializer(), locals, twrResources);
             case InitializerExpression in -> {
@@ -1641,7 +1643,7 @@ final class LlvmAsyncCodegen {
             case TernaryExpression t -> containsAwait(t.condition()) || containsAwait(t.thenBranch()) || containsAwait(t.elseBranch());
             case CallExpression c -> containsAwait(c.callee()) || c.arguments().stream().anyMatch(LlvmAsyncCodegen::containsAwait);
             case MemberAccessExpression m -> containsAwait(m.object());
-            case IndexExpression i -> containsAwait(i.target()) || containsAwait(i.index());
+            case IndexExpression i -> containsAwait(i.target()) || i.indices().stream().anyMatch(LlvmAsyncCodegen::containsAwait);
             case SliceExpression s -> containsAwait(s.target()) || containsAwait(s.start()) || containsAwait(s.end());
             case CastExpression c -> containsAwait(c.expression());
             case NullAssertionExpression n -> containsAwait(n.expression());
@@ -1650,7 +1652,7 @@ final class LlvmAsyncCodegen {
             case AsBindingExpression ab -> containsAwait(ab.expression());
             case HasCheckExpression hc -> containsAwait(hc.expression());
             case NewObjectExpression no -> no.arguments().stream().anyMatch(LlvmAsyncCodegen::containsAwait);
-            case NewArrayExpression na -> containsAwait(na.size());
+            case NewArrayExpression na -> na.dimensions().stream().anyMatch(LlvmAsyncCodegen::containsAwait);
             case NewValueExpression nv -> containsAwait(nv.value());
             case NewBraceExpression nb -> containsAwait(nb.initializer());
             case InitializerExpression in -> in.fields().stream().anyMatch(f -> containsAwait(f.value()));

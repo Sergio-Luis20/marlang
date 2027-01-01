@@ -316,6 +316,11 @@ final class SemanticMemberResolver {
             return resolveDynamicDummyMemberAccess(expr, dummyType, memberName, autoDeref, context);
         }
 
+        // Caso 1.6: encadeamento dinâmico direto em DynamicValue (ex.: d.nested.field, d.nested?.field, d.items.length, d.nested.has("k")).
+        if (baseType == DynamicValueType.INSTANCE) {
+            return resolveDynamicValueMemberAccess(expr, memberName, autoDeref, context);
+        }
+
         // Caso 1.75: binding nomeado de constraint genérica 'has' / 'has set' (ex.: <T has Vec2 vec> -> t.vec), ignorado quando '.this.'.
         if (!expr.directThis() && baseType instanceof CompositeSemanticType compBase) {
             Optional<SemanticModel.GenericHasBinding> ghbOpt = sa.resolveGenericHasBinding(compBase, memberName);
@@ -838,6 +843,114 @@ final class SemanticMemberResolver {
         return DynamicValueType.INSTANCE;
     }
 
+
+    private SemanticType resolveDynamicValueMemberAccess(
+            MemberAccessExpression expr,
+            String memberName,
+            boolean autoDeref,
+            AnalysisContext context
+    ) {
+        if (!context.isWriteOnlyTarget()) {
+            ResolvedMember refl = switch (memberName) {
+                case "fieldCount" -> new ResolvedMember(MemberKind.DUMMY_FIELD_COUNT, "fieldCount", PrimitiveType.ULONG, false, true, autoDeref);
+                case "fields" -> new ResolvedMember(MemberKind.DUMMY_FIELDS, "fields", TypeCompatibility.STRING_SLICE_TYPE, false, true, autoDeref);
+                case "hasField" -> new ResolvedMember(
+                        MemberKind.DUMMY_HAS, "hasField",
+                        new FunctionSemanticType(PrimitiveType.BOOLEAN, List.of(StringSemanticType.INSTANCE)),
+                        true, true, autoDeref
+                );
+                case "get" -> new ResolvedMember(
+                        MemberKind.DUMMY_GET, "get",
+                        new FunctionSemanticType(DynamicValueType.INSTANCE, List.of(StringSemanticType.INSTANCE)),
+                        true, true, autoDeref
+                );
+                case "typeOf" -> new ResolvedMember(
+                        MemberKind.DUMMY_TYPE_OF, "typeOf",
+                        new FunctionSemanticType(StringSemanticType.INSTANCE, List.of(StringSemanticType.INSTANCE)),
+                        true, true, autoDeref
+                );
+                case "isDynamic" -> new ResolvedMember(
+                        MemberKind.DUMMY_IS_DYNAMIC, "isDynamic",
+                        new FunctionSemanticType(PrimitiveType.BOOLEAN, List.of()),
+                        true, true, autoDeref
+                );
+                case "toDynamic" -> new ResolvedMember(
+                        MemberKind.DUMMY_TO_DYNAMIC, "toDynamic",
+                        new FunctionSemanticType(DummySemanticType.INSTANCE, List.of()),
+                        true, true, autoDeref
+                );
+                case "dynamicCopy" -> new ResolvedMember(
+                        MemberKind.DUMMY_DYNAMIC_COPY, "dynamicCopy",
+                        new FunctionSemanticType(DummySemanticType.INSTANCE, List.of()),
+                        true, true, autoDeref
+                );
+                case "set" -> new ResolvedMember(
+                        MemberKind.DUMMY_SET, "set",
+                        new FunctionSemanticType(PrimitiveType.BOOLEAN, List.of(StringSemanticType.INSTANCE, DynamicValueType.INSTANCE)),
+                        true, true, autoDeref
+                );
+                case "forceSet" -> new ResolvedMember(
+                        MemberKind.DUMMY_FORCE_SET, "forceSet",
+                        new FunctionSemanticType(PrimitiveType.VOID, List.of(StringSemanticType.INSTANCE, DynamicValueType.INSTANCE)),
+                        true, true, autoDeref
+                );
+                case "setIfAbsent" -> new ResolvedMember(
+                        MemberKind.DUMMY_SET_IF_ABSENT, "setIfAbsent",
+                        new FunctionSemanticType(PrimitiveType.BOOLEAN, List.of(StringSemanticType.INSTANCE, DynamicValueType.INSTANCE)),
+                        true, true, autoDeref
+                );
+                case "remove" -> new ResolvedMember(
+                        MemberKind.DUMMY_REMOVE, "remove",
+                        new FunctionSemanticType(PrimitiveType.BOOLEAN, List.of(StringSemanticType.INSTANCE)),
+                        true, true, autoDeref
+                );
+                case "clear" -> new ResolvedMember(
+                        MemberKind.DUMMY_CLEAR, "clear",
+                        new FunctionSemanticType(PrimitiveType.VOID, List.of()),
+                        true, true, autoDeref
+                );
+                case "clone" -> new ResolvedMember(
+                        MemberKind.DUMMY_CLONE, "clone",
+                        new FunctionSemanticType(DummySemanticType.INSTANCE, List.of()),
+                        true, true, autoDeref
+                );
+                case "toString" -> new ResolvedMember(
+                        MemberKind.BUILTIN_TO_STRING, "toString",
+                        new FunctionSemanticType(StringSemanticType.INSTANCE, List.of()),
+                        true, true, autoDeref
+                );
+                case "hashCode" -> new ResolvedMember(
+                        MemberKind.BUILTIN_HASH_CODE, "hashCode",
+                        new FunctionSemanticType(PrimitiveType.LONG, List.of()),
+                        true, true, autoDeref
+                );
+                case "equals" -> new ResolvedMember(
+                        MemberKind.BUILTIN_EQUALS, "equals",
+                        new FunctionSemanticType(PrimitiveType.BOOLEAN, List.of(DynamicValueType.INSTANCE)),
+                        true, true, autoDeref
+                );
+                default -> null;
+            };
+            if (refl != null) {
+                if (refl.isMethod()) {
+                    if (context.isExpectingCallee()) {
+                        model.recordMember(expr, refl);
+                        return refl.type();
+                    }
+                } else {
+                    SemanticType resultType = expr.safe() ? safeWrapType(refl.type()) : refl.type();
+                    model.recordMember(expr, refl);
+                    return resultType;
+                }
+            }
+        }
+        ResolvedMember dynField = new ResolvedMember(
+                MemberKind.DUMMY_DYNAMIC_FIELD, memberName, DynamicValueType.INSTANCE, false, false, autoDeref
+        );
+        model.recordMember(expr, dynField);
+        return DynamicValueType.INSTANCE;
+    }
+
     private SemanticType resolvePrimitiveStaticMemberAccess(
             MemberAccessExpression expr,
             IdentifierExpression typeId,
@@ -1292,7 +1405,44 @@ final class SemanticMemberResolver {
     ResolvedMember resolveBuiltInMember(SemanticType baseType, String memberName, boolean autoDeref) {
         ResolvedMember specific = null;
 
-        if (baseType instanceof SliceSemanticType(SemanticType elementType)) {
+        if (baseType instanceof RectangularArraySemanticType(SemanticType elementType, int _)) {
+            specific = switch (memberName) {
+                case "buffer" -> new ResolvedMember(
+                        MemberKind.SLICE_BUFFER, "buffer", new PointerSemanticType(elementType), false, true, autoDeref
+                );
+                case "length" -> new ResolvedMember(
+                        MemberKind.SLICE_LENGTH, "length", PrimitiveType.ULONG, false, true, autoDeref
+                );
+                case "rank" -> new ResolvedMember(
+                        MemberKind.RECT_RANK, "rank", PrimitiveType.ULONG, false, true, autoDeref
+                );
+                case "size" -> new ResolvedMember(
+                        MemberKind.SLICE_SIZE, "size",
+                        new FunctionSemanticType(PrimitiveType.ULONG, List.of()), true, true, autoDeref
+                );
+                case "intLength" -> new ResolvedMember(
+                        MemberKind.LENGTH_INT, "intLength",
+                        new FunctionSemanticType(PrimitiveType.INT, List.of()), true, true, autoDeref
+                );
+                case "uintLength" -> new ResolvedMember(
+                        MemberKind.LENGTH_UINT, "uintLength",
+                        new FunctionSemanticType(PrimitiveType.UINT, List.of()), true, true, autoDeref
+                );
+                case "dim" -> new ResolvedMember(
+                        MemberKind.RECT_DIM, "dim",
+                        new FunctionSemanticType(PrimitiveType.ULONG, List.of(PrimitiveType.ULONG)), true, true, autoDeref
+                );
+                case "clone" -> new ResolvedMember(
+                        MemberKind.SLICE_CLONE, "clone",
+                        new FunctionSemanticType(baseType, List.of()), true, true, autoDeref
+                );
+                case "toArray" -> new ResolvedMember(
+                        MemberKind.SLICE_TO_ARRAY, "toArray",
+                        new FunctionSemanticType(new SliceSemanticType(elementType), List.of()), true, true, autoDeref
+                );
+                default -> null;
+            };
+        } else if (baseType instanceof SliceSemanticType(SemanticType elementType)) {
             specific = switch (memberName) {
                 case "buffer" -> new ResolvedMember(
                         MemberKind.SLICE_BUFFER, "buffer", new PointerSemanticType(elementType), false, true, autoDeref

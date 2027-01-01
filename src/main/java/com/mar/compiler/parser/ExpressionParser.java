@@ -493,6 +493,14 @@ public class ExpressionParser {
                         Expression end = tokens.check(TokenType.CLOSE_BRACKET) ? null : parseExpression();
                         Token bracket = tokens.consume(TokenType.CLOSE_BRACKET, "Expected ']' after slice range.");
                         expr = new SliceExpression(expr, first, dotDot, end, bracket);
+                    } else if (tokens.match(TokenType.COMMA)) {
+                        List<Expression> indices = new ArrayList<>();
+                        indices.add(first);
+                        do {
+                            indices.add(parseExpression());
+                        } while (tokens.match(TokenType.COMMA));
+                        Token bracket = tokens.consume(TokenType.CLOSE_BRACKET, "Expected ']' after index expressions.");
+                        expr = new IndexExpression(expr, indices, bracket);
                     } else {
                         Token bracket = tokens.consume(TokenType.CLOSE_BRACKET, "Expected ']' after index expression.");
                         expr = new IndexExpression(expr, first, bracket);
@@ -780,9 +788,12 @@ public class ExpressionParser {
         }
 
         if (tokens.match(TokenType.OPEN_BRACKET)) {
-            Expression size = parseExpression();
+            List<Expression> dims = new ArrayList<>();
+            do {
+                dims.add(parseExpression());
+            } while (tokens.match(TokenType.COMMA));
             Token closeBracket = tokens.consume(TokenType.CLOSE_BRACKET, "Expected ']' after array size.");
-            return new NewArrayExpression(keyword, targetType, size, closeBracket);
+            return new NewArrayExpression(keyword, targetType, dims, closeBracket);
         }
 
         tokens.consume(TokenType.OPEN_PAREN, "Expected '(', '[', or '{' after type in 'new' expression.");

@@ -68,6 +68,8 @@ public final class TargetLayout {
                     OptionalLong.of(ref.target() instanceof FunctionSemanticType ? pointerSizeBytes * 2L : pointerSizeBytes);
             case SliceSemanticType _ ->
                     OptionalLong.of(pointerSizeBytes + 8L);
+            case RectangularArraySemanticType rect ->
+                    OptionalLong.of(pointerSizeBytes + 8L * rect.rank());
             case SliceViewSemanticType _ ->
                     OptionalLong.of(pointerSizeBytes * 2L + 8L);
             case FixedArraySemanticType fa -> {
@@ -113,7 +115,7 @@ public final class TargetLayout {
             case PrimitiveType p -> p.isVoid() ? OptionalLong.empty() : OptionalLong.of(p.alignBytes());
             case PointerSemanticType _, ManagedRefSemanticType _, FunctionSemanticType _ ->
                     OptionalLong.of(pointerAlignBytes);
-            case SliceSemanticType _, SliceViewSemanticType _ ->
+            case SliceSemanticType _, SliceViewSemanticType _, RectangularArraySemanticType _ ->
                     OptionalLong.of(Math.max(pointerAlignBytes, 8L));
             case FixedArraySemanticType fa -> alignOf(fa.elementType());
             case StringSemanticType _ ->

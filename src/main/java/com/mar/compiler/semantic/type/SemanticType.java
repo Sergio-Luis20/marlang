@@ -9,6 +9,7 @@ public sealed interface SemanticType permits
         PointerSemanticType,
         ManagedRefSemanticType,
         SliceSemanticType,
+        RectangularArraySemanticType,
         SliceViewSemanticType,
         FixedArraySemanticType,
         FunctionSemanticType,

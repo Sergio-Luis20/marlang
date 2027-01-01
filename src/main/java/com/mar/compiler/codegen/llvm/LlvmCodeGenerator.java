@@ -176,8 +176,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         return currentlyUnsafe;
     }
 
-    private final Set<CompositeSemanticType> locallyEmittedSpecializedTypes =
-            Collections.newSetFromMap(new IdentityHashMap<>());
+    private final Set<CompositeSemanticType> locallyEmittedSpecializedTypes = new HashSet<>();
 
     private final Set<FunctionSymbol> locallyEmittedSpecializedFunctions =
             Collections.newSetFromMap(new IdentityHashMap<>());
@@ -269,7 +268,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
     boolean isDefinedInThisModule(CompositeSemanticType type) {
         return type.ownerModule().equals(model.moduleId())
                 || locallyEmittedSpecializedTypes.contains(type)
-                || (type.isBuiltin() && !type.isGenericSpecialization());
+                || (type.isBuiltin() && BuiltinTypes.declarationAstOf(type).isPresent());
     }
 
     boolean isLinkonceType(CompositeSemanticType owner) {
@@ -364,7 +363,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         this.emittedThunks = new HashSet<>();
         this.emittedComdats = new HashSet<>();
         this.neededBuiltins = new LinkedHashSet<>();
-        this.emittedBuiltins = Collections.newSetFromMap(new IdentityHashMap<>());
+        this.emittedBuiltins = new HashSet<>();
         this.neededBuiltinFunctions = new LinkedHashSet<>();
         this.emittedBuiltinFunctions = Collections.newSetFromMap(new IdentityHashMap<>());
         this.emittedTypeNames = new HashSet<>();
@@ -613,6 +612,8 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             emitTypeDefinitionIfNeeded(comp, emittedTypeNames);
         } else if (u instanceof OptionalSemanticType(SemanticType inner)) {
             ensureTypeDefinitionsFor(inner);
+        } else if (u instanceof RectangularArraySemanticType(SemanticType elem, int _)) {
+            ensureTypeDefinitionsFor(elem);
         } else if (u instanceof SliceSemanticType(SemanticType elem)) {
             ensureTypeDefinitionsFor(elem);
         } else if (u instanceof SliceViewSemanticType(SemanticType elem)) {
@@ -1609,7 +1610,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             SemanticType hiddenArcType = null;
 
             switch (plan.kind()) {
-                case SLICE, SLICE_VIEW, FIXED_ARRAY -> {
+                case SLICE, SLICE_VIEW, FIXED_ARRAY, RECT_ARRAY -> {
                     String basePtrSlot = allocForEachHiddenSlot("ptr", null, "fe.base", ctx);
                     String lenSlot = allocForEachHiddenSlot("i64", null, "fe.len", ctx);
                     String idxSlot = allocForEachHiddenSlot("i64", null, "fe.idx", ctx);
@@ -1659,9 +1660,14 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
                         if (fn.isTerminated()) return;
                         emitStore(seqLlvm, seqVal.operand(), hiddenArcSlot, false, fn);
                         String bPtr = fn.nextTemp("fe.bp");
-                        String bLen = fn.nextTemp("fe.ln");
                         fn.emit(bPtr + " = extractvalue " + seqLlvm + " " + seqVal.operand() + ", 0");
-                        fn.emit(bLen + " = extractvalue " + seqLlvm + " " + seqVal.operand() + ", 1");
+                        String bLen;
+                        if (plan.kind() == SemanticModel.ForEachKind.RECT_ARRAY) {
+                            bLen = builtInGen.extractLengthOperand(seqVal, fn);
+                        } else {
+                            bLen = fn.nextTemp("fe.ln");
+                            fn.emit(bLen + " = extractvalue " + seqLlvm + " " + seqVal.operand() + ", 1");
+                        }
                         fn.emit("store ptr " + bPtr + ", ptr " + basePtrSlot);
                         fn.emit("store i64 " + bLen + ", ptr " + lenSlot);
                     }
@@ -2756,6 +2762,11 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             return emitIndexProtocolAssignment(expr, idxExpr, model.getIndexProtocolPlan(idxExpr).orElseThrow(), ctx);
         }
 
+        if (expr.target() instanceof IndexExpression idxExpr
+                && QualifiedSemanticType.unwrap(exprType(idxExpr.target())) == DynamicValueType.INSTANCE) {
+            return dummyGen.emitDynamicValueIndexAssignment(expr, idxExpr, ctx);
+        }
+
         String addr = emitLValueAddress(expr.target(), ctx);
         boolean unal = isPackedLValue(expr.target());
         boolean isWeakTarget = isWeakLValue(expr.target());
@@ -3020,6 +3031,19 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         if (member.kind() == MemberKind.DUMMY_DYNAMIC_FIELD) {
             runtime.requireDummyRuntime();
             LlvmValue obj = eval(expr.object(), ctx);
+            if (obj.semanticType() == DynamicValueType.INSTANCE) {
+                return dummyGen.emitDynamicValueFieldRead(obj, member.name(), expr.safe(), fn);
+            }
+            if (expr.safe()) {
+                return emitSafeNullGuard(obj, DynamicValueType.INSTANCE, "safe.dget", fn, () -> {
+                    LlvmValue recv = builtInGen.autoDerefIfNeeded(obj, member, fn);
+                    LlvmValue keyStr = LlvmRuntimeEmitter.buildConstantStringValue(module.internString(member.name()), fn);
+                    String res = fn.nextTemp("dget");
+                    fn.emit(res + " = call " + LlvmTypeMapper.DYN_VAL_LLVM_TYPE + " @" + LlvmRuntimeEmitter.DUMMY_GET_FN
+                            + "(ptr " + recv.operand() + ", " + keyStr.typed() + ")");
+                    return arcGen.trackOwnedTemp(new LlvmValue(LlvmTypeMapper.DYN_VAL_LLVM_TYPE, res, DynamicValueType.INSTANCE), fn);
+                });
+            }
             LlvmValue recv = builtInGen.autoDerefIfNeeded(obj, member, fn);
             LlvmValue keyStr = LlvmRuntimeEmitter.buildConstantStringValue(module.internString(member.name()), fn);
             String res = fn.nextTemp("dget");
@@ -3031,7 +3055,9 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         if (member.kind() == MemberKind.DUMMY_FIELD_COUNT) {
             runtime.requireDummyRuntime();
             LlvmValue obj = eval(expr.object(), ctx);
-            LlvmValue recv = builtInGen.autoDerefIfNeeded(obj, member, fn);
+            LlvmValue recv = obj.semanticType() == DynamicValueType.INSTANCE
+                    ? dummyGen.emitUnboxDynValToNonNullDummy(obj, fn)
+                    : builtInGen.autoDerefIfNeeded(obj, member, fn);
             String res = fn.nextTemp("dfcnt");
             fn.emit(res + " = call i64 @" + LlvmRuntimeEmitter.DUMMY_FIELD_COUNT_FN + "(ptr " + recv.operand() + ")");
             return new LlvmValue("i64", res, PrimitiveType.ULONG);
@@ -3040,7 +3066,9 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         if (member.kind() == MemberKind.DUMMY_FIELDS) {
             runtime.requireDummyRuntime();
             LlvmValue obj = eval(expr.object(), ctx);
-            LlvmValue recv = builtInGen.autoDerefIfNeeded(obj, member, fn);
+            LlvmValue recv = obj.semanticType() == DynamicValueType.INSTANCE
+                    ? dummyGen.emitUnboxDynValToNonNullDummy(obj, fn)
+                    : builtInGen.autoDerefIfNeeded(obj, member, fn);
             String res = fn.nextTemp("dfields");
             fn.emit(res + " = call " + LlvmTypeMapper.SLICE_LLVM_TYPE + " @" + LlvmRuntimeEmitter.DUMMY_FIELDS_FN + "(ptr " + recv.operand() + ")");
             return arcGen.trackOwnedTemp(new LlvmValue(LlvmTypeMapper.SLICE_LLVM_TYPE, res, TypeCompatibility.STRING_SLICE_TYPE), fn);
@@ -3366,6 +3394,9 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         if (stackElem.isPresent()) {
             return emitStackArrayAllocation(stackElem.get(), (SliceSemanticType) exprType(expr), expr.index(), ctx);
         }
+        if (QualifiedSemanticType.unwrap(exprType(expr.target())) == DynamicValueType.INSTANCE) {
+            return dummyGen.emitDynamicValueIndexRead(expr, ctx);
+        }
         Optional<SemanticModel.IndexProtocolPlan> protoOpt = model.getIndexProtocolPlan(expr);
         if (protoOpt.isPresent()) {
             SemanticModel.IndexProtocolPlan plan = protoOpt.get();
@@ -3631,7 +3662,11 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         runtime.requireArcRuntime();
         module.declareExtern("llvm.umul.with.overflow.i64", "declare { i64, i1 } @llvm.umul.with.overflow.i64(i64, i64)");
 
-        SliceSemanticType sliceType = (SliceSemanticType) exprType(expr);
+        SemanticType allocResultType = exprType(expr);
+        if (allocResultType instanceof RectangularArraySemanticType rectType) {
+            return emitNewRectangularArray(rectType, expr.dimensions(), ctx);
+        }
+        SliceSemanticType sliceType = (SliceSemanticType) allocResultType;
         long elemSize = model.layout().sizeOf(sliceType.elementType()).orElseThrow();
         LlvmValue size = opGen.convertValue(eval(expr.size(), ctx), PrimitiveType.ULONG, fn);
 
@@ -3672,6 +3707,88 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         fn.emit(dataPtr + " = phi ptr [ null, %" + startBlock + " ], [ " + allocData + ", %" + doAllocLbl + " ]");
         String packed = LlvmRuntimeEmitter.packSlice(fn, dataPtr, size.operand(), "slice");
         return arcGen.trackOwnedTemp(new LlvmValue(LlvmTypeMapper.SLICE_LLVM_TYPE, packed, sliceType), fn);
+    }
+
+
+    private LlvmValue emitNewRectangularArray(
+            RectangularArraySemanticType rectType,
+            List<Expression> dimExprs,
+            CodegenContext ctx
+    ) {
+        FunctionBuilder fn = ctx.fn();
+        int rank = rectType.rank();
+        SemanticType elemType = rectType.elementType();
+        long elemSize = model.layout().sizeOf(elemType).orElseThrow();
+        String rectLlvm = LlvmTypeMapper.map(rectType);
+        String dimsArrTy = "[" + rank + " x i64]";
+
+        List<String> dimOps = new ArrayList<>(rank);
+        for (Expression dExpr : dimExprs) {
+            LlvmValue dv = opGen.convertValue(eval(dExpr, ctx), PrimitiveType.ULONG, fn);
+            dimOps.add(dv.operand());
+        }
+
+        String oomLbl = fn.nextLabel("rarr.oom");
+        String totalElems = dimOps.getFirst();
+        for (int k = 1; k < rank; k++) {
+            String mulRes = fn.nextTemp("rarr.dmul" + k);
+            String nextProd = fn.nextTemp("rarr.dprod" + k);
+            String ovf = fn.nextTemp("rarr.dovf" + k);
+            String okLbl = fn.nextLabel("rarr.dok" + k);
+            fn.emit(mulRes + " = call { i64, i1 } @llvm.umul.with.overflow.i64(i64 " + totalElems + ", i64 " + dimOps.get(k) + ")");
+            fn.emit(nextProd + " = extractvalue { i64, i1 } " + mulRes + ", 0");
+            fn.emit(ovf + " = extractvalue { i64, i1 } " + mulRes + ", 1");
+            fn.emitTerminator("br i1 " + ovf + ", label %" + oomLbl + ", label %" + okLbl);
+            fn.startBlock(okLbl);
+            totalElems = nextProd;
+        }
+
+        String isZero = fn.nextTemp("rarr.is0");
+        String allocLbl = fn.nextLabel("rarr.alloc");
+        String doAllocLbl = fn.nextLabel("rarr.doalloc");
+        String doneLbl = fn.nextLabel("rarr.done");
+        String zeroCheckBlk = fn.currentBlock();
+
+        fn.emit(isZero + " = icmp eq i64 " + totalElems + ", 0");
+        fn.emitTerminator("br i1 " + isZero + ", label %" + doneLbl + ", label %" + allocLbl);
+
+        fn.startBlock(allocLbl);
+        String bMulRes = fn.nextTemp("rarr.bmul");
+        String totalBytes = fn.nextTemp("rarr.bytes");
+        String bOvf = fn.nextTemp("rarr.bovf");
+        fn.emit(bMulRes + " = call { i64, i1 } @llvm.umul.with.overflow.i64(i64 " + totalElems + ", i64 " + elemSize + ")");
+        fn.emit(totalBytes + " = extractvalue { i64, i1 } " + bMulRes + ", 0");
+        fn.emit(bOvf + " = extractvalue { i64, i1 } " + bMulRes + ", 1");
+        fn.emitTerminator("br i1 " + bOvf + ", label %" + oomLbl + ", label %" + doAllocLbl);
+
+        fn.startBlock(oomLbl);
+        runtime.emitThrowBuiltin(BuiltinTypes.ALLOCATION_EXCEPTION, "Rectangular array heap allocation size overflow", fn);
+
+        fn.startBlock(doAllocLbl);
+        String dropOp = arcGen.getArrayBufferDropFnOperand(elemType);
+        String allocData = fn.nextTemp("rarr.data");
+        String arrAllocFn = arcGen.needsArc(elemType)
+                ? LlvmRuntimeEmitter.ARC_ALLOC_AUX_FN
+                : LlvmRuntimeEmitter.ARC_ALLOC_UNINIT_AUX_FN;
+        fn.emit(allocData + " = call ptr @" + arrAllocFn
+                + "(i64 " + totalBytes + ", ptr " + dropOp + ", i64 " + totalElems + ")");
+        fn.emitTerminator("br label %" + doneLbl);
+
+        fn.startBlock(doneLbl);
+        String dataPtr = fn.nextTemp("rarr.ptr");
+        fn.emit(dataPtr + " = phi ptr [ null, %" + zeroCheckBlk + " ], [ " + allocData + ", %" + doAllocLbl + " ]");
+
+        String dimsAgg = "undef";
+        for (int k = 0; k < rank; k++) {
+            String nxt = fn.nextTemp("rarr.da" + k);
+            fn.emit(nxt + " = insertvalue " + dimsArrTy + " " + dimsAgg + ", i64 " + dimOps.get(k) + ", " + k);
+            dimsAgg = nxt;
+        }
+        String r0 = fn.nextTemp("rarr.v0");
+        String r1 = fn.nextTemp("rarr.v1");
+        fn.emit(r0 + " = insertvalue " + rectLlvm + " undef, ptr " + dataPtr + ", 0");
+        fn.emit(r1 + " = insertvalue " + rectLlvm + " " + r0 + ", " + dimsArrTy + " " + dimsAgg + ", 1");
+        return arcGen.trackOwnedTemp(new LlvmValue(rectLlvm, r1, rectType), fn);
     }
 
     @Override
@@ -6425,6 +6542,9 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
                     eval(unary.operand(), ctx).operand();
             case IndexExpression idx -> {
                 SemanticType targetSemType = exprType(idx.target());
+                if (QualifiedSemanticType.unwrap(targetSemType) instanceof RectangularArraySemanticType rectType) {
+                    yield emitRectangularIndexAddress(idx, rectType, ctx);
+                }
                 String basePtr;
                 String lenOperand = null;
                 SemanticType elemType;
@@ -6743,6 +6863,71 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         }
     }
 
+
+    private String emitRectangularIndexAddress(
+            IndexExpression idx,
+            RectangularArraySemanticType rectType,
+            CodegenContext ctx
+    ) {
+        FunctionBuilder fn = ctx.fn();
+        int rank = rectType.rank();
+        String rectLlvm = LlvmTypeMapper.map(rectType);
+        LlvmValue target = eval(idx.target(), ctx);
+        boolean hasAwaitInIndices = ctx.isAsyncPoll()
+                && idx.indices().stream().anyMatch(LlvmAsyncCodegen::containsAwait);
+        LlvmAsyncCodegen.SpillSlot targetSpill = hasAwaitInIndices ? asyncGen.spillValue(target, ctx) : null;
+
+        List<String> idxOps = new ArrayList<>(rank);
+        List<LlvmAsyncCodegen.SpillSlot> idxSpills = hasAwaitInIndices ? new ArrayList<>(rank) : null;
+        for (int k = 0; k < rank; k++) {
+            LlvmValue iv = opGen.convertValue(eval(idx.indices().get(k), ctx), PrimitiveType.ULONG, fn);
+            if (hasAwaitInIndices && k < rank - 1) {
+                idxSpills.add(asyncGen.spillValue(iv, ctx));
+                idxOps.add(null);
+            } else {
+                idxOps.add(iv.operand());
+            }
+        }
+        if (hasAwaitInIndices) {
+            target = asyncGen.reloadSpilled(targetSpill, ctx);
+            for (int k = 0; k < rank - 1; k++) {
+                idxOps.set(k, asyncGen.reloadSpilled(idxSpills.get(k), ctx).operand());
+            }
+        }
+
+        String basePtr = fn.nextTemp("ridx.base");
+        fn.emit(basePtr + " = extractvalue " + rectLlvm + " " + target.operand() + ", 0");
+        boolean checkBounds = !ctx.inUnsafe && !model.isUnchecked(idx);
+        String linear = null;
+        for (int k = 0; k < rank; k++) {
+            String dk = fn.nextTemp("ridx.d" + k);
+            fn.emit(dk + " = extractvalue " + rectLlvm + " " + target.operand() + ", 1, " + k);
+            String ik = idxOps.get(k);
+            if (checkBounds) {
+                String oob = fn.nextTemp("ridx.oob" + k);
+                String oobLbl = fn.nextLabel("ridx.trap" + k);
+                String okLbl = fn.nextLabel("ridx.ok" + k);
+                fn.emit(oob + " = icmp uge i64 " + ik + ", " + dk);
+                fn.emitTerminator("br i1 " + oob + ", label %" + oobLbl + ", label %" + okLbl);
+                fn.startBlock(oobLbl);
+                runtime.emitThrowBuiltin(BuiltinTypes.INDEX_OUT_OF_BOUNDS_EXCEPTION, "Rectangular array index out of bounds", fn);
+                fn.startBlock(okLbl);
+            }
+            if (k == 0) {
+                linear = ik;
+            } else {
+                String mul = fn.nextTemp("ridx.m" + k);
+                String add = fn.nextTemp("ridx.a" + k);
+                fn.emit(mul + " = mul i64 " + linear + ", " + dk);
+                fn.emit(add + " = add i64 " + mul + ", " + ik);
+                linear = add;
+            }
+        }
+        String elemAddr = fn.nextTemp("ridx.ptr");
+        fn.emit(elemAddr + " = getelementptr " + LlvmTypeMapper.map(rectType.elementType()) + ", ptr " + basePtr + ", i64 " + linear);
+        return elemAddr;
+    }
+
     boolean isWeakLValue(Expression expr) {
         if (expr instanceof IdentifierExpression id) {
             Symbol sym = model.getSymbol(id).orElse(null);
@@ -6753,6 +6938,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         } else if (expr instanceof IndexExpression idx) {
             SemanticType t = model.getExpressionType(idx.target()).orElse(ErrorType.INSTANCE);
             if (t instanceof SliceSemanticType(SemanticType se)) return QualifiedSemanticType.isWeak(se);
+            if (t instanceof RectangularArraySemanticType(SemanticType re, int _)) return QualifiedSemanticType.isWeak(re);
             if (t instanceof SliceViewSemanticType(SemanticType ve)) return QualifiedSemanticType.isWeak(ve);
             if (t instanceof FixedArraySemanticType(SemanticType fe, long _)) return QualifiedSemanticType.isWeak(fe);
         }
@@ -6893,6 +7079,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         return type instanceof PrimitiveType
                 || type instanceof PointerSemanticType
                 || type instanceof SliceSemanticType
+                || type instanceof RectangularArraySemanticType
                 || type instanceof SliceViewSemanticType
                 || type instanceof FixedArraySemanticType
                 || type == DynamicValueType.INSTANCE
@@ -7236,7 +7423,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         Optional<CompositeSemanticType> ownerOpt = model.getMemberOwner(target);
         if (ownerOpt.isPresent()) {
             CompositeSemanticType owner = ownerOpt.get();
-            if (owner.isBuiltin() && !owner.isGenericSpecialization()) {
+            if (owner.isBuiltin() && BuiltinTypes.declarationAstOf(owner).isPresent()) {
                 requireBuiltinType(owner);
                 return;
             }
@@ -7269,7 +7456,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             boolean isConstructor,
             boolean isStatic
     ) {
-        if (owner.isBuiltin() && !owner.isGenericSpecialization()) {
+        if (owner.isBuiltin() && BuiltinTypes.declarationAstOf(owner).isPresent()) {
             requireBuiltinType(owner);
             return;
         }

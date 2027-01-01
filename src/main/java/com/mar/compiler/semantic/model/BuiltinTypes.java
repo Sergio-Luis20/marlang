@@ -112,6 +112,8 @@ public final class BuiltinTypes {
     public static final GenericTypeTemplate WRITABLE_INDEXABLE_TEMPLATE;
     public static final GenericTypeTemplate SLICEABLE_TEMPLATE;
     public static final GenericTypeTemplate WRITABLE_SLICEABLE_TEMPLATE;
+    public static final GenericTypeTemplate READ_ONLY_ITERATOR_TEMPLATE;
+    public static final GenericTypeTemplate READ_ONLY_ITERABLE_TEMPLATE;
     public static final GenericTypeTemplate CONSUMER_TEMPLATE;
     public static final GenericTypeTemplate BI_CONSUMER_TEMPLATE;
     public static final GenericTypeTemplate PREDICATE_TEMPLATE;
@@ -268,6 +270,8 @@ public final class BuiltinTypes {
         WRITABLE_INDEXABLE_TEMPLATE = requireGenericType(builtinGenMap, "WritableIndexable", 2);
         SLICEABLE_TEMPLATE = requireGenericType(builtinGenMap, "Sliceable", 1);
         WRITABLE_SLICEABLE_TEMPLATE = requireGenericType(builtinGenMap, "WritableSliceable", 1);
+        READ_ONLY_ITERATOR_TEMPLATE = requireGenericType(builtinGenMap, "ReadOnlyIterator", 1);
+        READ_ONLY_ITERABLE_TEMPLATE = requireGenericType(builtinGenMap, "ReadOnlyIterable", 1);
         CONSUMER_TEMPLATE = requireGenericType(builtinGenMap, "Consumer", 1);
         BI_CONSUMER_TEMPLATE = requireGenericType(builtinGenMap, "BiConsumer", 2);
         PREDICATE_TEMPLATE = requireGenericType(builtinGenMap, "Predicate", 1);
@@ -300,6 +304,11 @@ public final class BuiltinTypes {
                     && sym.get() instanceof FunctionSymbol fnSym) {
                 fnAstMap.put(fnSym, fnDecl);
             }
+        }
+
+        for (GenericSpecialization.TypeSpecialization spec : coreModel.typeSpecializations()) {
+            spec.concreteType().markBuiltin();
+            astMap.putIfAbsent(spec.concreteType(), spec.clonedAst());
         }
 
         CORE_MODEL = coreModel;
@@ -440,6 +449,19 @@ public final class BuiltinTypes {
         return type != null && COMPANION_TYPE_SET.contains(type);
     }
 
+    /**
+     * Returns {@code true} when {@code source} is a built-in primitive or {@code string}
+     * whose Mar companion struct in {@code core} implements {@code targetIface}
+     * (for example, {@code string} -> {@code ReadOnlyIterable<char>}).
+     */
+    public static boolean satisfiesCompanionInterface(SemanticType source, CompositeSemanticType targetIface) {
+        if (source == null || targetIface == null || !targetIface.isInterface()) {
+            return false;
+        }
+        CompositeSemanticType companion = primitiveCompanionOf(source);
+        return companion != null && companion.isSubtypeOf(targetIface);
+    }
+
     public static List<GenericTypeTemplate> allBuiltinGenericTypes() {
         return ALL_BUILTIN_GENERIC_TYPES;
     }
@@ -492,28 +514,11 @@ public final class BuiltinTypes {
     }
 
     public static boolean satisfiesNumericProtocol(SemanticType type, CompositeSemanticType protocol) {
-        if (!(type instanceof PrimitiveType p) || protocol == null || !protocol.isInterface()) {
+        if (!(type instanceof PrimitiveType) || !isNumericProtocol(protocol)) {
             return false;
         }
-        if (protocol == NUMBER) {
-            return p.isNumeric();
-        }
-        if (protocol == INTEGER) {
-            return p.isInteger();
-        }
-        if (protocol == SIGNED_NUMBER) {
-            return p.isSignedInteger() || p.isFloating();
-        }
-        if (protocol == SIGNED) {
-            return p.isSignedInteger();
-        }
-        if (protocol == UNSIGNED) {
-            return p.isUnsignedInteger();
-        }
-        if (protocol == FLOATING_POINT) {
-            return p.isFloating();
-        }
-        return false;
+        CompositeSemanticType companion = primitiveCompanionOf(type);
+        return companion != null && companion.isSubtypeOf(protocol);
     }
 
     public static boolean satisfiesBuiltInArrayProtocol(SemanticType source, CompositeSemanticType targetIface) {
@@ -714,6 +719,20 @@ public final class BuiltinTypes {
     }
 
     public static void populateBuiltins(Scope builtinScope, SemanticModel model) {
+        for (GenericSpecialization.TypeSpecialization spec : CORE_MODEL.typeSpecializations()) {
+            CompositeSemanticType specType = spec.concreteType();
+            for (FunctionSymbol ctor : specType.constructors()) {
+                model.recordConstructorOwner(ctor, specType);
+            }
+            for (FunctionSymbol m : specType.allDeclaredInstanceMethods()) {
+                model.recordMethodOwner(m, specType, false);
+                CORE_MODEL.getDocComment(m).ifPresent(doc -> model.recordDocComment(m, doc));
+            }
+            for (FunctionSymbol m : specType.allDeclaredStaticMethods()) {
+                model.recordMethodOwner(m, specType, true);
+                CORE_MODEL.getDocComment(m).ifPresent(doc -> model.recordDocComment(m, doc));
+            }
+        }
         for (GenericTypeTemplate tpl : ALL_BUILTIN_GENERIC_TYPES) {
             model.registerBuiltinGenericType(tpl);
             CORE_MODEL.getDocComment(tpl).ifPresent(doc -> model.recordDocComment(tpl, doc));

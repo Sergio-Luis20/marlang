@@ -304,12 +304,12 @@ final class LlvmDummyRuntimeEmitter {
 
             String h0 = fn.nextLabel("dh.t0"), hInt = fn.nextLabel("dh.tint"), hF64 = fn.nextLabel("dh.tf64"), hF128 = fn.nextLabel("dh.tf128");
             String hBool = fn.nextLabel("dh.tbool"), hChar = fn.nextLabel("dh.tchr"), hStr = fn.nextLabel("dh.tstr");
-            String hPtr = fn.nextLabel("dh.tptr"), hFat = fn.nextLabel("dh.tfat"), hComp = fn.nextLabel("dh.tcomp");
+            String hPtr = fn.nextLabel("dh.tptr"), hFat = fn.nextLabel("dh.tfat"), hComp = fn.nextLabel("dh.tcomp"), hSlice = fn.nextLabel("dh.tslice");
             fn.emitTerminator("switch i32 " + oldTag + ", label %" + castErrLbl + " [ "
                     + "i32 0, label %" + h0 + " i32 1, label %" + hInt + " i32 2, label %" + hInt
                     + " i32 3, label %" + hF64 + " i32 4, label %" + hF128 + " i32 5, label %" + hBool
                     + " i32 6, label %" + hChar + " i32 7, label %" + hStr + " i32 8, label %" + hPtr
-                    + " i32 9, label %" + hFat + " i32 10, label %" + hComp + " ]");
+                    + " i32 9, label %" + hFat + " i32 10, label %" + hComp + " i32 11, label %" + hSlice + " ]");
 
             // oldTag == 0 (untyped null): accept anything; changed iff newTag != 0
             fn.startBlock(h0);
@@ -537,6 +537,36 @@ final class LlvmDummyRuntimeEmitter {
             fn.emit("store " + LlvmTypeMapper.DYN_VAL_LLVM_TYPE + " " + hfPacked + ", ptr " + vp);
             fn.emit("call void @" + ARC_RELEASE_DYNVAL_FN + "(" + LlvmTypeMapper.DYN_VAL_LLVM_TYPE + " " + oldVal + ")");
             fn.emitTerminator("ret i1 " + hfCh);
+
+            // oldTag == 11 (slice T[])
+            fn.startBlock(hSlice);
+            String hslIsNull = fn.nextTemp("hsln"), hslSetNull = fn.nextLabel("dh.sln"), hslChk11 = fn.nextLabel("dh.sl11"), hslStore = fn.nextLabel("dh.sls");
+            fn.emit(hslIsNull + " = icmp eq i32 " + newTag + ", 0");
+            fn.emitTerminator("br i1 " + hslIsNull + ", label %" + hslSetNull + ", label %" + hslChk11);
+            fn.startBlock(hslSetNull);
+            String hsln0 = fn.nextTemp("hsln0"), hsln1 = fn.nextTemp("hsln1"), hslnCh = fn.nextTemp("hslnch");
+            fn.emit(hsln0 + " = icmp ne i64 " + oldLo + ", 0");
+            fn.emit(hsln1 + " = icmp ne i64 " + oldHi + ", 0");
+            fn.emit(hslnCh + " = or i1 " + hsln0 + ", " + hsln1);
+            fn.emit("store " + LlvmTypeMapper.DYN_VAL_LLVM_TYPE + " " + packDynVal(fn, 11, oldTn, "0", "0", oldTi) + ", ptr " + vp);
+            fn.emit("call void @" + ARC_RELEASE_DYNVAL_FN + "(" + LlvmTypeMapper.DYN_VAL_LLVM_TYPE + " " + oldVal + ")");
+            fn.emitTerminator("ret i1 " + hslnCh);
+            fn.startBlock(hslChk11);
+            String hslIs11 = fn.nextTemp("hsl11"), hslSame = fn.nextTemp("hslsame"), hslOk = fn.nextTemp("hslok");
+            fn.emit(hslIs11 + " = icmp eq i32 " + newTag + ", 11");
+            fn.emit(hslSame + " = call i1 @" + CSTR_EQ_FN + "(ptr " + oldTn + ", ptr " + newTn + ")");
+            fn.emit(hslOk + " = and i1 " + hslIs11 + ", " + hslSame);
+            fn.emitTerminator("br i1 " + hslOk + ", label %" + hslStore + ", label %" + castErrLbl);
+            fn.startBlock(hslStore);
+            String hsls0 = fn.nextTemp("hsls0"), hsls1 = fn.nextTemp("hsls1"), hslCh = fn.nextTemp("hslch");
+            fn.emit(hsls0 + " = icmp ne i64 " + oldLo + ", " + newLo);
+            fn.emit(hsls1 + " = icmp ne i64 " + oldHi + ", " + newHi);
+            fn.emit(hslCh + " = or i1 " + hsls0 + ", " + hsls1);
+            String hslPacked = packDynVal(fn, 11, oldTn, newLo, newHi, oldTi);
+            fn.emit("call void @" + ARC_RETAIN_DYNVAL_FN + "(" + LlvmTypeMapper.DYN_VAL_LLVM_TYPE + " " + hslPacked + ")");
+            fn.emit("store " + LlvmTypeMapper.DYN_VAL_LLVM_TYPE + " " + hslPacked + ", ptr " + vp);
+            fn.emit("call void @" + ARC_RELEASE_DYNVAL_FN + "(" + LlvmTypeMapper.DYN_VAL_LLVM_TYPE + " " + oldVal + ")");
+            fn.emitTerminator("ret i1 " + hslCh);
 
             // oldTag == 10 (composite value)
             fn.startBlock(hComp);
@@ -1612,12 +1642,12 @@ final class LlvmDummyRuntimeEmitter {
             String l101 = fn.nextLabel("t101"), l102 = fn.nextLabel("t102"), l103 = fn.nextLabel("t103"), l104 = fn.nextLabel("t104"), l105 = fn.nextLabel("t105");
             String l201 = fn.nextLabel("t201"), l202 = fn.nextLabel("t202"), l203 = fn.nextLabel("t203"), l204 = fn.nextLabel("t204"), l205 = fn.nextLabel("t205");
             String l301 = fn.nextLabel("t301"), l303 = fn.nextLabel("t303"), l304 = fn.nextLabel("t304"), l305 = fn.nextLabel("t305");
-            String l5 = fn.nextLabel("t5"), l6 = fn.nextLabel("t6"), l7 = fn.nextLabel("t7"), l8 = fn.nextLabel("t8"), l9 = fn.nextLabel("t9"), l10 = fn.nextLabel("t10");
+            String l5 = fn.nextLabel("t5"), l6 = fn.nextLabel("t6"), l7 = fn.nextLabel("t7"), l8 = fn.nextLabel("t8"), l9 = fn.nextLabel("t9"), l10 = fn.nextLabel("t10"), l11 = fn.nextLabel("t11");
             fn.emitTerminator("switch i32 " + ftag + ", label %" + missLbl + " [ "
                     + "i32 101, label %" + l101 + " i32 102, label %" + l102 + " i32 103, label %" + l103 + " i32 104, label %" + l104 + " i32 105, label %" + l105
                     + " i32 201, label %" + l201 + " i32 202, label %" + l202 + " i32 203, label %" + l203 + " i32 204, label %" + l204 + " i32 205, label %" + l205
                     + " i32 301, label %" + l301 + " i32 303, label %" + l303 + " i32 304, label %" + l304 + " i32 305, label %" + l305
-                    + " i32 5, label %" + l5 + " i32 6, label %" + l6 + " i32 7, label %" + l7 + " i32 8, label %" + l8 + " i32 9, label %" + l9 + " i32 10, label %" + l10 + " ]");
+                    + " i32 5, label %" + l5 + " i32 6, label %" + l6 + " i32 7, label %" + l7 + " i32 8, label %" + l8 + " i32 9, label %" + l9 + " i32 10, label %" + l10 + " i32 11, label %" + l11 + " ]");
 
             emitStaticFieldReadInt(fn, l101, fptr, "i8", true, tn);
             emitStaticFieldReadInt(fn, l102, fptr, "i16", true, tn);
@@ -1692,6 +1722,15 @@ final class LlvmDummyRuntimeEmitter {
             fn.emit("call void @" + ARC_RETAIN_FN + "(ptr " + w0p + ")");
             fn.emit("call void @" + ARC_RETAIN_FN + "(ptr " + w1p + ")");
             fn.emitTerminator("ret " + LlvmTypeMapper.DYN_VAL_LLVM_TYPE + " " + packDynVal(fn, 9, tn, w0, w1, "null"));
+
+            fn.startBlock(l11);
+            String s1p = fn.nextTemp("s1p"), sw0 = fn.nextTemp("sw0"), sw1 = fn.nextTemp("sw1"), sw0p = fn.nextTemp("sw0p");
+            fn.emit(sw0 + " = load i64, ptr " + fptr + ", align 1");
+            fn.emit(s1p + " = getelementptr i8, ptr " + fptr + ", i64 8");
+            fn.emit(sw1 + " = load i64, ptr " + s1p + ", align 1");
+            fn.emit(sw0p + " = inttoptr i64 " + sw0 + " to ptr");
+            fn.emit("call void @" + ARC_RETAIN_FN + "(ptr " + sw0p + ")");
+            fn.emitTerminator("ret " + LlvmTypeMapper.DYN_VAL_LLVM_TYPE + " " + packDynVal(fn, 11, tn, sw0, sw1, fti));
 
             fn.startBlock(l10);
             String cbuf = fn.nextTemp("cbuf"), cbi = fn.nextTemp("cbi");
@@ -1782,7 +1821,7 @@ final class LlvmDummyRuntimeEmitter {
 
             String w101 = fn.nextLabel("w101"), w102 = fn.nextLabel("w102"), w103 = fn.nextLabel("w103"), w104 = fn.nextLabel("w104"), w105 = fn.nextLabel("w105");
             String w301 = fn.nextLabel("w301"), w303 = fn.nextLabel("w303"), w304 = fn.nextLabel("w304"), w305 = fn.nextLabel("w305");
-            String w5 = fn.nextLabel("w5"), w6 = fn.nextLabel("w6"), w7 = fn.nextLabel("w7"), w8 = fn.nextLabel("w8"), w9 = fn.nextLabel("w9"), w10 = fn.nextLabel("w10");
+            String w5 = fn.nextLabel("w5"), w6 = fn.nextLabel("w6"), w7 = fn.nextLabel("w7"), w8 = fn.nextLabel("w8"), w9 = fn.nextLabel("w9"), w10 = fn.nextLabel("w10"), w11 = fn.nextLabel("w11");
             fn.emitTerminator("switch i32 " + ftag + ", label %" + castErrLbl + " [ "
                     + "i32 101, label %" + w101 + " i32 201, label %" + w101
                     + " i32 102, label %" + w102 + " i32 202, label %" + w102
@@ -1792,7 +1831,7 @@ final class LlvmDummyRuntimeEmitter {
                     + " i32 301, label %" + w301 + " i32 303, label %" + w303
                     + " i32 304, label %" + w304 + " i32 305, label %" + w305
                     + " i32 5, label %" + w5 + " i32 6, label %" + w6 + " i32 7, label %" + w7
-                    + " i32 8, label %" + w8 + " i32 9, label %" + w9 + " i32 10, label %" + w10 + " ]");
+                    + " i32 8, label %" + w8 + " i32 9, label %" + w9 + " i32 10, label %" + w10 + " i32 11, label %" + w11 + " ]");
 
             emitStaticFieldWriteInt(fn, w101, fptr, "i8", vTag, vLo, vHi, castErrLbl);
             emitStaticFieldWriteInt(fn, w102, fptr, "i16", vTag, vLo, vHi, castErrLbl);
@@ -1953,6 +1992,49 @@ final class LlvmDummyRuntimeEmitter {
             fn.emit("call void @" + ARC_RELEASE_FN + "(ptr " + wfo0p + ")");
             fn.emit("call void @" + ARC_RELEASE_FN + "(ptr " + wfo1p + ")");
             fn.emitTerminator("ret i1 " + wfCh);
+
+            // Slice (11)
+            fn.startBlock(w11);
+            String wslIs0 = fn.nextTemp("wsl0"), wslNull = fn.nextLabel("wsl.n"), wslChk11 = fn.nextLabel("wsl.11"), wslDo = fn.nextLabel("wsl.do");
+            fn.emit(wslIs0 + " = icmp eq i32 " + vTag + ", 0");
+            fn.emitTerminator("br i1 " + wslIs0 + ", label %" + wslNull + ", label %" + wslChk11);
+            fn.startBlock(wslNull);
+            String wsln1p = fn.nextTemp("wsln1p"), wslo0 = fn.nextTemp("wslo0"), wslo1 = fn.nextTemp("wslo1"), wsln0c = fn.nextTemp("wsln0c"), wsln1c = fn.nextTemp("wsln1c"), wslnCh = fn.nextTemp("wslnch");
+            fn.emit(wslo0 + " = load i64, ptr " + fptr + ", align 1");
+            fn.emit(wsln1p + " = getelementptr i8, ptr " + fptr + ", i64 8");
+            fn.emit(wslo1 + " = load i64, ptr " + wsln1p + ", align 1");
+            fn.emit(wsln0c + " = icmp ne i64 " + wslo0 + ", 0");
+            fn.emit(wsln1c + " = icmp ne i64 " + wslo1 + ", 0");
+            fn.emit(wslnCh + " = or i1 " + wsln0c + ", " + wsln1c);
+            String wslno0p = fn.nextTemp("wslno0p");
+            fn.emit(wslno0p + " = inttoptr i64 " + wslo0 + " to ptr");
+            fn.emit("store i64 0, ptr " + fptr + ", align 1");
+            fn.emit("store i64 0, ptr " + wsln1p + ", align 1");
+            fn.emit("call void @" + ARC_RELEASE_FN + "(ptr " + wslno0p + ")");
+            fn.emitTerminator("ret i1 " + wslnCh);
+            fn.startBlock(wslChk11);
+            String wslIs11 = fn.nextTemp("wsl11"), wslSame = fn.nextTemp("wsls"), wslOk = fn.nextTemp("wslok");
+            fn.emit(wslIs11 + " = icmp eq i32 " + vTag + ", 11");
+            fn.emit(wslSame + " = call i1 @" + CSTR_EQ_FN + "(ptr " + tn + ", ptr " + vTn + ")");
+            fn.emit(wslOk + " = and i1 " + wslIs11 + ", " + wslSame);
+            fn.emitTerminator("br i1 " + wslOk + ", label %" + wslDo + ", label %" + castErrLbl);
+            fn.startBlock(wslDo);
+            String wsl1p = fn.nextTemp("wsl1p"), wslo0b = fn.nextTemp("wslo0b"), wslo1b = fn.nextTemp("wslo1b");
+            String wsl0c = fn.nextTemp("wsl0c"), wsl1c = fn.nextTemp("wsl1c"), wslCh = fn.nextTemp("wslch");
+            fn.emit(wslo0b + " = load i64, ptr " + fptr + ", align 1");
+            fn.emit(wsl1p + " = getelementptr i8, ptr " + fptr + ", i64 8");
+            fn.emit(wslo1b + " = load i64, ptr " + wsl1p + ", align 1");
+            fn.emit(wsl0c + " = icmp ne i64 " + wslo0b + ", " + vLo);
+            fn.emit(wsl1c + " = icmp ne i64 " + wslo1b + ", " + vHi);
+            fn.emit(wslCh + " = or i1 " + wsl0c + ", " + wsl1c);
+            String wsln0p = fn.nextTemp("wsln0p"), wslo0p = fn.nextTemp("wslo0p");
+            fn.emit(wsln0p + " = inttoptr i64 " + vLo + " to ptr");
+            fn.emit(wslo0p + " = inttoptr i64 " + wslo0b + " to ptr");
+            fn.emit("call void @" + ARC_RETAIN_FN + "(ptr " + wsln0p + ")");
+            fn.emit("store i64 " + vLo + ", ptr " + fptr + ", align 1");
+            fn.emit("store i64 " + vHi + ", ptr " + wsl1p + ", align 1");
+            fn.emit("call void @" + ARC_RELEASE_FN + "(ptr " + wslo0p + ")");
+            fn.emitTerminator("ret i1 " + wslCh);
 
             // Composite value (10)
             fn.startBlock(w10);
@@ -2547,7 +2629,7 @@ final class LlvmDummyRuntimeEmitter {
                     + "i32 0, label %" + retTrue + " i32 1, label %" + l12 + " i32 2, label %" + l12
                     + " i32 3, label %" + l3 + " i32 4, label %" + l4 + " i32 5, label %" + l56
                     + " i32 6, label %" + l56 + " i32 7, label %" + l7 + " i32 8, label %" + l8
-                    + " i32 9, label %" + l9 + " i32 10, label %" + l10 + " ]");
+                    + " i32 9, label %" + l9 + " i32 10, label %" + l10 + " i32 11, label %" + l9 + " ]");
 
             fn.startBlock(l12);
             String iEl = fn.nextTemp("iel"), iEh = fn.nextTemp("ieh"), iEq = fn.nextTemp("ieq");
@@ -2862,7 +2944,7 @@ final class LlvmDummyRuntimeEmitter {
             fn.emitTerminator("switch i32 " + tag + ", label %" + l0 + " [ "
                     + "i32 1, label %" + l12 + " i32 2, label %" + l12 + " i32 3, label %" + l3
                     + " i32 4, label %" + l4 + " i32 5, label %" + l5 + " i32 6, label %" + l6
-                    + " i32 7, label %" + l7 + " i32 8, label %" + l8 + " i32 9, label %" + l9 + " i32 10, label %" + l10 + " ]");
+                    + " i32 7, label %" + l7 + " i32 8, label %" + l8 + " i32 9, label %" + l9 + " i32 10, label %" + l10 + " i32 11, label %" + l9 + " ]");
 
             fn.startBlock(l0);
             fn.emitTerminator("ret i64 0");
@@ -3131,7 +3213,7 @@ final class LlvmDummyRuntimeEmitter {
 
             String lStr = fn.nextLabel("dvf.str"), lPtr = fn.nextLabel("dvf.ptr"), lComp = fn.nextLabel("dvf.comp"), lDef = fn.nextLabel("dvf.def");
             fn.emitTerminator("switch i32 " + tag + ", label %" + lDef
-                    + " [ i32 7, label %" + lStr + " i32 8, label %" + lPtr + " i32 9, label %" + lComp + " i32 10, label %" + lComp + " ]");
+                    + " [ i32 7, label %" + lStr + " i32 8, label %" + lPtr + " i32 9, label %" + lComp + " i32 10, label %" + lComp + " i32 11, label %" + lComp + " ]");
 
             // Tag 7: quote string as "..."
             fn.startBlock(lStr);

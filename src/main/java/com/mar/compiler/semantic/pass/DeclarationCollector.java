@@ -2114,7 +2114,7 @@ public final class DeclarationCollector {
                 }
                 yield false;
             }
-            case IndexExpression i -> exprUsesContextualField(i.target()) || exprUsesContextualField(i.index());
+            case IndexExpression i -> exprUsesContextualField(i.target()) || i.indices().stream().anyMatch(DeclarationCollector::exprUsesContextualField);
             case SliceExpression s -> exprUsesContextualField(s.target())
                     || exprUsesContextualField(s.start()) || exprUsesContextualField(s.end());
             case NullAssertionExpression na -> exprUsesContextualField(na.expression());
@@ -2135,7 +2135,7 @@ public final class DeclarationCollector {
             }
             case NewBraceExpression nb -> exprUsesContextualField(nb.initializer());
             case NewValueExpression nv -> exprUsesContextualField(nv.value());
-            case NewArrayExpression na -> exprUsesContextualField(na.size());
+            case NewArrayExpression na -> na.dimensions().stream().anyMatch(DeclarationCollector::exprUsesContextualField);
             case StackArrayAllocationExpression sa -> exprUsesContextualField(sa.size());
             case StringInterpolationExpression si -> {
                 for (Expression part : si.expressions()) {
@@ -3960,7 +3960,7 @@ public final class DeclarationCollector {
             case PointerSemanticType _, ManagedRefSemanticType _, FunctionSemanticType _,
                  ObjectSemanticType _, DummySemanticType _ -> true;
             case StringSemanticType _ -> true;
-            case SliceSemanticType _, SliceViewSemanticType _ -> true;
+            case SliceSemanticType _, SliceViewSemanticType _, RectangularArraySemanticType _ -> true;
             case CompositeSemanticType comp -> comp.isClass() || comp.isInterface() || comp.isDummy();
             default -> false;
         };

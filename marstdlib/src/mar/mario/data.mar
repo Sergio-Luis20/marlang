@@ -1,0 +1,589 @@
+import parent mario;
+
+/**
+ * Binary output stream wrapper for writing primitive types and length-prefixed
+ * UTF-8 strings in a configurable `bytes.ByteOrder` (default: Big-Endian).
+ *
+ * Uses small stack-allocated staging buffers so primitive writes incur zero
+ * heap allocations.
+ *
+ * @see DataInputStream
+ * @see OutputStream
+ * @since 0.1.7
+ */
+class DataOutputStream extends OutputStream {
+  private OutputStream out;
+  private ByteOrder order;
+  private boolean closeUnderlying;
+
+  /** Byte order used when encoding multi-byte values. */
+  ByteOrder byteOrder => order;
+
+  /**
+   * Wraps `out` using `ByteOrder.BIG_ENDIAN` and closes `out` on `close()`.
+   *
+   * @param out Underlying output stream.
+   * @throws IllegalArgumentException If `out` is `null`.
+   */
+  DataOutputStream(OutputStream out) {
+    this(out, ByteOrder.BIG_ENDIAN, true);
+  }
+
+  /**
+   * Wraps `out` with the specified `order` and closes `out` on `close()`.
+   *
+   * @param out Underlying output stream.
+   * @param order Byte order (`ByteOrder.BIG_ENDIAN` or `ByteOrder.LITTLE_ENDIAN`).
+   * @throws IllegalArgumentException If `out` is `null`.
+   */
+  DataOutputStream(OutputStream out, ByteOrder order) {
+    this(out, order, true);
+  }
+
+  /**
+   * Wraps `out` with custom `order` and underlying close ownership.
+   *
+   * @param out Underlying output stream.
+   * @param order Byte order (`ByteOrder.BIG_ENDIAN` or `ByteOrder.LITTLE_ENDIAN`).
+   * @param closeUnderlying Whether `close()` also closes `out`.
+   * @throws IllegalArgumentException If `out` is `null`.
+   */
+  DataOutputStream(OutputStream out, ByteOrder order, boolean closeUnderlying) {
+    super(not_null(out, "out").fileDescriptor, false);
+    this.out = out;
+    this.order = order;
+    this.closeUnderlying = closeUnderlying;
+  }
+
+  @Override
+  protected void ensureOpen() {
+    if (closed) {
+      throw new IOException("DataOutputStream is closed");
+    }
+  }
+
+  private void writeAllBytes(const ubyte* ptr, ulong len) {
+    ulong written = out.write((const byte*) ptr, 0, len);
+    if (written != len) {
+      throw new IOException("Short write in DataOutputStream (expected \{len} bytes, wrote \{written})");
+    }
+  }
+
+  @Override
+  synchronized ulong write(const byte* ptr, ulong offset, ulong length) {
+    ensureOpen();
+    return out.write(ptr, offset, length);
+  }
+
+  @Override
+  synchronized void writeByte(ubyte value) {
+    ensureOpen();
+    out.writeByte(value);
+  }
+
+  /** Writes a signed 8-bit `byte`. */
+  synchronized void writeSignedByte(byte value) {
+    ensureOpen();
+    out.writeByte((ubyte) value);
+  }
+
+  /** Writes a `boolean` as a single byte (`1` for `true`, `0` for `false`). */
+  synchronized void writeBoolean(boolean value) {
+    ensureOpen();
+    out.writeByte(value ? (ubyte) 1 : (ubyte) 0);
+  }
+
+  /** Writes an unsigned 16-bit `ushort` in this stream's `byteOrder`. */
+  synchronized void writeUShort(ushort value) {
+    ensureOpen();
+    ubyte[2] buf = { 0, 0 };
+    if (order == ByteOrder.BIG_ENDIAN) {
+      write_u16_be(&buf[0], value);
+    } else {
+      write_u16_le(&buf[0], value);
+    }
+    writeAllBytes(&buf[0], 2);
+  }
+
+  /** Writes a signed 16-bit `short` in this stream's `byteOrder`. */
+  synchronized void writeShort(short value) {
+    writeUShort((ushort) value);
+  }
+
+  /** Writes an unsigned 32-bit `uint` in this stream's `byteOrder`. */
+  synchronized void writeUInt(uint value) {
+    ensureOpen();
+    ubyte[4] buf = { 0, 0, 0, 0 };
+    if (order == ByteOrder.BIG_ENDIAN) {
+      write_u32_be(&buf[0], value);
+    } else {
+      write_u32_le(&buf[0], value);
+    }
+    writeAllBytes(&buf[0], 4);
+  }
+
+  /** Writes a signed 32-bit `int` in this stream's `byteOrder`. */
+  synchronized void writeInt(int value) {
+    writeUInt((uint) value);
+  }
+
+  /** Writes an unsigned 64-bit `ulong` in this stream's `byteOrder`. */
+  synchronized void writeULong(ulong value) {
+    ensureOpen();
+    ubyte[8] buf = { 0, 0, 0, 0, 0, 0, 0, 0 };
+    if (order == ByteOrder.BIG_ENDIAN) {
+      write_u64_be(&buf[0], value);
+    } else {
+      write_u64_le(&buf[0], value);
+    }
+    writeAllBytes(&buf[0], 8);
+  }
+
+  /** Writes a signed 64-bit `long` in this stream's `byteOrder`. */
+  synchronized void writeLong(long value) {
+    writeULong((ulong) value);
+  }
+
+  /** Writes an unsigned 128-bit `ucent` in this stream's `byteOrder`. */
+  synchronized void writeUCent(ucent value) {
+    ensureOpen();
+    ubyte[16] buf = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    if (order == ByteOrder.BIG_ENDIAN) {
+      write_u128_be(&buf[0], value);
+    } else {
+      write_u128_le(&buf[0], value);
+    }
+    writeAllBytes(&buf[0], 16);
+  }
+
+  /** Writes a signed 128-bit `cent` in this stream's `byteOrder`. */
+  synchronized void writeCent(cent value) {
+    writeUCent((ucent) value);
+  }
+
+  /** Writes an IEEE 754 binary16 `half` in this stream's `byteOrder`. */
+  synchronized void writeHalf(half value) {
+    ensureOpen();
+    ubyte[2] buf = { 0, 0 };
+    if (order == ByteOrder.BIG_ENDIAN) {
+      write_f16_be(&buf[0], value);
+    } else {
+      write_f16_le(&buf[0], value);
+    }
+    writeAllBytes(&buf[0], 2);
+  }
+
+  /** Writes an IEEE 754 binary32 `float` in this stream's `byteOrder`. */
+  synchronized void writeFloat(float value) {
+    ensureOpen();
+    ubyte[4] buf = { 0, 0, 0, 0 };
+    if (order == ByteOrder.BIG_ENDIAN) {
+      write_f32_be(&buf[0], value);
+    } else {
+      write_f32_le(&buf[0], value);
+    }
+    writeAllBytes(&buf[0], 4);
+  }
+
+  /** Writes an IEEE 754 binary64 `double` in this stream's `byteOrder`. */
+  synchronized void writeDouble(double value) {
+    ensureOpen();
+    ubyte[8] buf = { 0, 0, 0, 0, 0, 0, 0, 0 };
+    if (order == ByteOrder.BIG_ENDIAN) {
+      write_f64_be(&buf[0], value);
+    } else {
+      write_f64_le(&buf[0], value);
+    }
+    writeAllBytes(&buf[0], 8);
+  }
+
+  /** Writes an IEEE 754 binary128 `decimal` in this stream's `byteOrder`. */
+  synchronized void writeDecimal(decimal value) {
+    ensureOpen();
+    ubyte[16] buf = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    if (order == ByteOrder.BIG_ENDIAN) {
+      write_f128_be(&buf[0], value);
+    } else {
+      write_f128_le(&buf[0], value);
+    }
+    writeAllBytes(&buf[0], 16);
+  }
+
+  /** Writes a Unicode scalar `char` as a 32-bit unsigned code point in `byteOrder`. */
+  synchronized void writeChar(char value) {
+    writeUInt((uint) value);
+  }
+
+  /**
+   * Writes a UTF-8 `string` prefixed by its 32-bit unsigned byte length in `byteOrder`.
+   *
+   * @param text String to encode.
+   * @throws IOException If `text.length > uint.MAX_VALUE` or writing fails.
+   */
+  synchronized void writeString(string text) {
+    ensureOpen();
+    if (text.length > (ulong) uint.MAX_VALUE) {
+      throw new IOException("String byte length \{text.length} exceeds 32-bit length prefix");
+    }
+    writeUInt((uint) text.length);
+    if (text.length > 0) {
+      writeAllBytes(text.buffer, text.length);
+    }
+  }
+
+  /**
+   * Writes a UTF-8 `string` prefixed by its 16-bit unsigned byte length in `byteOrder`.
+   *
+   * @param text String to encode (at most 65535 UTF-8 bytes).
+   * @throws IOException If `text.length > ushort.MAX_VALUE` or writing fails.
+   */
+  synchronized void writeShortString(string text) {
+    ensureOpen();
+    if (text.length > (ulong) ushort.MAX_VALUE) {
+      throw new IOException("String byte length \{text.length} exceeds 16-bit length prefix");
+    }
+    writeUShort((ushort) text.length);
+    if (text.length > 0) {
+      writeAllBytes(text.buffer, text.length);
+    }
+  }
+
+  @Override
+  synchronized void flush() {
+    ensureOpen();
+    out.flush();
+  }
+
+  @Override
+  synchronized void close() {
+    if (closed) {
+      return;
+    }
+    try {
+      out.flush();
+    } finally {
+      closed = true;
+      if (closeUnderlying) {
+        out.close();
+      }
+    }
+  }
+}
+
+/**
+ * Binary input stream wrapper for reading primitive types and length-prefixed
+ * UTF-8 strings in a configurable `bytes.ByteOrder` (default: Big-Endian).
+ *
+ * Every typed read either consumes the exact required number of bytes or throws
+ * `IOException` on premature end-of-stream.
+ *
+ * @see DataOutputStream
+ * @see InputStream
+ * @since 0.1.7
+ */
+class DataInputStream extends InputStream {
+  private InputStream input;
+  private ByteOrder order;
+  private boolean closeUnderlying;
+
+  /** Byte order used when decoding multi-byte values. */
+  ByteOrder byteOrder => order;
+
+  @Override
+  ulong available {
+    get {
+      ensureOpen();
+      return input.available;
+    }
+  }
+
+  /**
+   * Wraps `input` using `ByteOrder.BIG_ENDIAN` and closes `input` on `close()`.
+   *
+   * @param input Underlying input stream.
+   * @throws IllegalArgumentException If `input` is `null`.
+   */
+  DataInputStream(InputStream input) {
+    this(input, ByteOrder.BIG_ENDIAN, true);
+  }
+
+  /**
+   * Wraps `input` with the specified `order` and closes `input` on `close()`.
+   *
+   * @param input Underlying input stream.
+   * @param order Byte order (`ByteOrder.BIG_ENDIAN` or `ByteOrder.LITTLE_ENDIAN`).
+   * @throws IllegalArgumentException If `input` is `null`.
+   */
+  DataInputStream(InputStream input, ByteOrder order) {
+    this(input, order, true);
+  }
+
+  /**
+   * Wraps `input` with custom `order` and underlying close ownership.
+   *
+   * @param input Underlying input stream.
+   * @param order Byte order (`ByteOrder.BIG_ENDIAN` or `ByteOrder.LITTLE_ENDIAN`).
+   * @param closeUnderlying Whether `close()` also closes `input`.
+   * @throws IllegalArgumentException If `input` is `null`.
+   */
+  DataInputStream(InputStream input, ByteOrder order, boolean closeUnderlying) {
+    super(not_null(input, "input").fileDescriptor, false);
+    this.input = input;
+    this.order = order;
+    this.closeUnderlying = closeUnderlying;
+  }
+
+  @Override
+  protected void ensureOpen() {
+    if (closed) {
+      throw new IOException("DataInputStream is closed");
+    }
+  }
+
+  private void readExact(ubyte* dst, ulong count) {
+    ulong total = 0;
+    while (total < count) {
+      ulong n = input.read((byte*) dst, total, count - total);
+      if (n == 0) {
+        throw new IOException("Unexpected end of stream in DataInputStream (needed \{count} bytes, got \{total})");
+      }
+      total += n;
+    }
+  }
+
+  @Override
+  synchronized ulong read(byte* ptr, ulong offset, ulong length) {
+    ensureOpen();
+    return input.read(ptr, offset, length);
+  }
+
+  @Override
+  synchronized ubyte? readByte() {
+    ensureOpen();
+    return input.readByte();
+  }
+
+  /**
+   * Reads exactly `buffer.length` bytes into `buffer`, throwing `IOException` on EOF.
+   *
+   * @param buffer Destination byte array.
+   * @throws IOException If end-of-stream is reached before filling `buffer`.
+   */
+  synchronized void readFully(ubyte[] buffer) {
+    ensureOpen();
+    if (buffer.length > 0) {
+      readExact(buffer.buffer, buffer.length);
+    }
+  }
+
+  /**
+   * Reads exactly `buffer.length` bytes into `buffer`, throwing `IOException` on EOF.
+   *
+   * @param buffer Destination slice view.
+   * @throws IOException If end-of-stream is reached before filling `buffer`.
+   */
+  synchronized void readFully(Slice<ubyte> buffer) {
+    ensureOpen();
+    if (buffer.length > 0) {
+      readExact(buffer.buffer, buffer.length);
+    }
+  }
+
+  /**
+   * Skips and discards exactly `count` bytes from this stream.
+   *
+   * @param count Number of bytes to skip.
+   * @throws IOException If end-of-stream is reached before `count` bytes are skipped.
+   */
+  synchronized void skipExact(ulong count) {
+    ensureOpen();
+    ubyte[256] scratch = {
+      0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+      0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+      0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+      0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+      0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+      0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+      0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+      0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+    };
+    ulong remaining = count;
+    while (remaining > 0) {
+      ulong step = remaining > 256 ? 256 : remaining;
+      readExact(&scratch[0], step);
+      remaining -= step;
+    }
+  }
+
+  /** Reads a single unsigned byte, throwing `IOException` on EOF. */
+  synchronized ubyte readUByte() {
+    ensureOpen();
+    ubyte[1] buf = { 0 };
+    readExact(&buf[0], 1);
+    return buf[0];
+  }
+
+  /** Reads a single signed `byte`, throwing `IOException` on EOF. */
+  synchronized byte readSignedByte() {
+    return (byte) readUByte();
+  }
+
+  /** Reads a single byte and returns `true` if non-zero, throwing `IOException` on EOF. */
+  synchronized boolean readBoolean() {
+    return readUByte() != 0;
+  }
+
+  /** Reads an unsigned 16-bit `ushort` in this stream's `byteOrder`. */
+  synchronized ushort readUShort() {
+    ensureOpen();
+    ubyte[2] buf = { 0, 0 };
+    readExact(&buf[0], 2);
+    return order == ByteOrder.BIG_ENDIAN ? read_u16_be(&buf[0]) : read_u16_le(&buf[0]);
+  }
+
+  /** Reads a signed 16-bit `short` in this stream's `byteOrder`. */
+  synchronized short readShort() {
+    return (short) readUShort();
+  }
+
+  /** Reads an unsigned 32-bit `uint` in this stream's `byteOrder`. */
+  synchronized uint readUInt() {
+    ensureOpen();
+    ubyte[4] buf = { 0, 0, 0, 0 };
+    readExact(&buf[0], 4);
+    return order == ByteOrder.BIG_ENDIAN ? read_u32_be(&buf[0]) : read_u32_le(&buf[0]);
+  }
+
+  /** Reads a signed 32-bit `int` in this stream's `byteOrder`. */
+  synchronized int readInt() {
+    return (int) readUInt();
+  }
+
+  /** Reads an unsigned 64-bit `ulong` in this stream's `byteOrder`. */
+  synchronized ulong readULong() {
+    ensureOpen();
+    ubyte[8] buf = { 0, 0, 0, 0, 0, 0, 0, 0 };
+    readExact(&buf[0], 8);
+    return order == ByteOrder.BIG_ENDIAN ? read_u64_be(&buf[0]) : read_u64_le(&buf[0]);
+  }
+
+  /** Reads a signed 64-bit `long` in this stream's `byteOrder`. */
+  synchronized long readLong() {
+    return (long) readULong();
+  }
+
+  /** Reads an unsigned 128-bit `ucent` in this stream's `byteOrder`. */
+  synchronized ucent readUCent() {
+    ensureOpen();
+    ubyte[16] buf = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    readExact(&buf[0], 16);
+    return order == ByteOrder.BIG_ENDIAN ? read_u128_be(&buf[0]) : read_u128_le(&buf[0]);
+  }
+
+  /** Reads a signed 128-bit `cent` in this stream's `byteOrder`. */
+  synchronized cent readCent() {
+    return (cent) readUCent();
+  }
+
+  /** Reads an IEEE 754 binary16 `half` in this stream's `byteOrder`. */
+  synchronized half readHalf() {
+    ensureOpen();
+    ubyte[2] buf = { 0, 0 };
+    readExact(&buf[0], 2);
+    return order == ByteOrder.BIG_ENDIAN ? read_f16_be(&buf[0]) : read_f16_le(&buf[0]);
+  }
+
+  /** Reads an IEEE 754 binary32 `float` in this stream's `byteOrder`. */
+  synchronized float readFloat() {
+    ensureOpen();
+    ubyte[4] buf = { 0, 0, 0, 0 };
+    readExact(&buf[0], 4);
+    return order == ByteOrder.BIG_ENDIAN ? read_f32_be(&buf[0]) : read_f32_le(&buf[0]);
+  }
+
+  /** Reads an IEEE 754 binary64 `double` in this stream's `byteOrder`. */
+  synchronized double readDouble() {
+    ensureOpen();
+    ubyte[8] buf = { 0, 0, 0, 0, 0, 0, 0, 0 };
+    readExact(&buf[0], 8);
+    return order == ByteOrder.BIG_ENDIAN ? read_f64_be(&buf[0]) : read_f64_le(&buf[0]);
+  }
+
+  /** Reads an IEEE 754 binary128 `decimal` in this stream's `byteOrder`. */
+  synchronized decimal readDecimal() {
+    ensureOpen();
+    ubyte[16] buf = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    readExact(&buf[0], 16);
+    return order == ByteOrder.BIG_ENDIAN ? read_f128_be(&buf[0]) : read_f128_le(&buf[0]);
+  }
+
+  /**
+   * Reads a 32-bit Unicode scalar value as `char`.
+   *
+   * @throws IOException On EOF or if the code point is outside valid Unicode scalar range.
+   */
+  synchronized char readChar() {
+    uint cp = readUInt();
+    if (cp > 0x10FFFFu32 || (cp >= 0xD800u32 && cp <= 0xDFFFu32)) {
+      throw new IOException("Invalid Unicode scalar value: \{cp}");
+    }
+    return (char) cp;
+  }
+
+  /**
+   * Reads a UTF-8 `string` prefixed by a 32-bit unsigned byte length, rejecting
+   * lengths larger than `maxBytes`.
+   *
+   * @param maxBytes Maximum allowed byte length (protects against untrusted length prefixes).
+   * @throws IOException On EOF or if the encoded length exceeds `maxBytes`.
+   */
+  synchronized string readString(ulong maxBytes) {
+    ensureOpen();
+    ulong len = (ulong) readUInt();
+    if (len > maxBytes) {
+      throw new IOException("Encoded string length \{len} exceeds maximum allowed \{maxBytes} bytes");
+    }
+    if (len == 0) {
+      return "";
+    }
+    ubyte[] raw = new ubyte[len];
+    readExact(raw.buffer, len);
+    return string.fromBytes(raw);
+  }
+
+  /**
+   * Reads a UTF-8 `string` prefixed by a 32-bit unsigned byte length.
+   *
+   * @throws IOException On premature end-of-stream.
+   */
+  synchronized string readString() {
+    return readString((ulong) uint.MAX_VALUE);
+  }
+
+  /**
+   * Reads a UTF-8 `string` prefixed by a 16-bit unsigned byte length.
+   *
+   * @throws IOException On premature end-of-stream.
+   */
+  synchronized string readShortString() {
+    ensureOpen();
+    ulong len = (ulong) readUShort();
+    if (len == 0) {
+      return "";
+    }
+    ubyte[] raw = new ubyte[len];
+    readExact(raw.buffer, len);
+    return string.fromBytes(raw);
+  }
+
+  @Override
+  synchronized void close() {
+    if (closed) {
+      return;
+    }
+    closed = true;
+    if (closeUnderlying) {
+      input.close();
+    }
+  }
+}

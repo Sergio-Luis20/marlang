@@ -1,36 +1,6 @@
 import parent collections;
 
 /**
- * Sequential read-only forward cursor over elements of type `T`.
- *
- * Implementations in `collections` are fail-fast in safe contexts (throwing
- * `ConcurrentModificationException` if the backing collection is structurally
- * modified) and provide `@UnsafeCall` siblings for unchecked iteration inside
- * lexical `unsafe { ... }` blocks.
- *
- * @see Iterator
- * @see ReadOnlyIterable
- * @see ConcurrentModificationException
- * @since 0.1.4
- */
-interface ReadOnlyIterator<T> {
-  /**
-   * Returns `true` if there is at least one more element to visit.
-   *
-   * @throws ConcurrentModificationException If the backing collection was structurally modified (safe context only).
-   */
-  boolean hasNext();
-
-  /**
-   * Advances the cursor and returns the next element.
-   *
-   * @throws NoSuchElementException If no more elements remain.
-   * @throws ConcurrentModificationException If the backing collection was structurally modified (safe context only).
-   */
-  T next();
-}
-
-/**
  * Mutable forward cursor over elements of type `T`, extending `ReadOnlyIterator<T>`
  * with in-place `remove()`.
  *
@@ -49,46 +19,6 @@ interface Iterator<T> extends ReadOnlyIterator<T> {
    *         modified externally (safe context only).
    */
   void remove();
-}
-
-/**
- * Marks a container that can produce a read-only cursor (`ReadOnlyIterator<T>`)
- * over its elements.
- *
- * @see ReadOnlyIterator
- * @see Iterable
- * @since 0.1.4
- */
-interface ReadOnlyIterable<T> {
-  /** Returns a new read-only iterator positioned before the first element. */
-  ReadOnlyIterator<T> iterator();
-
-  /**
-   * Invokes `action` for each element in iteration order.
-   *
-   * @throws NullPointerException If `action` is `null`.
-   * @throws ConcurrentModificationException If structurally modified during traversal (safe context only).
-   */
-  default void forEach(Consumer<T> action) {
-    if (action == null) {
-      throw new NullPointerException("action must not be null.");
-    }
-    ReadOnlyIterator<T> it = iterator();
-    while (it.hasNext()) {
-      action.accept(it.next());
-    }
-  }
-
-  @UnsafeCall
-  default void forEach(Consumer<T> action) {
-    if (action == null) {
-      throw new NullPointerException("action must not be null.");
-    }
-    ReadOnlyIterator<T> it = iterator();
-    while (it.hasNext()) {
-      action.accept(it.next());
-    }
-  }
 }
 
 /**

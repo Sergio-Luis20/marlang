@@ -649,6 +649,9 @@ public final class TypeResolver {
             }
             return new FixedArraySemanticType(element, lenVal.longValue());
         }
+        if (arr.isRectangular()) {
+            return new RectangularArraySemanticType(element, arr.rank());
+        }
         return new SliceSemanticType(element);
     }
 

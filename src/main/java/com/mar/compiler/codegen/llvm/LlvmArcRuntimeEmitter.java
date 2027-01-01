@@ -139,6 +139,7 @@ final class LlvmArcRuntimeEmitter {
                 + "i32 7, label %" + loLbl
                 + " i32 8, label %" + loLbl
                 + " i32 10, label %" + loLbl
+                + " i32 11, label %" + loLbl
                 + " i32 9, label %" + fatLbl + " ]");
 
         fn.startBlock(loLbl);

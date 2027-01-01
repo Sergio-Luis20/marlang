@@ -1906,6 +1906,7 @@ public final class SemanticModel {
             case PointerSemanticType p -> registerNestedComposites(p.pointee(), sourceModel);
             case ManagedRefSemanticType r -> registerNestedComposites(r.target(), sourceModel);
             case SliceSemanticType s -> registerNestedComposites(s.elementType(), sourceModel);
+            case RectangularArraySemanticType r -> registerNestedComposites(r.elementType(), sourceModel);
             case SliceViewSemanticType sv -> registerNestedComposites(sv.elementType(), sourceModel);
             case FixedArraySemanticType fa -> registerNestedComposites(fa.elementType(), sourceModel);
             case FunctionSemanticType f -> {
@@ -2430,6 +2431,7 @@ public final class SemanticModel {
         SLICE,
         SLICE_VIEW,
         FIXED_ARRAY,
+        RECT_ARRAY,
         STRING_UTF8,
         ITERABLE
     }

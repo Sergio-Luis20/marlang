@@ -26,6 +26,7 @@
 
 import bytes;
 import collections;
+import mario;
 import math;
 import mem;
 import random;

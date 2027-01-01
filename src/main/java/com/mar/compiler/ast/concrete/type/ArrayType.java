@@ -5,17 +5,31 @@ import com.mar.compiler.Token;
 import com.mar.compiler.ast.ASTVisitor;
 import com.mar.compiler.ast.MarType;
 
-public record ArrayType(MarType baseType, Token sizeToken, Token closeBracketToken) implements MarType {
+public record ArrayType(MarType baseType, Token sizeToken, Token closeBracketToken, int rank) implements MarType {
+    public ArrayType {
+        if (rank < 1) {
+            throw new IllegalArgumentException("ArrayType rank must be >= 1, got " + rank);
+        }
+    }
+
     public ArrayType(MarType baseType) {
-        this(baseType, null, null);
+        this(baseType, null, null, 1);
     }
 
     public ArrayType(MarType baseType, Token sizeToken) {
-        this(baseType, sizeToken, null);
+        this(baseType, sizeToken, null, 1);
+    }
+
+    public ArrayType(MarType baseType, Token sizeToken, Token closeBracketToken) {
+        this(baseType, sizeToken, closeBracketToken, 1);
     }
 
     public boolean isFixedSize() {
         return sizeToken != null;
+    }
+
+    public boolean isRectangular() {
+        return rank > 1;
     }
 
     @Override

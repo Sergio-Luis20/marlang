@@ -260,6 +260,18 @@ public final class NameMangler {
         return "__mar_clone_" + dummyType.ownerModule().manglePrefix() + MangleCodec.encodeIdent(dummyType.name());
     }
 
+    public static String mangleDynSliceDesc(SemanticType elemType) {
+        return "__mar_dsd_" + encodeType(elemType);
+    }
+
+    public static String mangleDynSliceGet(SemanticType elemType) {
+        return "__mar_dsg_" + encodeType(elemType);
+    }
+
+    public static String mangleDynSliceSet(SemanticType elemType) {
+        return "__mar_dss_" + encodeType(elemType);
+    }
+
     // ==================== ARC Drop Function Symbols ====================
 
     public static String mangleDropFunction(CompositeSemanticType owner) {
@@ -426,6 +438,7 @@ public final class NameMangler {
             case PointerSemanticType ptr -> "P" + encodeType(ptr.pointee());
             case ManagedRefSemanticType ref -> "R" + encodeType(ref.target());
             case SliceSemanticType slice -> "A" + encodeType(slice.elementType());
+            case RectangularArraySemanticType rect -> "N" + rect.rank() + "_" + encodeType(rect.elementType());
             case SliceViewSemanticType view -> "V" + encodeType(view.elementType());
             case FixedArraySemanticType fa -> "X" + fa.length() + "_" + encodeType(fa.elementType());
             case FunctionSemanticType fn -> {

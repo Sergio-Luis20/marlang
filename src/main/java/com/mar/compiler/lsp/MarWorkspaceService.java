@@ -1611,6 +1611,12 @@ public final class MarWorkspaceService {
                     items.putIfAbsent(m, makeCompletionItem(m, 2, "string"));
                 }
             }
+        } else if (t instanceof RectangularArraySemanticType) {
+            for (String m : List.of("length", "buffer", "rank", "dim", "size", "intLength", "uintLength", "clone", "toArray")) {
+                if (m.startsWith(prefix)) {
+                    items.putIfAbsent(m, makeCompletionItem(m, (m.equals("length") || m.equals("buffer") || m.equals("rank")) ? 10 : 2, t.displayName()));
+                }
+            }
         } else if (t instanceof SliceSemanticType || t instanceof SliceViewSemanticType || t instanceof FixedArraySemanticType) {
             for (String m : List.of("length", "buffer", "size", "intLength", "uintLength", "clone", "toArray", "get", "set", "slice")) {
                 if (m.startsWith(prefix)) {

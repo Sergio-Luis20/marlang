@@ -1,6 +1,11 @@
 import mario;
+import bytes;
+import concurrent;
+import time;
 import strings;
 import testing;
+
+extern long __mar_arc_live_count();
 
 void test_memory_and_buffered_streams() {
   ByteArrayOutputStream baos = new ByteArrayOutputStream();
@@ -148,12 +153,220 @@ void test_throwable_print_stack_trace_to_streams_and_writers() {
   }
 }
 
+
+void test_data_streams_be_and_le() {
+  long baseLive = __mar_arc_live_count();
+  {
+    // 1. Big-Endian round-trip of all primitive types + strings
+    ByteArrayOutputStream rawBe = new ByteArrayOutputStream();
+    try (DataOutputStream dos = new DataOutputStream(rawBe, ByteOrder.BIG_ENDIAN, false)) {
+      dos.writeBoolean(true);
+      dos.writeBoolean(false);
+      dos.writeByte(0xABu8);
+      dos.writeSignedByte(-42);
+      dos.writeShort(-12345);
+      dos.writeUShort(54321);
+      dos.writeInt(-0x12345678);
+      dos.writeUInt(0xDEADBEEFu32);
+      dos.writeLong(-0x0102030405060708l);
+      dos.writeULong(0xFEDCBA9876543210ul);
+      dos.writeHalf((half) 3.5);
+      dos.writeFloat(1.25f);
+      dos.writeDouble(-98765.4321);
+      dos.writeChar('🚀');
+      dos.writeString("Olá Mar!");
+      dos.writeShortString("ok");
+    }
+
+    ubyte[] encoded = rawBe.toByteArray();
+    // Verify Big-Endian wire order of 0xDEADBEEF at expected offset (1+1+1+1+2+2+4 = 12)
+    assert_equals(0xDEu8, encoded[12]);
+    assert_equals(0xADu8, encoded[13]);
+    assert_equals(0xBEu8, encoded[14]);
+    assert_equals(0xEFu8, encoded[15]);
+
+    try (DataInputStream dis = new DataInputStream(new ByteArrayInputStream(encoded), ByteOrder.BIG_ENDIAN)) {
+      assert_true(dis.readBoolean());
+      assert_false(dis.readBoolean());
+      assert_equals(0xABu8, dis.readUByte());
+      assert_equals((byte) -42, dis.readSignedByte());
+      assert_equals((short) -12345, dis.readShort());
+      assert_equals((ushort) 54321, dis.readUShort());
+      assert_equals(-0x12345678, dis.readInt());
+      assert_equals(0xDEADBEEFu32, dis.readUInt());
+      assert_equals(-0x0102030405060708l, dis.readLong());
+      assert_equals(0xFEDCBA9876543210ul, dis.readULong());
+      assert_approx(3.5, (double) dis.readHalf(), 0.01);
+      assert_approx(1.25, (double) dis.readFloat(), 0.0001);
+      assert_approx(-98765.4321, dis.readDouble(), 0.000001);
+      assert_equals('🚀', dis.readChar());
+      assert_equals("Olá Mar!", dis.readString(64));
+      assert_equals("ok", dis.readShortString());
+      assert_throws<IOException>(() -> { var _ = dis.readUByte(); });
+    }
+
+    // 2. Little-Endian round-trip + maxBytes guard
+    ByteArrayOutputStream rawLe = new ByteArrayOutputStream();
+    try (DataOutputStream dos = new DataOutputStream(rawLe, ByteOrder.LITTLE_ENDIAN, false)) {
+      dos.writeUInt(0x11223344u32);
+      dos.writeString("hello world");
+    }
+    ubyte[] leBytes = rawLe.toByteArray();
+    assert_equals(0x44u8, leBytes[0]);
+    assert_equals(0x33u8, leBytes[1]);
+    assert_equals(0x22u8, leBytes[2]);
+    assert_equals(0x11u8, leBytes[3]);
+
+    try (DataInputStream dis = new DataInputStream(new ByteArrayInputStream(leBytes), ByteOrder.LITTLE_ENDIAN)) {
+      assert_equals(0x11223344u32, dis.readUInt());
+      assert_throws<IOException>(() -> { var _ = dis.readString(4); });
+    }
+  }
+  assert_equals(baseLive, __mar_arc_live_count());
+}
+
+void test_decorator_streams() {
+  long baseLive = __mar_arc_live_count();
+  {
+    // 1. NullInputStream / NullOutputStream
+    try (NullInputStream nin = new NullInputStream(); NullOutputStream nout = new NullOutputStream()) {
+      assert_equals(0ul, nin.available);
+      assert_equals(0ul, nin.readAllBytes().length);
+      assert_true(nin.readByte() == null);
+      assert_equals(5ul, nout.write("hello"));
+      nout.writeByte(0x42u8);
+      nout.flush();
+    }
+
+    // 2. LimitedInputStream (truncate & strict modes)
+    try (LimitedInputStream trunc = new LimitedInputStream(new ByteArrayInputStream("abcdefgh".toBytes()), 4, false)) {
+      assert_equals(4ul, trunc.limit);
+      assert_equals("abcd", string.fromBytes(trunc.readAllBytes()));
+      assert_equals(4ul, trunc.bytesRead);
+      assert_equals(0ul, trunc.remaining);
+    }
+    try (LimitedInputStream exact = new LimitedInputStream(new ByteArrayInputStream("abcd".toBytes()), 4, true)) {
+      assert_equals("abcd", string.fromBytes(exact.readAllBytes()));
+    }
+    try (LimitedInputStream over = new LimitedInputStream(new ByteArrayInputStream("abcde".toBytes()), 4, true)) {
+      ubyte[] first4 = over.readNBytes(4);
+      assert_equals("abcd", string.fromBytes(first4));
+      assert_throws<IOException>(() -> { var _ = over.readByte(); });
+    }
+
+    // 3. CountingInputStream / CountingOutputStream + TeeOutputStream
+    ByteArrayOutputStream sinkA = new ByteArrayOutputStream();
+    ByteArrayOutputStream sinkB = new ByteArrayOutputStream();
+    try (CountingOutputStream cout = new CountingOutputStream(new TeeOutputStream(sinkA, sinkB, false), true)) {
+      cout.write("Mar");
+      cout.writeByte((ubyte) '!');
+      assert_equals(4ul, cout.bytesWritten);
+      cout.resetCount();
+      cout.write("2027");
+      assert_equals(4ul, cout.bytesWritten);
+    }
+    assert_equals("Mar!2027", sinkA.toString());
+    assert_equals("Mar!2027", sinkB.toString());
+
+    try (CountingInputStream cin = new CountingInputStream(new ByteArrayInputStream("Mar!2027".toBytes()))) {
+      assert_equals((ubyte) 'M', cin.readByte()!);
+      ubyte[] rest = cin.readAllBytes();
+      assert_equals("ar!2027", string.fromBytes(rest));
+      assert_equals(8ul, cin.bytesRead);
+    }
+
+    // 4. SequenceInputStream
+    InputStream[] parts = new InputStream[3];
+    parts[0] = new ByteArrayInputStream("One-".toBytes());
+    parts[1] = new ByteArrayInputStream("Two-".toBytes());
+    parts[2] = new ByteArrayInputStream("Three".toBytes());
+    try (SequenceInputStream seq = new SequenceInputStream(parts)) {
+      assert_equals("One-Two-Three", string.fromBytes(seq.readAllBytes()));
+    }
+
+    // 5. PushbackInputStream (magic-byte sniffing + LIFO order + overflow guard)
+    try (PushbackInputStream pbis = new PushbackInputStream(new ByteArrayInputStream("PNG_DATA".toBytes()), 4)) {
+      ubyte[] magic = pbis.readNBytes(3);
+      assert_equals("PNG", string.fromBytes(magic));
+      pbis.unread(magic);
+      assert_equals(3ul, pbis.pushbackAvailable);
+      pbis.unread((ubyte) '!');
+      assert_throws<IOException>(() -> { pbis.unread((ubyte) 'X'); });
+      assert_equals("!PNG_DATA", string.fromBytes(pbis.readAllBytes()));
+    }
+  }
+  assert_equals(baseLive, __mar_arc_live_count());
+}
+
+void test_piped_streams_threaded_and_interruptible() {
+  // Warm up one-time lazy concurrent globals (LAUNCH_SLOTS / THREAD_REGISTRY) before ARC delta check.
+  JoinHandle<int> warmup = spawn<int>(() -> 1);
+  assert_equals(1, warmup.join());
+
+  long baseLive = __mar_arc_live_count();
+  {
+    // 1. Streaming transfer larger than ring buffer across OS threads
+    PipedInputStream pin = new PipedInputStream(16);
+    PipedOutputStream pout = new PipedOutputStream(pin);
+
+    StringBuilder expectedSb = new StringBuilder();
+    for (int i = 0; i < 40; i++) {
+      expectedSb.append("chunk-\{i};");
+    }
+    string expected = expectedSb.toString();
+
+    JoinHandle<ulong> writer = spawn<ulong>(() -> {
+      try (PipedOutputStream w = pout) {
+        return w.write(expected);
+      }
+    });
+
+    string received = "";
+    try (PipedInputStream r = pin) {
+      received = string.fromBytes(r.readAllBytes());
+    }
+    ulong wrote = writer.join();
+    assert_equals(expected.length, wrote);
+    assert_equals(expected, received);
+
+    // 2. Broken pipe throws IOException when reader closes early
+    try (PipedInputStream pin2 = new PipedInputStream(8); PipedOutputStream pout2 = new PipedOutputStream(pin2)) {
+      pin2.close();
+      assert_throws<IOException>(() -> { pout2.write("boom"); });
+    }
+
+    // 3. Interruptible blocking read wakes up immediately with InterruptedException
+    PipedInputStream pin3 = new PipedInputStream(8);
+    PipedOutputStream pout3 = new PipedOutputStream(pin3);
+    AtomicBool interruptedCaught = new AtomicBool(false);
+    JoinHandle<int> reader = spawn<int>(() -> {
+      try {
+        var _ = pin3.readByte();
+        return 0;
+      } catch (InterruptedException _) {
+        interruptedCaught.store(true);
+        return 1;
+      }
+    });
+    sleep(Duration.ofMillis(25));
+    reader.interrupt();
+    assert_equals(1, reader.join());
+    assert_true(interruptedCaught.load());
+    pin3.close();
+    pout3.close();
+  }
+  assert_equals(baseLive, __mar_arc_live_count());
+}
+
 int main() {
   test_memory_and_buffered_streams();
   test_charsets_and_text_readers_writers();
   test_file_seek_and_open_modes();
   test_mario_stream_and_charset_edges();
   test_throwable_print_stack_trace_to_streams_and_writers();
+  test_data_streams_be_and_le();
+  test_decorator_streams();
+  test_piped_streams_threaded_and_interruptible();
   stdout.println("ALL mario tests passed!");
   return 0;
 }

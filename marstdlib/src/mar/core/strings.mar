@@ -7,6 +7,80 @@ private extern void* memcpy(void* dst, const void* src, ulong n);
 private extern ulong strlen(const byte* s);
 
 /**
+ * Incremental UTF-8 code-point iterator backing `string.iterator()`.
+ *
+ * Decodes valid 1- to 4-byte UTF-8 sequences directly from the string's byte
+ * buffer without allocating an intermediate `char[]`, yielding U+FFFD on
+ * malformed byte sequences (matching simplified `for (var c : s)`).
+ *
+ * @since 0.1.7
+ */
+private class StringCharIterator implements ReadOnlyIterator<char> {
+  private string source;
+  private ulong pos;
+
+  StringCharIterator(string source) {
+    this.source = source;
+    this.pos = 0;
+  }
+
+  @Override
+  boolean hasNext() {
+    return pos < source.length;
+  }
+
+  @Override
+  char next() {
+    ulong len = source.length;
+    if (pos >= len) {
+      throw new NoSuchElementException("StringCharIterator has no more characters.");
+    }
+    const ubyte* buf = source.buffer;
+    uint b0 = (uint) buf[pos];
+    if (b0 < 0x80u32) {
+      pos++;
+      return (char) b0;
+    }
+    if ((b0 & 0xE0u32) == 0xC0u32 && pos + 1 < len) {
+      uint b1 = (uint) buf[pos + 1];
+      if ((b1 & 0xC0u32) == 0x80u32) {
+        uint cp = ((b0 & 0x1Fu32) << 6u32) | (b1 & 0x3Fu32);
+        if (cp >= 0x80u32) {
+          pos += 2;
+          return (char) cp;
+        }
+      }
+    } else if ((b0 & 0xF0u32) == 0xE0u32 && pos + 2 < len) {
+      uint b1 = (uint) buf[pos + 1];
+      uint b2 = (uint) buf[pos + 2];
+      if ((b1 & 0xC0u32) == 0x80u32 && (b2 & 0xC0u32) == 0x80u32) {
+        uint cp = ((b0 & 0x0Fu32) << 12u32) | ((b1 & 0x3Fu32) << 6u32) | (b2 & 0x3Fu32);
+        if (cp >= 0x800u32 && (cp < 0xD800u32 || cp > 0xDFFFu32)) {
+          pos += 3;
+          return (char) cp;
+        }
+      }
+    } else if ((b0 & 0xF8u32) == 0xF0u32 && pos + 3 < len) {
+      uint b1 = (uint) buf[pos + 1];
+      uint b2 = (uint) buf[pos + 2];
+      uint b3 = (uint) buf[pos + 3];
+      if ((b1 & 0xC0u32) == 0x80u32 && (b2 & 0xC0u32) == 0x80u32 && (b3 & 0xC0u32) == 0x80u32) {
+        uint cp = ((b0 & 0x07u32) << 18u32)
+            | ((b1 & 0x3Fu32) << 12u32)
+            | ((b2 & 0x3Fu32) << 6u32)
+            | (b3 & 0x3Fu32);
+        if (cp >= 0x10000u32 && cp <= 0x10FFFFu32) {
+          pos += 4;
+          return (char) cp;
+        }
+      }
+    }
+    pos++;
+    return (char) 0xFFFDu32;
+  }
+}
+
+/**
  * Compiler-bound companion type backing static factories and instance methods
  * on Mar's built-in UTF-8 `string` type.
  *
@@ -16,7 +90,7 @@ private extern ulong strlen(const byte* s);
  *
  * @since 0.1.0
  */
-private struct String {
+private struct String implements ReadOnlyIterable<char> {
   private string _value;
 
   // -------------------- Static Factories --------------------
@@ -248,5 +322,18 @@ private struct String {
       throw new ArithmeticException("Length exceeds target integer range");
     }
     return (uint) n;
+  }
+
+  /**
+   * Returns a read-only UTF-8 `char` iterator over this string's Unicode code points.
+   *
+   * Note: simplified `for (var c : s)` still uses the compiler's zero-allocation
+   * inline UTF-8 decoding loop automatically.
+   *
+   * @since 0.1.7
+   */
+  @Override
+  ReadOnlyIterator<char> iterator() {
+    return new StringCharIterator(_value);
   }
 }
