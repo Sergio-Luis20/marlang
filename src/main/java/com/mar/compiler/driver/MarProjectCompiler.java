@@ -364,6 +364,7 @@ public final class MarProjectCompiler {
     private final LlvmNativeBackend nativeBackend;
     private final ClangDriver clangDriver;
     private final Path explicitStdlibRoot;
+    private volatile Path explicitStdlibArchive;
     private record CachedParsedFile(
             long fileSize,
             long lastModifiedMillis,
@@ -420,6 +421,50 @@ public final class MarProjectCompiler {
 
     public Path explicitStdlibRoot() {
         return explicitStdlibRoot;
+    }
+
+    public Path explicitStdlibArchive() {
+        return explicitStdlibArchive;
+    }
+
+    public MarProjectCompiler setExplicitStdlibArchive(Path archivePath) {
+        this.explicitStdlibArchive = archivePath != null ? archivePath.toAbsolutePath().normalize() : null;
+        return this;
+    }
+
+    /**
+     * Resolves the effective stdlib source directory for imports, hover docs, and Go To Definition:
+     * prefers the configured/auto-discovered raw {@code marstdlib} source tree, and falls back to
+     * the {@code sources/} directory extracted from {@code explicitStdlibArchive} ({@code --stdlib-lib})
+     * when no raw source tree is present on disk.
+     */
+    public Optional<Path> resolveEffectiveStdlibRoot(Path contextDir) {
+        try {
+            return resolveStdlibRootChecked(contextDir);
+        } catch (StdlibResolver.InvalidStdlibException ignored) {
+            return Optional.empty();
+        }
+    }
+
+    private Optional<Path> resolveStdlibRootChecked(Path contextDir) throws StdlibResolver.InvalidStdlibException {
+        // 1. Explicit --stdlib directory always wins (used for Go To Definition + docs alongside --stdlib-lib)
+        if (explicitStdlibRoot != null) {
+            return StdlibResolver.resolve(explicitStdlibRoot, contextDir);
+        }
+        // 2. If --stdlib-lib was explicitly supplied without --stdlib, prefer the archive's embedded sources/
+        Path arch = this.explicitStdlibArchive;
+        if (arch != null && Files.isRegularFile(arch)) {
+            try {
+                BuildCache cache = BuildCache.open(null).orElse(null);
+                MarLibArchive.LoadedLibrary lib = loadLibraryCached(arch, cache);
+                if (lib != null && Files.isDirectory(lib.sourcesRoot())) {
+                    return Optional.of(lib.sourcesRoot());
+                }
+            } catch (IOException ignored) {
+            }
+        }
+        // 3. Otherwise auto-discover marstdlib on disk (env/ancestors/install dir)
+        return StdlibResolver.resolve(null, contextDir);
     }
 
     public CompilationResult emitIr(Path entryFile, Path sourceRoot) {
@@ -525,7 +570,7 @@ public final class MarProjectCompiler {
         Path stdlibRoot = meta != null ? meta.stdlibRoot() : null;
         if (stdlibRoot == null) {
             try {
-                stdlibRoot = StdlibResolver.resolve(explicitStdlibRoot, absRoot).orElse(null);
+                stdlibRoot = resolveStdlibRootChecked(absRoot).orElse(null);
             } catch (StdlibResolver.InvalidStdlibException e) {
                 return new CompilationResult(false, List.of(), List.of(e.getMessage()), null);
             }
@@ -623,7 +668,10 @@ public final class MarProjectCompiler {
             Path outputArchive,
             BuildOptions options
     ) {
-        return buildMarLibInternal(name, version, sourceRoot, rootModules, resourceDirs, outputArchive, options, false);
+        Path normSrc = sourceRoot != null ? sourceRoot.toAbsolutePath().normalize() : null;
+        boolean autoStdlib = "marstdlib".equals(name)
+                || (normSrc != null && Files.isRegularFile(normSrc.resolve("core.mar")));
+        return buildMarLibInternal(name, version, sourceRoot, rootModules, resourceDirs, outputArchive, options, autoStdlib);
     }
 
     /**
@@ -709,7 +757,7 @@ public final class MarProjectCompiler {
             stdlibRoot = absRoot;
         } else {
             try {
-                stdlibRoot = StdlibResolver.resolve(explicitStdlibRoot, absRoot).orElse(null);
+                stdlibRoot = resolveStdlibRootChecked(absRoot).orElse(null);
             } catch (StdlibResolver.InvalidStdlibException e) {
                 return new LibraryBuildResult(false, null, List.of(), List.of(e.getMessage()), null);
             }
@@ -1142,19 +1190,32 @@ public final class MarProjectCompiler {
             BuildCache cache,
             BuildOptions options
     ) {
-        if (stdlibRoot == null || options == null || options.verifyIr()) {
+        if (options == null || options.verifyIr()) {
             return null;
         }
         String effectiveTriple = nativeBackend.resolveEffectiveTriple(layout.platform());
         String compilerFp = BuildCache.compilerFingerprint();
         List<Path> candidates = new ArrayList<>();
-        if (cache != null) {
-            candidates.add(cache.stdlibDir().resolve(MarLibArchive.precompiledStdlibFileName(effectiveTriple, compilerFp)));
+        Path explicitArch = this.explicitStdlibArchive;
+        if (explicitArch != null) {
+            candidates.add(explicitArch);
         }
-        if (stdlibRoot.getParent() != null) {
-            candidates.add(stdlibRoot.getParent().resolve("marstdlib" + MarLibArchive.EXTENSION));
+        if (stdlibRoot != null) {
+            if (cache != null) {
+                candidates.add(cache.stdlibDir().resolve(MarLibArchive.precompiledStdlibFileName(effectiveTriple, compilerFp)));
+            }
+            if (stdlibRoot.getParent() != null) {
+                candidates.add(stdlibRoot.getParent().resolve("marstdlib" + MarLibArchive.EXTENSION));
+            }
+            candidates.add(stdlibRoot.resolve("marstdlib" + MarLibArchive.EXTENSION));
+            Path pkgRoot = stdlibRoot.endsWith(Path.of("src/mar")) && stdlibRoot.getParent() != null
+                    ? stdlibRoot.getParent().getParent()
+                    : null;
+            if (pkgRoot != null) {
+                candidates.add(pkgRoot.resolve("build/marstdlib" + MarLibArchive.EXTENSION).normalize());
+                candidates.add(pkgRoot.resolve("marstdlib" + MarLibArchive.EXTENSION).normalize());
+            }
         }
-        candidates.add(stdlibRoot.resolve("marstdlib" + MarLibArchive.EXTENSION));
 
         for (Path cand : candidates) {
             if (Files.isRegularFile(cand)) {
@@ -1241,7 +1302,7 @@ public final class MarProjectCompiler {
         Path absRoot = (sourceRoot != null ? sourceRoot : absFocus.getParent()).toAbsolutePath().normalize();
         final Path stdlibRoot;
         try {
-            stdlibRoot = StdlibResolver.resolve(explicitStdlibRoot, absRoot).orElse(null);
+            stdlibRoot = resolveStdlibRootChecked(absRoot).orElse(null);
         } catch (StdlibResolver.InvalidStdlibException e) {
             return new ProjectAnalysisResult(false, absFocus, List.of(), Map.of(), List.of(e.getMessage()));
         }
@@ -1613,7 +1674,7 @@ public final class MarProjectCompiler {
         Path absRoot = (sourceRoot != null ? sourceRoot : absEntry.getParent()).toAbsolutePath().normalize();
         final Path stdlibRoot;
         try {
-            stdlibRoot = StdlibResolver.resolve(explicitStdlibRoot, absRoot).orElse(null);
+            stdlibRoot = resolveStdlibRootChecked(absRoot).orElse(null);
         } catch (StdlibResolver.InvalidStdlibException e) {
             return new CompilationResult(false, List.of(), List.of(e.getMessage()), null);
         }
@@ -1838,8 +1899,10 @@ public final class MarProjectCompiler {
                         String curHash = computeModuleSourceFingerprint(
                                 file, partFilesByRoot.getOrDefault(file, List.of()), model.embeddedSourceFiles(), sourceHashes
                         );
-                        if (cand.get().sourceHash() != null && !cand.get().sourceHash().isEmpty()
-                                && cand.get().sourceHash().equals(curHash)) {
+                        boolean fromArchiveSources = file.startsWith(precompiledStdlib.sourcesRoot());
+                        if (fromArchiveSources
+                                || (cand.get().sourceHash() != null && !cand.get().sourceHash().isEmpty()
+                                && cand.get().sourceHash().equals(curHash))) {
                             hit = cand.get();
                         }
                     }

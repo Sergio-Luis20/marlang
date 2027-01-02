@@ -1167,6 +1167,37 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
     @Override
     public SemanticType visitVariableDeclarationStatement(VariableDeclarationStatement stmt, AnalysisContext context) {
         boolean isGlobal = context.scope().kind() == ScopeKind.MODULE;
+        if (!isGlobal
+                && stmt.modifiers().isEmpty()
+                && stmt.annotations().isEmpty()
+                && stmt.declarators().size() == 1
+                && stmt.declarators().getFirst().initializer() == null) {
+            SimpleType leftSimple = null;
+            TokenType binOp = null;
+            if (stmt.type() instanceof PointerType ptr && ptr.baseType() instanceof SimpleType st) {
+                leftSimple = st;
+                binOp = TokenType.STAR;
+            } else if (stmt.type() instanceof ManagedReferenceType ref && ref.baseType() instanceof SimpleType st) {
+                leftSimple = st;
+                binOp = TokenType.XOR;
+            }
+            if (leftSimple != null
+                    && !leftSimple.isQualified()
+                    && leftSimple.type().type() == TokenType.IDENTIFIER
+                    && isValueIdentifierInScope(leftSimple.type().lexeme(), context)) {
+                Token leftTok = leftSimple.type();
+                Token rightTok = stmt.declarators().getFirst().name();
+                Token opTok = new Token(binOp, binOp.lexeme, leftTok.pos());
+                BinaryExpression binExpr = new BinaryExpression(
+                        new IdentifierExpression(leftTok),
+                        opTok,
+                        new IdentifierExpression(rightTok)
+                );
+                model.recordReinterpretedBinaryStatement(stmt, binExpr);
+                visitExpression(binExpr, context.withoutCalleeAndExpectedType());
+                return PrimitiveType.VOID;
+            }
+        }
         validateAnnotationsFiltered(
                 stmt.annotations(),
                 isGlobal ? AnnotationTarget.GLOBAL_VARIABLE : AnnotationTarget.LOCAL_VARIABLE,
@@ -1195,9 +1226,6 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                 }
                 if (modifiers.contains(TokenType.KW_RECORD)) {
                     model.diagnostics().error("E2030", stmt.pos(), "Modifier 'record' is only allowed on 'struct' or 'class' declarations.");
-                }
-                if (modifiers.contains(TokenType.KW_PACK)) {
-                    model.diagnostics().error("E2030", stmt.pos(), "Modifier 'pack' is only allowed on 'struct', 'union', or 'class' declarations.");
                 }
                 if (modifiers.contains(TokenType.KW_DEFAULT)) {
                     model.diagnostics().error("E2068", stmt.pos(), "'default' modifier is only allowed on instance methods of an interface.");
@@ -1603,9 +1631,6 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         }
         if (modifiers.contains(TokenType.KW_RECORD)) {
             model.diagnostics().error("E2030", pos, "Modifier 'record' is only allowed on 'struct' or 'class' declarations.");
-        }
-        if (modifiers.contains(TokenType.KW_PACK)) {
-            model.diagnostics().error("E2030", pos, "Modifier 'pack' is only allowed on 'struct', 'union', or 'class' declarations.");
         }
         if (modifiers.contains(TokenType.KW_DEFAULT)) {
             model.diagnostics().error("E2068", pos, "'default' modifier is only allowed on instance methods of an interface.");
@@ -3714,35 +3739,82 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             return;
         }
         List<CompositeSemanticType> sliceables = BuiltinTypes.findProtocolSpecializations(owner, BuiltinTypes.SLICEABLE_TEMPLATE);
-        if (sliceables.isEmpty()) {
-            return;
-        }
-        List<CompositeSemanticType> writables = BuiltinTypes.findProtocolSpecializations(owner, BuiltinTypes.WRITABLE_INDEXABLE_TEMPLATE);
-        if (writables.isEmpty()) {
-            return;
-        }
-        List<CompositeSemanticType> writableSliceables = BuiltinTypes.findProtocolSpecializations(owner, BuiltinTypes.WRITABLE_SLICEABLE_TEMPLATE);
+        List<CompositeSemanticType> writables = sliceables.isEmpty()
+                ? List.of()
+                : BuiltinTypes.findProtocolSpecializations(owner, BuiltinTypes.WRITABLE_INDEXABLE_TEMPLATE);
+        if (!sliceables.isEmpty() && !writables.isEmpty()) {
+            List<CompositeSemanticType> writableSliceables = BuiltinTypes.findProtocolSpecializations(owner, BuiltinTypes.WRITABLE_SLICEABLE_TEMPLATE);
 
-        for (CompositeSemanticType s : sliceables) {
-            if (s.genericTypeArguments().size() != 1) continue;
-            SemanticType elemType = s.genericTypeArguments().getFirst();
-            boolean hasMatchingWritable = writables.stream().anyMatch(w ->
-                    w.genericTypeArguments().size() == 2
-                            && w.genericTypeArguments().get(0) == PrimitiveType.ULONG
-                            && w.genericTypeArguments().get(1).equals(elemType));
-            if (!hasMatchingWritable) continue;
-            boolean alreadyWritableSliceable = writableSliceables.stream().anyMatch(ws ->
-                    ws.genericTypeArguments().size() == 1
-                            && ws.genericTypeArguments().getFirst().equals(elemType));
-            if (!alreadyWritableSliceable) {
-                model.diagnostics().warning(
-                        "W2010",
-                        pos,
-                        "Type '" + owner.name() + "' implements both 'Sliceable<" + elemType.displayName()
-                                + ">' and 'WritableIndexable<ulong, " + elemType.displayName()
-                                + ">' separately; consider implementing 'WritableSliceable<" + elemType.displayName()
-                                + ">\' instead (or suppress with @SuppressWarnings(\"writable-sliceable\"))."
-                );
+            for (CompositeSemanticType s : sliceables) {
+                if (s.genericTypeArguments().size() != 1) continue;
+                SemanticType elemType = s.genericTypeArguments().getFirst();
+                boolean hasMatchingWritable = writables.stream().anyMatch(w ->
+                        w.genericTypeArguments().size() == 2
+                                && w.genericTypeArguments().get(0) == PrimitiveType.ULONG
+                                && w.genericTypeArguments().get(1).equals(elemType));
+                if (!hasMatchingWritable) continue;
+                boolean alreadyWritableSliceable = writableSliceables.stream().anyMatch(ws ->
+                        ws.genericTypeArguments().size() == 1
+                                && ws.genericTypeArguments().getFirst().equals(elemType));
+                if (!alreadyWritableSliceable) {
+                    model.diagnostics().warning(
+                            "W2010",
+                            pos,
+                            "Type '" + owner.name() + "' implements both 'Sliceable<" + elemType.displayName()
+                                    + ">' and 'WritableIndexable<ulong, " + elemType.displayName()
+                                    + ">' separately; consider implementing 'WritableSliceable<" + elemType.displayName()
+                                    + ">' instead (or suppress with @SuppressWarnings(\"writable-sliceable\"))."
+                    );
+                }
+            }
+        }
+
+        // General pure combining interface check: warn if 'owner' implements 2+ interfaces separately
+        // when a visible pure combining interface (extending >= 2 interfaces with no new members) exists.
+        if (!owner.isInterface() && owner.allSuperInterfaces().size() >= 2) {
+            Set<CompositeSemanticType> candidateCombiners = new LinkedHashSet<>();
+            for (TypeSymbol ts : model.moduleScope().localTypes()) {
+                if (ts.type() instanceof CompositeSemanticType c) {
+                    candidateCombiners.add(c);
+                }
+            }
+            for (List<TypeSymbol> importedList : model.allImportedTypes().values()) {
+                for (TypeSymbol ts : importedList) {
+                    if (ts.type() instanceof CompositeSemanticType c) {
+                        candidateCombiners.add(c);
+                    }
+                }
+            }
+            for (CompositeSemanticType cand : candidateCombiners) {
+                if (cand == owner
+                        || !cand.isInterface()
+                        || cand.isAnnotation()
+                        || cand.isGenericSpecialization()
+                        || cand.interfaces().size() < 2
+                        || !cand.allDeclaredInstanceMethods().isEmpty()
+                        || !cand.allDeclaredProperties().isEmpty()
+                        || owner.isSubtypeOf(cand)) {
+                    continue;
+                }
+                boolean implementsAll = true;
+                for (CompositeSemanticType req : cand.interfaces()) {
+                    if (!owner.isSubtypeOf(req)) {
+                        implementsAll = false;
+                        break;
+                    }
+                }
+                if (implementsAll) {
+                    String parentsList = cand.interfaces().stream()
+                            .map(c -> "'" + c.displayName() + "'")
+                            .collect(java.util.stream.Collectors.joining(", "));
+                    model.diagnostics().warning(
+                            "W2010",
+                            pos,
+                            "Type '" + owner.name() + "' implements " + parentsList
+                                    + " separately; consider implementing '" + cand.displayName()
+                                    + "' instead (or suppress with @SuppressWarnings(\"combining-interface\"))."
+                    );
+                }
             }
         }
     }

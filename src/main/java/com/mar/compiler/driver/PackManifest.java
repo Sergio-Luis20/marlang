@@ -600,7 +600,7 @@ public final class PackManifest {
     public static PackManifest writeDefault(Path projectDir, String projectName, PackageKind kind) throws IOException {
         Path absDir = projectDir.toAbsolutePath().normalize();
         Files.createDirectories(absDir);
-        Path srcDir = absDir.resolve("src");
+        Path srcDir = absDir.resolve(DEFAULT_SRC_DIR);
         Files.createDirectories(srcDir);
 
         String effectiveName = (projectName != null && !projectName.isBlank())
@@ -617,9 +617,9 @@ public final class PackManifest {
         yaml.append("  version: \"0.1.0\"\n");
         yaml.append("  kind: ").append(kind.yamlName()).append('\n');
         if (kind == PackageKind.BIN) {
-            yaml.append("  entry: src/main.mar\n");
+            yaml.append("  entry: src/mar/main.mar\n");
         }
-        yaml.append("  src: src\n\n");
+        yaml.append("  src: ").append(DEFAULT_SRC_DIR).append("\n\n");
         yaml.append("build:\n");
         yaml.append("  opt: O2\n");
         yaml.append("  out_dir: build\n");

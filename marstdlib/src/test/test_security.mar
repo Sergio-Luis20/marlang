@@ -435,6 +435,22 @@ void test_hashing_streams() {
   assert_equals(baseLive, __mar_arc_live_count());
 }
 
+
+void test_p384_ecdsa_verify() {
+  ubyte[] pubUncomp = bytes.hex_decode("046edb2907ae3782619f4b20b47319eeffc8769519b9218626c25303e3ecc77a8dfef55f7896745b85489f5b811e1c44584282c8c62ee6347498d974f73913231432491688e6382e6abf7e80fc9971dc9e6a30262c08b5bbcf73da6a829be8d4e7");
+  ubyte[] pubComp = bytes.hex_decode("036edb2907ae3782619f4b20b47319eeffc8769519b9218626c25303e3ecc77a8dfef55f7896745b85489f5b811e1c4458");
+  ubyte[] derSig = bytes.hex_decode("3065023100fe9dd579f30a26397161af6e2c1169eef298f484a1a1e8c140972acca3a2a0799aea375fcd564ca3a823288c0ccdb63e023063ad5755b9110530c320223fba7e258be8342b0a292a374835912bbf7d932573a75f319baddba236017bc7c168a08854");
+  ubyte[] msg = "Hello NIST P-384 X.509 & TLS 1.3!".toBytes();
+
+  assert_true(p384_ecdsa_verify_der(pubUncomp, msg, derSig));
+  assert_true(p384_ecdsa_verify_der(pubComp, msg, derSig));
+  assert_false(p384_ecdsa_verify_der(pubUncomp, "Tampered!".toBytes(), derSig));
+
+  ubyte[] badSig = derSig.clone();
+  badSig[badSig.length - 1] ^= 0x01;
+  assert_false(p384_ecdsa_verify_der(pubUncomp, msg, badSig));
+}
+
 int main() {
   test_constant_time_and_zero();
   test_sha_and_blake2b_vectors();
@@ -445,6 +461,7 @@ int main() {
   test_p256_ecdhe_and_ecdsa();
   test_rsa_pkcs1v15_and_pss();
   test_hashing_streams();
+  test_p384_ecdsa_verify();
   stdout.println("ALL security tests passed!");
   return 0;
 }

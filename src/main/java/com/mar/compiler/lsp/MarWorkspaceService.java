@@ -87,6 +87,7 @@ public final class MarWorkspaceService {
     private final Map<Path, String> openDocuments = new ConcurrentHashMap<>();
     private final Map<Path, CachedAnalysis> latestAnalyses = new ConcurrentHashMap<>();
     private final Map<Path, ProjectAnalysisResult> lastValidAnalyses = new ConcurrentHashMap<>();
+    private final Set<Path> filesWithPublishedDiagnostics = ConcurrentHashMap.newKeySet();
 
     public MarWorkspaceService() {
         this(new MarProjectCompiler(), null);
@@ -103,6 +104,49 @@ public final class MarWorkspaceService {
 
     public Path workspaceRoot() {
         return workspaceRoot;
+    }
+
+    /** Records an in-memory edit immediately without triggering full semantic analysis yet (used by debounced LSP didChange). */
+    public long recordDocumentChange(Path file, String text) {
+        Path norm = file.toAbsolutePath().normalize();
+        openDocuments.put(norm, text);
+        return workspaceVersion.incrementAndGet();
+    }
+
+    /** Runs full analysis for an already-recorded open document if {@code expectedVersion} is still current. */
+    public Optional<Map<Path, List<FrontendIssue>>> analyzeOpenDocumentIfCurrent(Path file, long expectedVersion) {
+        Path norm = file.toAbsolutePath().normalize();
+        if (workspaceVersion.get() != expectedVersion || !openDocuments.containsKey(norm)) {
+            return Optional.empty();
+        }
+        Map<Path, List<FrontendIssue>> diagnostics = new LinkedHashMap<>(analyzeFileAtVersion(norm, expectedVersion));
+        revalidateDependentOpenDocuments(norm, expectedVersion, diagnostics);
+        return Optional.of(diagnostics);
+    }
+
+    /** Revalidates open documents when an external file (e.g., sibling import child, imported module, or pack.yml) changes on disk. */
+    public Map<Path, List<FrontendIssue>> onWatchedFilesChanged(List<Path> changedFiles) {
+        if (changedFiles == null || changedFiles.isEmpty()) {
+            return Map.of();
+        }
+        long version = workspaceVersion.incrementAndGet();
+        Map<Path, List<FrontendIssue>> diagnostics = new LinkedHashMap<>();
+        boolean manifestChanged = changedFiles.stream()
+                .anyMatch(p -> p.getFileName() != null && PackManifest.FILE_NAME.equals(p.getFileName().toString()));
+        if (manifestChanged) {
+            for (Path openDoc : new ArrayList<>(openDocuments.keySet())) {
+                Map<Path, List<FrontendIssue>> d = analyzeFileAtVersion(openDoc, version);
+                d.forEach(diagnostics::putIfAbsent);
+            }
+            return diagnostics;
+        }
+        for (Path changed : changedFiles) {
+            Path norm = changed.toAbsolutePath().normalize();
+            if (!openDocuments.containsKey(norm)) {
+                revalidateDependentOpenDocuments(norm, version, diagnostics);
+            }
+        }
+        return diagnostics;
     }
 
     public Map<Path, List<FrontendIssue>> updateDocument(Path file, String text) {
@@ -182,7 +226,7 @@ public final class MarWorkspaceService {
                 new com.mar.compiler.codegen.llvm.LlvmNativeBackend(),
                 new com.mar.compiler.codegen.llvm.ClangDriver(),
                 compiler.explicitStdlibRoot()
-        ));
+        ).setExplicitStdlibArchive(compiler.explicitStdlibArchive()));
     }
 
     private Map<Path, List<FrontendIssue>> analyzeFileAtVersion(Path file, long version) {
@@ -205,17 +249,42 @@ public final class MarWorkspaceService {
             }
         }
         Map<Path, List<FrontendIssue>> diagnostics = new LinkedHashMap<>();
-        diagnostics.put(norm, result.issuesByFile().getOrDefault(norm, List.of()));
+        List<FrontendIssue> focusIssues = result.issuesByFile().getOrDefault(norm, List.of());
+        diagnostics.put(norm, focusIssues);
+        if (focusIssues.isEmpty()) {
+            filesWithPublishedDiagnostics.remove(norm);
+        } else {
+            filesWithPublishedDiagnostics.add(norm);
+        }
         for (var entry : result.issuesByFile().entrySet()) {
-            diagnostics.putIfAbsent(entry.getKey(), entry.getValue());
+            Path p = entry.getKey();
+            List<FrontendIssue> issues = entry.getValue();
+            if (!issues.isEmpty() || openDocuments.containsKey(p) || filesWithPublishedDiagnostics.contains(p)) {
+                diagnostics.putIfAbsent(p, issues);
+                if (issues.isEmpty()) {
+                    filesWithPublishedDiagnostics.remove(p);
+                } else {
+                    filesWithPublishedDiagnostics.add(p);
+                }
+            }
         }
         for (AnalyzedModule am : result.modules()) {
-            diagnostics.putIfAbsent(am.rootFile(), List.of());
+            maybeClearStaleDiagnostic(am.rootFile(), diagnostics);
             for (Path part : am.partFiles()) {
-                diagnostics.putIfAbsent(part, List.of());
+                maybeClearStaleDiagnostic(part, diagnostics);
             }
         }
         return diagnostics;
+    }
+
+
+    private void maybeClearStaleDiagnostic(Path p, Map<Path, List<FrontendIssue>> diagnostics) {
+        if (p == null || diagnostics.containsKey(p)) {
+            return;
+        }
+        if (openDocuments.containsKey(p) || filesWithPublishedDiagnostics.remove(p)) {
+            diagnostics.put(p, List.of());
+        }
     }
 
     private Optional<PackManifest> findManifestForFile(Path file) {
@@ -950,26 +1019,21 @@ public final class MarWorkspaceService {
         SemanticModel model = mod.model();
         List<Statement> fileStmts = statementsForFile(mod, norm);
 
-        // 1. Check if cursor is on an ImportDeclarationStatement -> jump to imported module file
+        // 1. Check if cursor is on an ImportDeclarationStatement -> jump to imported module file (project, stdlib, or .marlib)
         for (Statement stmt : fileStmts) {
             if (stmt instanceof ImportDeclarationStatement imp && imp.pos() != null && imp.pos().row() == row) {
-                List<String> segs = imp.pathSegments().stream().map(Token::lexeme).toList();
-                Path root = effectiveSourceRoot(norm);
-                Path exact = MarProjectCompiler.resolveModuleFile(root, segs);
-                if (Files.isRegularFile(exact) || openDocuments.containsKey(exact)) {
-                    return Optional.of(new TargetLocation(exact, new Position(1, 1), 1));
-                }
-                if (segs.size() >= 2) {
-                    Path parent = MarProjectCompiler.resolveModuleFile(root, segs.subList(0, segs.size() - 1));
-                    if (Files.isRegularFile(parent) || openDocuments.containsKey(parent)) {
-                        return Optional.of(new TargetLocation(parent, new Position(1, 1), 1));
-                    }
+                Optional<TargetLocation> impTarget = resolveImportDefinition(imp, norm, analysis, row, col);
+                if (impTarget.isPresent()) {
+                    return impTarget;
                 }
             }
         }
 
-        // 2. Resolve AST node under cursor to its defining Symbol / CompositeSemanticType / Property
-        List<Object> hits = findNodesAt(fileStmts, row, col);
+        // 2. Resolve AST node directly under cursor (prefer exact token hits over broad line hits!)
+        List<Object> hits = findExactNodesAt(fileStmts, row, col);
+        if (hits.isEmpty()) {
+            hits = findNodesAt(fileStmts, row, col);
+        }
         for (int i = hits.size() - 1; i >= 0; i--) {
             Object node = hits.get(i);
             Optional<TargetLocation> loc = resolveDefinitionOfNode(node, model, analysis, norm);
@@ -1013,6 +1077,85 @@ public final class MarWorkspaceService {
         return Optional.empty();
     }
 
+    private Optional<TargetLocation> resolveImportDefinition(
+            ImportDeclarationStatement imp,
+            Path currentFile,
+            ProjectAnalysisResult analysis,
+            int row,
+            int col
+    ) {
+        List<Token> segTokens = imp.pathSegments();
+        if (segTokens.isEmpty()) {
+            return Optional.empty();
+        }
+        List<String> segs = segTokens.stream().map(Token::lexeme).toList();
+        Path root = effectiveSourceRoot(currentFile);
+
+        List<Path> candidateRoots = new ArrayList<>();
+        if (root != null) {
+            candidateRoots.add(root);
+        }
+        compiler.resolveEffectiveStdlibRoot(root).ifPresent(candidateRoots::add);
+        for (AnalyzedModule am : analysis.modules()) {
+            if (am.moduleId().segments().equals(segs) && am.rootFile() != null) {
+                return Optional.of(new TargetLocation(am.rootFile(), new Position(1, 1), 1));
+            }
+        }
+        for (Path searchRoot : candidateRoots) {
+            Path exact = MarProjectCompiler.resolveModuleFile(searchRoot, segs);
+            if (Files.isRegularFile(exact) || openDocuments.containsKey(exact)) {
+                return Optional.of(new TargetLocation(exact, new Position(1, 1), 1));
+            }
+        }
+        if (segs.size() >= 2) {
+            List<String> parentSegs = segs.subList(0, segs.size() - 1);
+            Token lastTok = segTokens.getLast();
+            boolean cursorOnLast = !imp.wildcard() && lastTok.pos() != null && lastTok.pos().contains(row, col);
+            for (AnalyzedModule am : analysis.modules()) {
+                if (am.moduleId().segments().equals(parentSegs)) {
+                    if (cursorOnLast) {
+                        Optional<TargetLocation> symLoc = locateNamedMemberInModule(lastTok.lexeme(), am, analysis, currentFile);
+                        if (symLoc.isPresent()) {
+                            return symLoc;
+                        }
+                    }
+                    if (am.rootFile() != null) {
+                        return Optional.of(new TargetLocation(am.rootFile(), new Position(1, 1), 1));
+                    }
+                }
+            }
+            for (Path searchRoot : candidateRoots) {
+                Path parent = MarProjectCompiler.resolveModuleFile(searchRoot, parentSegs);
+                if (Files.isRegularFile(parent) || openDocuments.containsKey(parent)) {
+                    return Optional.of(new TargetLocation(parent, new Position(1, 1), 1));
+                }
+            }
+        }
+        return Optional.empty();
+    }
+
+    private Optional<TargetLocation> locateNamedMemberInModule(
+            String name,
+            AnalyzedModule targetMod,
+            ProjectAnalysisResult analysis,
+            Path fallbackFile
+    ) {
+        SemanticModel tm = targetMod.model();
+        Optional<TypeSymbol> ts = tm.moduleScope().resolveLocalType(name);
+        if (ts.isPresent()) {
+            return locateSymbol(ts.get(), tm, analysis, fallbackFile);
+        }
+        List<FunctionSymbol> fns = tm.moduleScope().resolveLocalFunctions(name);
+        if (!fns.isEmpty()) {
+            return locateSymbol(fns.getFirst(), tm, analysis, fallbackFile);
+        }
+        Optional<VariableSymbol> vs = tm.moduleScope().resolveLocalVariable(name);
+        if (vs.isPresent()) {
+            return locateSymbol(vs.get(), tm, analysis, fallbackFile);
+        }
+        return Optional.empty();
+    }
+
     private Optional<TargetLocation> resolveDefinitionOfNode(
             Object node,
             SemanticModel model,
@@ -1031,12 +1174,28 @@ public final class MarWorkspaceService {
             Optional<CompositeSemanticType.PropertyInfo> prop = model.getResolvedProperty(mem);
             if (prop.isPresent()) {
                 CompositeSemanticType owner = prop.get().owner();
+                ModuleId ownerMod = owner.genericTemplate().map(GenericTypeTemplate::ownerModule).orElse(owner.ownerModule());
                 Position p = extractPosition(prop.get());
                 if (p == null && prop.get().getter().isPresent()) {
                     p = prop.get().getter().get().declarationPos();
                 }
                 if (p != null && p.row() > 0) {
-                    return locatePositionInModule(owner.ownerModule(), p, prop.get().name().length(), analysis, currentFile);
+                    return locatePositionInModule(ownerMod, p, prop.get().name().length(), prop.get().name(), analysis, currentFile);
+                }
+            }
+        }
+        if (node instanceof NewObjectExpression newObj) {
+            Optional<FunctionSymbol> ctor = model.getResolvedConstructor(newObj);
+            if (ctor.isPresent()) {
+                Optional<TargetLocation> ctorLoc = locateSymbol(ctor.get(), model, analysis, currentFile);
+                if (ctorLoc.isPresent()) {
+                    return ctorLoc;
+                }
+            }
+            if (newObj.targetType() != null) {
+                Optional<TargetLocation> typeLoc = resolveDefinitionOfNode(newObj.targetType(), model, analysis, currentFile);
+                if (typeLoc.isPresent()) {
+                    return typeLoc;
                 }
             }
         }
@@ -1055,9 +1214,16 @@ public final class MarWorkspaceService {
             if (rt.isPresent()) {
                 SemanticType unwrapped = unwrapComposite(rt.get());
                 if (unwrapped instanceof CompositeSemanticType comp) {
+                    if (comp.genericTemplate().isPresent()) {
+                        GenericTypeTemplate tpl = comp.genericTemplate().get();
+                        Position tp = tpl.declarationPos();
+                        if (tp != null && tp.row() > 0) {
+                            return locatePositionInModule(tpl.ownerModule(), tp, tpl.name().length(), tpl.name(), analysis, currentFile);
+                        }
+                    }
                     Position p = extractPosition(comp);
                     if (p != null && p.row() > 0) {
-                        return locatePositionInModule(comp.ownerModule(), p, comp.name().length(), analysis, currentFile);
+                        return locatePositionInModule(comp.ownerModule(), p, comp.name().length(), comp.name(), analysis, currentFile);
                     }
                 }
             }
@@ -1084,21 +1250,74 @@ public final class MarWorkspaceService {
             Path currentFile
     ) {
         Position pos = extractPosition(sym);
+        String symName = sym.name();
+        ModuleId ownerMod = currentModel.getOwnerModule(sym);
+
+        if (sym instanceof FunctionSymbol fn) {
+            Optional<GenericSpecialization.FunctionSpecialization> spec = currentModel.getFunctionSpecialization(fn);
+            if (spec.isPresent()) {
+                GenericFunctionTemplate tpl = spec.get().template();
+                if (tpl.declarationPos() != null && tpl.declarationPos().row() > 0) {
+                    pos = tpl.declarationPos();
+                }
+                if (tpl.ownerModule() != null) {
+                    ownerMod = tpl.ownerModule();
+                }
+                symName = tpl.name();
+            } else {
+                CompositeSemanticType memOwner = currentModel.getMemberOwner(fn).orElse(null);
+                if (memOwner == null) {
+                    for (AnalyzedModule am : analysis.modules()) {
+                        Optional<CompositeSemanticType> foundOwner = am.model().getMemberOwner(fn);
+                        if (foundOwner.isPresent()) {
+                            memOwner = foundOwner.get();
+                            break;
+                        }
+                    }
+                }
+                if (memOwner != null) {
+                    ownerMod = memOwner.genericTemplate().map(GenericTypeTemplate::ownerModule).orElse(memOwner.ownerModule());
+                } else if (ownerMod == null || ownerMod.equals(currentModel.moduleId())) {
+                    for (AnalyzedModule am : analysis.modules()) {
+                        if (am.model() == currentModel) continue;
+                        for (FunctionSymbol lf : am.model().moduleScope().localFunctions()) {
+                            if (lf == fn) {
+                                ownerMod = am.moduleId();
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        } else if (sym instanceof TypeSymbol(CompositeSemanticType comp) && comp.genericTemplate().isPresent()) {
+            GenericTypeTemplate tpl = comp.genericTemplate().get();
+            if (tpl.declarationPos() != null && tpl.declarationPos().row() > 0) {
+                pos = tpl.declarationPos();
+            }
+            if (tpl.ownerModule() != null) {
+                ownerMod = tpl.ownerModule();
+            }
+            symName = tpl.name();
+        } else if (sym instanceof FieldSymbol field) {
+            CompositeSemanticType owner = field.owner();
+            ownerMod = owner.genericTemplate().map(GenericTypeTemplate::ownerModule).orElse(owner.ownerModule());
+        }
+
         if (pos == null || pos.row() <= 0) {
             return Optional.empty();
         }
-        ModuleId ownerMod = currentModel.getOwnerModule(sym);
         if (ownerMod == null || ownerMod.isAnonymous()) {
             ownerMod = currentModel.moduleId();
         }
-        int len = sym.name() != null ? Math.max(1, sym.name().length()) : 1;
-        return locatePositionInModule(ownerMod, pos, len, analysis, currentFile);
+        int len = symName != null ? Math.max(1, symName.length()) : 1;
+        return locatePositionInModule(ownerMod, pos, len, symName, analysis, currentFile);
     }
 
     private Optional<TargetLocation> locatePositionInModule(
             ModuleId ownerMod,
             Position pos,
             int len,
+            String symName,
             ProjectAnalysisResult analysis,
             Path fallbackFile
     ) {
@@ -1110,7 +1329,32 @@ public final class MarWorkspaceService {
             }
         }
         if (targetMod != null) {
-            // In multifile modules, locate the exact physical file containing this declaration position!
+            // Pass 1: Exact Position object identity (==) inside targetMod's physical files.
+            for (var entry : targetMod.statementsByFile().entrySet()) {
+                if (containsPositionIdentity(entry.getValue(), pos)) {
+                    return Optional.of(new TargetLocation(entry.getKey(), pos, len));
+                }
+            }
+        }
+        // Pass 2: Exact Position object identity (==) across ALL analyzed modules
+        for (AnalyzedModule am : analysis.modules()) {
+            if (am == targetMod) continue;
+            for (var entry : am.statementsByFile().entrySet()) {
+                if (containsPositionIdentity(entry.getValue(), pos)) {
+                    return Optional.of(new TargetLocation(entry.getKey(), pos, len));
+                }
+            }
+        }
+        if (targetMod != null) {
+            // Pass 3: Match a declaration node with matching Position.equals AND symbol name inside targetMod
+            if (symName != null && !symName.isEmpty()) {
+                for (var entry : targetMod.statementsByFile().entrySet()) {
+                    if (containsDeclarationAt(entry.getValue(), pos, symName)) {
+                        return Optional.of(new TargetLocation(entry.getKey(), pos, len));
+                    }
+                }
+            }
+            // Pass 4: Fallback to Position.equals inside targetMod
             if (!targetMod.partFiles().isEmpty()) {
                 for (var entry : targetMod.statementsByFile().entrySet()) {
                     if (containsPosition(entry.getValue(), pos)) {
@@ -1124,15 +1368,12 @@ public final class MarWorkspaceService {
             Optional<String> coreRel = BuiltinTypes.resolveSourceFileName(pos);
             if (coreRel.isPresent()) {
                 Path root = effectiveSourceRoot(fallbackFile);
-                try {
-                    Optional<Path> stdlibOpt = StdlibResolver.resolve(compiler.explicitStdlibRoot(), root);
-                    if (stdlibOpt.isPresent()) {
-                        Path phys = stdlibOpt.get().resolve(coreRel.get()).toAbsolutePath().normalize();
-                        if (Files.isRegularFile(phys)) {
-                            return Optional.of(new TargetLocation(phys, pos, len));
-                        }
+                Optional<Path> stdlibOpt = compiler.resolveEffectiveStdlibRoot(root);
+                if (stdlibOpt.isPresent()) {
+                    Path phys = stdlibOpt.get().resolve(coreRel.get()).toAbsolutePath().normalize();
+                    if (Files.isRegularFile(phys)) {
+                        return Optional.of(new TargetLocation(phys, pos, len));
                     }
-                } catch (StdlibResolver.InvalidStdlibException ignored) {
                 }
             }
             return Optional.empty();
@@ -2035,6 +2276,81 @@ public final class MarWorkspaceService {
                 }
             }
         }
+    }
+
+    private static boolean containsPositionIdentity(List<Statement> stmts, Position target) {
+        if (stmts == null || target == null) {
+            return false;
+        }
+        boolean[] found = new boolean[1];
+        Set<Object> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+        containsPosIdentityRec(stmts, target, visited, found);
+        return found[0];
+    }
+
+    private static void containsPosIdentityRec(Object obj, Position target, Set<Object> visited, boolean[] found) {
+        if (obj == null || found[0] || !visited.add(obj)) return;
+        if (obj instanceof Position p) {
+            if (p == target) found[0] = true;
+            return;
+        }
+        if (obj instanceof Token tok) {
+            if (tok.pos() == target) found[0] = true;
+            return;
+        }
+        if (obj instanceof Iterable<?> it) {
+            for (Object c : it) containsPosIdentityRec(c, target, visited, found);
+            return;
+        }
+        if (obj instanceof ASTNode ast && ast.pos() == target) {
+            found[0] = true;
+            return;
+        }
+        Class<?> cls = obj.getClass();
+        if (cls.isRecord()) {
+            for (RecordComponent rc : cls.getRecordComponents()) {
+                try {
+                    Object val = rc.getAccessor().invoke(obj);
+                    if (val instanceof ASTNode || val instanceof Token || val instanceof Position
+                            || val instanceof Iterable<?> || (val != null && val.getClass().isRecord())) {
+                        containsPosIdentityRec(val, target, visited, found);
+                    }
+                } catch (ReflectiveOperationException ignored) {
+                }
+            }
+        }
+    }
+
+    private static boolean containsDeclarationAt(List<Statement> stmts, Position target, String symName) {
+        if (stmts == null || target == null || symName == null) {
+            return false;
+        }
+        boolean[] found = new boolean[1];
+        walkAst(stmts, node -> {
+            if (found[0]) return;
+            Token nameTok = switch (node) {
+                case ClassDeclarationStatement c -> c.name();
+                case StructDeclarationStatement s -> s.name();
+                case UnionDeclarationStatement u -> u.name();
+                case InterfaceDeclarationStatement i -> i.name();
+                case EnumDeclarationStatement e -> e.name();
+                case DummyDeclarationStatement d -> d.name();
+                case AnnotationDeclarationStatement a -> a.name();
+                case FunctionDeclarationStatement f -> f.name();
+                case ConstructorDeclarationStatement c -> c.name();
+                case PropertyDeclarationStatement p -> p.name();
+                case VariableDeclarator vd -> vd.name();
+                case Parameter p -> p.name();
+                case EnumVariant ev -> extractToken(ev, "name");
+                default -> null;
+            };
+            if (nameTok != null && symName.equals(nameTok.lexeme())) {
+                if (target.equals(nameTok.pos()) || (node instanceof ASTNode ast && target.equals(ast.pos()))) {
+                    found[0] = true;
+                }
+            }
+        });
+        return found[0];
     }
 
     private static boolean containsPosition(List<Statement> stmts, Position target) {

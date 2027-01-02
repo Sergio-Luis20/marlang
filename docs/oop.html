@@ -17,7 +17,7 @@
             <img src="assets/mar-logo.png" alt="M" width="64" height="64">
             <span>Mar Docs</span>
         </a>
-        <span class="version-pill">v0.1.6-alpha</span>
+        <span class="version-pill">v0.1.7-alpha</span>
     </div>
 
     <div class="search-wrap">
@@ -55,7 +55,7 @@
             </li>
             <li><a class="nav-link" href="concurrency.html">Concurrency &amp; Low-Level<span class="nav-sub">Lambdas, swap, synchronized, volatile, asm &amp; typeof</span></a>
             </li>
-            <li><a class="nav-link" href="modules.html">Modules &amp; Tooling<span class="nav-sub">Imports, @Platform, @Expect/@Actual, docs &amp; LSP</span></a>
+            <li><a class="nav-link" href="modules.html">Modules &amp; Tooling<span class="nav-sub">Imports, pack.yml, .marlib, @Platform &amp; LSP</span></a>
             </li>
         </ul>
     </nav>
@@ -74,8 +74,8 @@
                     <code>permits</code>, and multiple interfaces.
                 </li>
                 <li><strong><code>struct</code> &amp; <code>union</code>:</strong> Stack value types that can have
-                    constructors, methods, properties, and implement interfaces (with optional <code>pack</code>
-                    modifier for unpadded layout).
+                    constructors, methods, properties, and implement interfaces (with optional <code>@Pack</code>
+                    annotation for 1-byte unpadded layout; <code>pack</code> is a normal identifier).
                 </li>
                 <li><strong><code>record struct</code> &amp; <code>record class</code>:</strong> Synthesize private
                     <code>const</code> fields, accessor methods (<code>x()</code>), canonical constructor, structural
@@ -106,7 +106,8 @@ public record class Circle implements Shape {
     }
 }
 
-public pack struct PacketHeader {
+@Pack
+public struct PacketHeader {
     public ubyte version;
     public ushort length;
     public uint checksum;
@@ -161,6 +162,7 @@ public pack struct PacketHeader {
 }</code></pre>
             </div>
             <h2 id="enums">Unified Zero-Overhead Enums</h2>
+            <p>Every <code>enum</code> implicitly conforms to <code>core.Enum&lt;E&gt;</code> (extending <code>Comparable&lt;E&gt;</code>) with <code>ordinal()</code>, <code>name()</code>, and zero-overhead compatibility with <code>collections.EnumSet&lt;E&gt;</code> and <code>collections.EnumMap&lt;K, V&gt;</code>.</p>
             <p>Enums compile down to their backing integer type (default <code>int</code>, customizable with <code>:
                 ubyte</code>, <code>: uint</code>, etc.) while still supporting fields, private constructors,
                 per-variant method overrides, interface implementation (zero-malloc via static data tables), and
@@ -208,13 +210,19 @@ public pack struct PacketHeader {
     public double fahrenheit =&gt; celsius * 1.8 + 32.0;
 }</code></pre>
             </div>
-            <h2 id="pattern-matching">Pattern Matching (<code>is</code> &amp; <code>as</code>)</h2>
+            <h2 id="pattern-matching">Pattern Matching (<code>is</code>, <code>as</code> &amp; <code>switch</code>)</h2>
             <p><code>is</code> performs reified runtime or static type tests (including generic specializations like
                 <code>x is Box&lt;int&gt; b</code>) with Java 16+ flow-scoping across <code>!</code>,
                 <code>&amp;&amp;</code>, <code>||</code>, <code>?:</code>, <code>if</code>/<code>else</code>, loops, and
-                early-return guards. <code>expr as name</code> binds any intermediate value inline:</p>
+                early-return guards. <code>expr as name</code> binds any intermediate value inline.</p>
+            <p><code>switch</code> natively supports <strong>type patterns</strong> (<code>case Type name -&gt; ...</code>,
+                <code>case Type _ -&gt; ...</code>, <code>case Type -&gt; ...</code>) with contextual
+                <code>when &lt;guard&gt;</code> clauses and compile-time exhaustiveness checking for
+                <code>sealed</code> hierarchies and <code>enum</code> types. Constant integer/<code>enum</code> switches
+                lower to native LLVM <code>switch iN</code> jump tables, and constant <code>string</code> switches lower
+                to O(1) length + discriminating-byte dispatch trees:</p>
             <div class="code-block">
-                <div class="code-header"><span>Flow-scoped pattern matching</span>
+                <div class="code-header"><span>Flow-scoped is &amp; exhaustive switch type patterns</span>
                     <button class="copy-btn" type="button">Copy</button>
                 </div>
                 <pre><code class="lang-mar">double measure(object obj) {
@@ -223,6 +231,14 @@ public pack struct PacketHeader {
     }
     // 'c' is definitely bound here via guard-clause flow-scoping
     return c.area();
+}
+
+string classify(Shape s) {
+    switch (s) {
+        case Circle c when c.radius &gt; 10.0 -&gt; return "large circle";
+        case Circle _                      -&gt; return "small circle";
+        case Rect r                        -&gt; return "rect \{r.area()}";
+    }
 }</code></pre>
             </div>
             <h2 id="composition-has">Composition with <code>has</code>, <code>has set</code> &amp; <code>@Expose</code>

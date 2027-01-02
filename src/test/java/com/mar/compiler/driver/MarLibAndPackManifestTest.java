@@ -9,6 +9,8 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.ByteArrayOutputStream;
+import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -260,6 +262,20 @@ class MarLibAndPackManifestTest {
         );
     }
 
+    private static int runMainQuiet(String... args) {
+        PrintStream prevOut = System.out;
+        PrintStream prevErr = System.err;
+        ByteArrayOutputStream captured = new ByteArrayOutputStream();
+        try (PrintStream sink = new PrintStream(captured, true, StandardCharsets.UTF_8)) {
+            System.setOut(sink);
+            System.setErr(sink);
+            return Main.run(args);
+        } finally {
+            System.setOut(prevOut);
+            System.setErr(prevErr);
+        }
+    }
+
     @Test
     @DisplayName("CLI: mar init --lib (with resources/) + mar build (pack .marlib) + mar init + mar build (bin) end-to-end")
     void cliInitPackAndBuildFlow(@TempDir Path tempDir) throws Exception {
@@ -267,12 +283,12 @@ class MarLibAndPackManifestTest {
         assumeTrue(clang.isClangAvailable(), "clang must be available on PATH");
 
         Path libDir = tempDir.resolve("greeter_lib");
-        assertEquals(0, Main.run(new String[]{"init", "--lib", "--name", "greeter", libDir.toString()}));
+        assertEquals(0, runMainQuiet("init", "--lib", "--name", "greeter", libDir.toString()));
         assertTrue(Files.isRegularFile(libDir.resolve("pack.yml")));
         Files.createDirectories(libDir.resolve("resources"));
         Files.writeString(libDir.resolve("resources/motd.txt"), "Welcome!", StandardCharsets.UTF_8);
 
-        assertEquals(0, Main.run(new String[]{"build", libDir.toString(), "-O0"}));
+        assertEquals(0, runMainQuiet("build", libDir.toString(), "-O0"));
 
         Path packed = libDir.resolve("build/greeter.marlib");
         assertTrue(Files.isRegularFile(packed), "Expected packed .marlib at " + packed);
@@ -280,7 +296,7 @@ class MarLibAndPackManifestTest {
         assertEquals(List.of("motd.txt"), libMan.resources());
 
         Path binDir = tempDir.resolve("hello_app");
-        assertEquals(0, Main.run(new String[]{"init", "--bin", "--name", "hello_app", binDir.toString()}));
+        assertEquals(0, runMainQuiet("init", "--bin", "--name", "hello_app", binDir.toString()));
         Files.writeString(binDir.resolve("pack.yml"), """
                 package:
                   name: hello_app
@@ -306,7 +322,7 @@ class MarLibAndPackManifestTest {
                 }
                 """, StandardCharsets.UTF_8);
 
-        assertEquals(0, Main.run(new String[]{"build", binDir.toString()}));
+        assertEquals(0, runMainQuiet("build", binDir.toString()));
         Path builtExe = ClangDriver.normalizeExecutablePath(binDir.resolve("build/hello_app"));
         assertTrue(Files.isRegularFile(builtExe), "Expected built executable at " + builtExe);
 

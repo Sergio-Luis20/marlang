@@ -21,6 +21,7 @@ public final class IrModuleBuilder {
     private final List<String> functionDefinitions = new ArrayList<>();
     private final Set<String> definedFunctions = new HashSet<>();
     private final List<String> typeDefinitions = new ArrayList<>();
+    private final Set<String> definedTypes = new HashSet<>();
 
     public void addComment(String comment) {
         headerComments.add("; " + comment);
@@ -125,7 +126,14 @@ public final class IrModuleBuilder {
     }
 
     public void addTypeDefinition(String irLine) {
-        typeDefinitions.add(irLine);
+        String key = irLine;
+        int eq = irLine.indexOf('=');
+        if (eq > 0) {
+            key = irLine.substring(0, eq).trim();
+        }
+        if (definedTypes.add(key)) {
+            typeDefinitions.add(irLine);
+        }
     }
 
     public String build() {

@@ -19,24 +19,90 @@ class MultipartPart {
   /** All headers associated with this part. */
   HttpHeaders headers;
 
-  /** Raw binary bytes of this part's body. */
+  /** Raw binary bytes of this part's body (empty when backed by a stream). */
   ubyte[] data;
 
-  /** Creates a `MultipartPart`. */
+  private InputStream streamVal;
+  private ulong? streamLenVal;
+  private boolean closeStreamVal;
+
+  /** Creates an in-memory `MultipartPart`. */
   MultipartPart(string name, string? filename, string? contentType, HttpHeaders headers, ubyte[] data) {
     this.name = name;
     this.filename = filename;
     this.contentType = contentType;
     this.headers = headers;
     this.data = data;
+    this.streamVal = null;
+    this.streamLenVal = null;
+    this.closeStreamVal = false;
+  }
+
+  /** Creates a streaming `MultipartPart` backed by `stream` (O(1) memory). */
+  MultipartPart(
+      string name,
+      string? filename,
+      string? contentType,
+      HttpHeaders headers,
+      InputStream stream,
+      ulong? byteLength,
+      boolean closeStream
+  ) {
+    this.name = name;
+    this.filename = filename;
+    this.contentType = contentType;
+    this.headers = headers;
+    this.data = new ubyte[0];
+    this.streamVal = stream;
+    this.streamLenVal = byteLength;
+    this.closeStreamVal = closeStream;
   }
 
   /** Returns `true` if this part represents a file upload (`filename != null`). */
   boolean isFile => filename != null;
 
+  /** Returns `true` if this part streams its body from an `InputStream`. */
+  boolean isStreaming => streamVal != null;
+
+  /** Known byte length of this part's body, or `null` for unbounded streams. */
+  ulong? knownBodyLength {
+    get {
+      if (streamVal != null) {
+        return streamLenVal;
+      }
+      return data.length;
+    }
+  }
+
   /** Decodes `data` as a UTF-8 string. */
   string text() {
     return string.fromBytes(data);
+  }
+
+  /** Streams this part's body directly into `out` in O(1) memory. */
+  void writeBodyTo(OutputStream out) {
+    if (streamVal != null) {
+      InputStream s = streamVal;
+      streamVal = null;
+      try {
+        if (streamLenVal != null) {
+          http_write_fixed_stream(out, s, streamLenVal!);
+        } else {
+          s.transferTo(out);
+        }
+      } finally {
+        if (closeStreamVal) {
+          try {
+            s.close();
+          } catch (Throwable _) {
+          }
+        }
+      }
+      return;
+    }
+    if (data.length > 0ul) {
+      out.write(data);
+    }
   }
 }
 
@@ -126,55 +192,121 @@ class MultipartForm {
     return partList.toArray();
   }
 
-  /** Serializes all parts into a complete RFC 7578 byte payload. */
-  ubyte[] encode() {
-    ByteArrayOutputStream out = new ByteArrayOutputStream(256ul);
+  /** Adds a streaming binary file part (`InputStream`) uploaded in O(1) memory. */
+  MultipartForm addFileStream(string name, string filename, string contentType, InputStream stream) {
+    if (stream == null) {
+      throw new NullPointerException("stream must not be null.");
+    }
+    HttpHeaders h = new HttpHeaders();
+    string ct = contentType.length > 0ul ? contentType : "application/octet-stream";
+    h.set("Content-Type", ct);
+    partList.add(new MultipartPart(name, filename, ct, h, stream, null, true));
+    return this;
+  }
+
+  /** Adds a streaming binary file part (`InputStream`) with known exact `byteLength`. */
+  MultipartForm addFileStream(string name, string filename, string contentType, InputStream stream, ulong byteLength) {
+    if (stream == null) {
+      throw new NullPointerException("stream must not be null.");
+    }
+    HttpHeaders h = new HttpHeaders();
+    string ct = contentType.length > 0ul ? contentType : "application/octet-stream";
+    h.set("Content-Type", ct);
+    partList.add(new MultipartPart(name, filename, ct, h, stream, byteLength, true));
+    return this;
+  }
+
+  /** Returns `true` if any part is backed by a streaming `InputStream`. */
+  boolean hasStreamingParts {
+    get {
+      for (ulong i = 0; i < partList.size(); i++) {
+        if (partList[i].isStreaming) {
+          return true;
+        }
+      }
+      return false;
+    }
+  }
+
+  private string buildPartHeaderBlock(MultipartPart p) {
+    StringBuilder sb = new StringBuilder(128ul);
+    sb.append("--");
+    sb.append(boundary);
+    sb.append("\r\nContent-Disposition: form-data; name=\"");
+    sb.append(multipart_escape_quoted(p.name));
+    sb.append("\"");
+    if (p.filename != null) {
+      sb.append("; filename=\"");
+      sb.append(multipart_escape_quoted(p.filename!));
+      sb.append("\"");
+    }
+    sb.append("\r\n");
+
+    boolean wroteCt = false;
+    HttpHeader[] hs = p.headers.entries();
+    for (ulong j = 0; j < hs.length; j++) {
+      if (equals_ignore_case_ascii(hs[j].name, "Content-Disposition")) {
+        continue;
+      }
+      if (equals_ignore_case_ascii(hs[j].name, "Content-Type")) {
+        wroteCt = true;
+      }
+      sb.append(hs[j].name);
+      sb.append(": ");
+      sb.append(hs[j].value);
+      sb.append("\r\n");
+    }
+    if (!wroteCt && p.contentType != null) {
+      sb.append("Content-Type: ");
+      sb.append(p.contentType!);
+      sb.append("\r\n");
+    }
+    sb.append("\r\n");
+    return sb.toString();
+  }
+
+  /**
+   * Computes the exact serialized byte length if all parts have a known size,
+   * or returns `null` if any part is an unbounded stream.
+   */
+  ulong? knownEncodedLength() {
+    ulong total = 0;
     for (ulong i = 0; i < partList.size(); i++) {
       MultipartPart p = partList[i];
-      out.write("--");
-      out.write(boundary);
-      out.write("\r\n");
+      ulong? bodyLen = p.knownBodyLength;
+      if (bodyLen == null) {
+        return null;
+      }
+      string hdr = buildPartHeaderBlock(p);
+      total += hdr.length + bodyLen! + 2ul;
+    }
+    total += 2ul + boundary.length + 4ul; // "--" + boundary + "--\r\n"
+    return total;
+  }
 
-      StringBuilder disp = new StringBuilder(64ul);
-      disp.append("Content-Disposition: form-data; name=\"");
-      disp.append(multipart_escape_quoted(p.name));
-      disp.append("\"");
-      if (p.filename != null) {
-        disp.append("; filename=\"");
-        disp.append(multipart_escape_quoted(p.filename!));
-        disp.append("\"");
-      }
-      disp.append("\r\n");
-      out.write(disp.toString());
-
-      boolean wroteCt = false;
-      HttpHeader[] hs = p.headers.entries();
-      for (ulong j = 0; j < hs.length; j++) {
-        if (equals_ignore_case_ascii(hs[j].name, "Content-Disposition")) {
-          continue;
-        }
-        if (equals_ignore_case_ascii(hs[j].name, "Content-Type")) {
-          wroteCt = true;
-        }
-        out.write(hs[j].name);
-        out.write(": ");
-        out.write(hs[j].value);
-        out.write("\r\n");
-      }
-      if (!wroteCt && p.contentType != null) {
-        out.write("Content-Type: ");
-        out.write(p.contentType!);
-        out.write("\r\n");
-      }
-      out.write("\r\n");
-      if (p.data.length > 0ul) {
-        out.write(p.data);
-      }
+  /**
+   * Streams all multipart boundaries, headers, and part bodies directly into
+   * `out` in O(1) memory (never assembling a giant intermediate `ubyte[]`).
+   */
+  void writeTo(OutputStream out) {
+    if (out == null) {
+      throw new NullPointerException("out must not be null.");
+    }
+    for (ulong i = 0; i < partList.size(); i++) {
+      MultipartPart p = partList[i];
+      out.write(buildPartHeaderBlock(p));
+      p.writeBodyTo(out);
       out.write("\r\n");
     }
     out.write("--");
     out.write(boundary);
     out.write("--\r\n");
+  }
+
+  /** Serializes all parts into a complete RFC 7578 byte payload. */
+  ubyte[] encode() {
+    ByteArrayOutputStream out = new ByteArrayOutputStream(256ul);
+    writeTo(out);
     return out.toByteArray();
   }
 }

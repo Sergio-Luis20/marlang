@@ -182,10 +182,46 @@ void test_png_external_vectors_indexed_adam7_subbyte_and_errors() {
   assert_throws<ImageException>(() -> { strictLimit.decode(adam7Png); }); // width 3 > maxWidth 2
 }
 
+
+void test_png_streaming_inspect_encode_and_decode() {
+  Image img = new Image(24ul, 18ul, PixelFormat.RGBA8);
+  for (ulong y = 0; y < 18ul; y++) {
+    for (ulong x = 0; x < 24ul; x++) {
+      img.setPixel(x, y, Color((ubyte) (x * 10ul), (ubyte) (y * 12ul), (ubyte) ((x + y) * 5ul), 255u8));
+    }
+  }
+
+  ByteArrayOutputStream sink = new ByteArrayOutputStream(128ul);
+  PNG.encode(img, sink);
+  ubyte[] pngBytes = sink.toByteArray();
+
+  // Streaming inspect reads ONLY the first 33 bytes (signature + IHDR)!
+  try (ByteArrayInputStream in = new ByteArrayInputStream(pngBytes)) {
+    ImageInfo info = PNG.inspect(in);
+    assert_equals(24ul, info.width);
+    assert_equals(18ul, info.height);
+    assert_equals(PixelFormat.RGBA8, info.pixelFormat);
+    assert_equals(33ul, in.position);
+  }
+
+  // Streaming decode directly from InputStream
+  try (ByteArrayInputStream in = new ByteArrayInputStream(pngBytes)) {
+    Image decoded = PNG.decode(in);
+    assert_equals(img.width, decoded.width);
+    assert_equals(img.height, decoded.height);
+    for (ulong y = 0; y < 18ul; y++) {
+      for (ulong x = 0; x < 24ul; x++) {
+        assert_equals(img.getPixel(x, y), decoded.getPixel(x, y));
+      }
+    }
+  }
+}
+
 int main() {
   test_color_and_pure_image_operations();
   test_png_roundtrip_all_pixel_formats_and_streams();
   test_png_external_vectors_indexed_adam7_subbyte_and_errors();
+  test_png_streaming_inspect_encode_and_decode();
   stdout.println("ALL image & PNG tests passed!");
   return 0;
 }

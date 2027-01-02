@@ -5,6 +5,8 @@ import mario;
 import net;
 import strings;
 import testing;
+
+extern long __mar_arc_live_count();
 import time;
 
 void test_url_parsing_encoding_and_resolution() {
@@ -199,11 +201,13 @@ void test_http11_server_client_keepalive_chunked_gzip_redirect_multipart_and_web
     assert_equals("author=gabriel;file=notes.txt:16", rUp.bodyText());
 
     // 8. 404 Not Found & 405 Method Not Allowed
-    HttpResponse r404 = client.get("\{base}/does-not-exist");
-    assert_equals(404, r404.statusCode);
+    try (HttpResponse r404 = client.get("\{base}/does-not-exist")) {
+      assert_equals(404, r404.statusCode);
+    }
 
-    HttpResponse r405 = client.deleteUrl("\{base}/hello");
-    assert_equals(405, r405.statusCode);
+    try (HttpResponse r405 = client.deleteUrl("\{base}/hello")) {
+      assert_equals(405, r405.statusCode);
+    }
 
     // 9. WebSocket RFC 6455 full-duplex exchange (text, binary, ping, fragmented frames, close)
     WebSocket ws = WebSocket.connect("ws://127.0.0.1:\{port}/ws");
@@ -395,8 +399,10 @@ void test_http_client_does_not_retry_ambiguous_post_on_pooled_connection() {
   HttpClient client = new HttpClient();
   try {
     string base = "http://127.0.0.1:\{port}";
-    HttpResponse r1 = client.get("\{base}/warm");
-    assert_equals(200, r1.statusCode);
+    try (HttpResponse r1 = client.get("\{base}/warm")) {
+      assert_equals(200, r1.statusCode);
+      assert_equals("ok", r1.bodyText());
+    }
     assert_throws<IOException>(() -> { client.post("\{base}/charge", "amount=100", "text/plain"); });
     srv.joinTimeout(Duration.ofSeconds(2l));
     assert_equals(1, postCount.load());
@@ -406,12 +412,139 @@ void test_http_client_does_not_retry_ambiguous_post_on_pooled_connection() {
   }
 }
 
+
+void test_http_streaming_download_upload_early_close_and_limits() {
+  // Build deterministic 32 KiB payload
+  ulong payloadSize = 32768ul;
+  ubyte[] bigPayload = new ubyte[payloadSize];
+  for (ulong i = 0; i < payloadSize; i++) {
+    bigPayload[i] = (ubyte) ((i * 31ul + 7ul) & 0xFFul);
+  }
+  ubyte[] bigGzipped = gzip_compress(bigPayload);
+
+  HttpServer server = HttpServer.bind("127.0.0.1", 0u16);
+  server.get("/stream-chunked", (HttpRequest req) -> {
+    return HttpResponse.stream(new ByteArrayInputStream(bigPayload), "application/octet-stream");
+  });
+  server.get("/stream-fixed", (HttpRequest req) -> {
+    return HttpResponse.stream(new ByteArrayInputStream(bigPayload), payloadSize, "application/octet-stream");
+  });
+  server.get("/stream-gzip", (HttpRequest req) -> {
+    return HttpResponse.stream(new ByteArrayInputStream(bigGzipped), bigGzipped.length, "application/octet-stream")
+      .withHeader("Content-Encoding", "gzip");
+  });
+  server.post("/stream-upload", (HttpRequest req) -> {
+    // Stream incoming request body into a counting sink on the server without buffering in RAM!
+    ByteArrayOutputStream sink = new ByteArrayOutputStream(1024ul);
+    ulong got = req.transferBodyTo(sink);
+    ubyte[] recv = sink.toByteArray();
+    boolean match = recv.length == payloadSize;
+    for (ulong i = 0; match && i < payloadSize; i++) {
+      if (recv[i] != bigPayload[i]) match = false;
+    }
+    return HttpResponse.ok("bytes=\{got};match=\{match}");
+  });
+  server.post("/stream-multipart", (HttpRequest req) -> {
+    MultipartPart[] parts = req.parseMultipart();
+    return HttpResponse.ok("parts=\{parts.length};name=\{parts[0].name};file=\{parts[1].filename!}:\{parts[1].data.length}");
+  });
+
+  server.start();
+  ushort port = server.localAddr.port;
+  string base = "http://127.0.0.1:\{port}";
+
+  // Configure maxResponseBytes = 4096 (smaller than 32 KiB payload!):
+  // - streaming via bodyStream / transferBodyTo MUST succeed effortlessly in O(1) RAM;
+  // - buffering via resp.body MUST reject with 413 HTTP_PAYLOAD_TOO_LARGE!
+  HttpClientConfig cfg = HttpClientConfig.defaultConfig().withMaxResponseBytes(4096ul);
+  try (HttpClient client = new HttpClient(cfg)) {
+    // 1. Streaming chunked download via transferBodyTo (32 KiB > 4 KiB maxResponseBytes!)
+    try (HttpResponse r1 = client.get("\{base}/stream-chunked")) {
+      assert_equals(200, r1.statusCode);
+      assert_true(r1.isStreaming);
+      ByteArrayOutputStream out = new ByteArrayOutputStream(1024ul);
+      ulong transferred = r1.transferBodyTo(out);
+      assert_equals(payloadSize, transferred);
+      ubyte[] got = out.toByteArray();
+      for (ulong i = 0; i < payloadSize; i++) {
+        assert_equals(bigPayload[i], got[i]);
+      }
+    }
+
+    // 2. Streaming fixed-length download via bodyStream.read() in small 1 KiB chunks
+    try (HttpResponse r2 = client.get("\{base}/stream-fixed")) {
+      assert_equals(200, r2.statusCode);
+      assert_true(r2.isStreaming);
+      InputStream s = r2.bodyStream;
+      ubyte[] chunk = new ubyte[1024];
+      ulong total = 0;
+      while (true) {
+        ulong n = s.read(chunk);
+        if (n == 0ul) break;
+        for (ulong i = 0; i < n; i++) {
+          assert_equals(bigPayload[total + i], chunk[i]);
+        }
+        total += n;
+      }
+      assert_equals(payloadSize, total);
+    }
+
+    // 3. Streaming transparent gzip decompression (32 KiB > 4 KiB maxResponseBytes!)
+    try (HttpResponse r3 = client.get("\{base}/stream-gzip")) {
+      assert_equals(200, r3.statusCode);
+      assert_true(r3.isStreaming);
+      ByteArrayOutputStream out = new ByteArrayOutputStream(1024ul);
+      ulong transferred = r3.transferBodyTo(out);
+      assert_equals(payloadSize, transferred);
+      ubyte[] got = out.toByteArray();
+      for (ulong i = 0; i < payloadSize; i++) {
+        assert_equals(bigPayload[i], got[i]);
+      }
+    }
+
+    // 4. Early close before reading body must cleanly tear down socket without breaking next request
+    try (HttpResponse rEarly = client.get("\{base}/stream-fixed")) {
+      assert_equals(200, rEarly.statusCode);
+      ubyte[] first16 = rEarly.bodyStream.readNBytes(16ul);
+      assert_equals(16ul, first16.length);
+    }
+
+    // 5. Buffering guard: resp.readBodyBytes() enforces maxResponseBytes (4 KiB)
+    try (HttpResponse rTooBig = client.get("\{base}/stream-fixed")) {
+      assert_equals(200, rTooBig.statusCode);
+      assert_throws<HttpException>(() -> { rTooBig.readBodyBytes(); });
+    }
+
+    // 6. Streaming chunked upload via HttpRequest.withStreamBody
+    HttpRequest upReq = HttpRequest.post("\{base}/stream-upload")
+      .withStreamBody(new ByteArrayInputStream(bigPayload), "application/octet-stream");
+    try (HttpResponse rUp = client.send(upReq)) {
+      assert_equals(200, rUp.statusCode);
+      assert_equals("bytes=32768;match=true", rUp.bodyText());
+    }
+
+    // 7. Streaming multipart upload via MultipartForm.addFileStream
+    MultipartForm mf = new MultipartForm();
+    mf.addField("meta", "streaming-ok");
+    mf.addFileStream("blob", "data.bin", "application/octet-stream", new ByteArrayInputStream(bigPayload), payloadSize);
+    assert_true(mf.hasStreamingParts);
+    assert_true(mf.knownEncodedLength() != null);
+    try (HttpResponse rMp = client.postMultipart("\{base}/stream-multipart", mf)) {
+      assert_equals(200, rMp.statusCode);
+      assert_equals("parts=2;name=meta;file=data.bin:32768", rMp.bodyText());
+    }
+  } finally {
+    server.stop();
+  }
+}
+
 int main() {
   test_url_parsing_encoding_and_resolution();
   test_headers_and_multipart_binary_roundtrip();
   test_http11_server_client_keepalive_chunked_gzip_redirect_multipart_and_websocket();
   test_http_framing_and_url_repeated_slash_regressions();
   test_http_client_does_not_retry_ambiguous_post_on_pooled_connection();
+  test_http_streaming_download_upload_early_close_and_limits();
   stdout.println("ALL HTTP/1.1, Multipart, URL & WebSocket tests passed!");
   return 0;
 }

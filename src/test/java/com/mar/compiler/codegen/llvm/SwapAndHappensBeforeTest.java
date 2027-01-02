@@ -307,7 +307,7 @@ class SwapAndHappensBeforeTest {
 
         // 4. 'const volatile' local/field and 'volatile' in packed struct -> E2031
         SemanticModel m3 = check("""
-                pack struct Packed {
+                @Pack struct Packed {
                     volatile int x;
                 }
                 class Bad {

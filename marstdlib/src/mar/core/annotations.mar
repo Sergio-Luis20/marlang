@@ -292,3 +292,17 @@ annotation OpenForMetacode {
 annotation Intrinsic {
   string value;
 }
+
+/**
+ * Removes alignment padding between fields of a `struct`, `union`, `class`, or
+ * static `dummy`, laying out fields consecutively with 1-byte alignment.
+ *
+ * Replaces the legacy `pack` keyword so `pack` is available as a regular
+ * identifier.
+ *
+ * @since 0.1.7
+ */
+@Retention(RetentionPolicy.SOURCE)
+@Target({ ElementType.TYPE })
+annotation Pack {
+}

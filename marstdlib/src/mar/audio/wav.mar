@@ -172,9 +172,158 @@ class WavCodec implements AudioCodec {
     return WavParsed(parsedFmt, dataOff, dataLen);
   }
 
+  private static void wav_read_exact(InputStream in, ubyte* dst, ulong count) {
+    ulong got = 0;
+    while (got < count) {
+      ulong n = in.read((byte*) dst, got, count - got);
+      if (n == 0ul) {
+        throw new AudioException("Truncated RIFF/WAVE stream (expected \{count} bytes, got \{got})");
+      }
+      got += n;
+    }
+  }
+
+  private static boolean wav_try_read_chunk_header(InputStream in, ubyte* hdr8) {
+    ulong got = 0;
+    while (got < 8ul) {
+      ulong n = in.read((byte*) hdr8, got, 8ul - got);
+      if (n == 0ul) {
+        if (got == 0ul) {
+          return false;
+        }
+        throw new AudioException("Truncated RIFF/WAVE chunk header");
+      }
+      got += n;
+    }
+    return true;
+  }
+
+  private static void wav_skip_exact(InputStream in, ulong count) {
+    ubyte[] scratch = new ubyte[4096];
+    ulong remaining = count;
+    while (remaining > 0ul) {
+      ulong step = remaining < scratch.length ? remaining : scratch.length;
+      ulong n = in.read((byte*) scratch.buffer, 0ul, step);
+      if (n == 0ul) {
+        throw new AudioException("Truncated RIFF/WAVE chunk payload while skipping \{count} bytes");
+      }
+      remaining -= n;
+    }
+  }
+
+  private static AudioFormat wav_parse_fmt_body(const ubyte* bodyPtr, ulong chunkSize) {
+    if (chunkSize < 16ul) {
+      throw new AudioException("WAV 'fmt ' chunk too small (\{chunkSize} bytes)");
+    }
+    ushort tag = read_u16_le(bodyPtr);
+    ushort ch = read_u16_le(bodyPtr + 2ul);
+    uint rate = read_u32_le(bodyPtr + 4ul);
+    ushort blockAlign = read_u16_le(bodyPtr + 12ul);
+    ushort bps = read_u16_le(bodyPtr + 14ul);
+
+    ushort effectiveTag = tag;
+    if (tag == 0xFFFEu16) { // WAVE_FORMAT_EXTENSIBLE
+      if (chunkSize < 40ul) {
+        throw new AudioException("WAV WAVE_FORMAT_EXTENSIBLE 'fmt ' chunk must be at least 40 bytes");
+      }
+      const ubyte* guidPtr = bodyPtr + 24ul;
+      boolean tailOk = true;
+      for (ulong k = 0; k < 12ul; k++) {
+        if (guidPtr[4ul + k] != WAV_GUID_TAIL[k]) {
+          tailOk = false;
+          break;
+        }
+      }
+      if (!tailOk) {
+        throw new AudioException("Unsupported WAV WAVE_FORMAT_EXTENSIBLE SubFormat GUID");
+      }
+      uint subTag = read_u32_le(guidPtr);
+      if (subTag == 1u32) effectiveTag = 1u16;
+      else if (subTag == 3u32) effectiveTag = 3u16;
+      else throw new AudioException("Unsupported WAV extensible SubFormat tag: \{subTag}");
+    }
+
+    AudioSampleFormat sf = wav_resolve_sample_format(effectiveTag, bps);
+    AudioFormat parsedFmt = AudioFormat(rate, ch, sf);
+    if ((ulong) blockAlign != parsedFmt.frameSize) {
+      throw new AudioException("WAV blockAlign mismatch (header=\{blockAlign}, expected=\{parsedFmt.frameSize})");
+    }
+    return parsedFmt;
+  }
+
+  private WavParsed parseHeaderFromStream(InputStream in) {
+    if (in == null) {
+      throw new NullPointerException("InputStream must not be null.");
+    }
+    ubyte[12] riffHdr;
+    ulong got = 0;
+    while (got < 12ul) {
+      ulong n = in.read((byte*) &riffHdr[0], got, 12ul - got);
+      if (n == 0ul) {
+        throw new AudioException("Invalid RIFF/WAVE signature");
+      }
+      got += n;
+    }
+    if (!wav_eq4(&riffHdr[0], (ubyte) 'R', (ubyte) 'I', (ubyte) 'F', (ubyte) 'F')
+        || !wav_eq4(&riffHdr[8], (ubyte) 'W', (ubyte) 'A', (ubyte) 'V', (ubyte) 'E')) {
+      throw new AudioException("Invalid RIFF/WAVE signature");
+    }
+
+    boolean seenFmt = false;
+    AudioFormat parsedFmt = AudioFormat.cdStereo();
+    ubyte[8] chunkHdr;
+
+    while (wav_try_read_chunk_header(in, &chunkHdr[0])) {
+      ulong chunkSize = (ulong) read_u32_le(&chunkHdr[4]);
+      if (wav_eq4(&chunkHdr[0], (ubyte) 'f', (ubyte) 'm', (ubyte) 't', (ubyte) ' ')) {
+        if (chunkSize > 65536ul) {
+          throw new AudioException("WAV 'fmt ' chunk unexpectedly large (\{chunkSize} bytes)");
+        }
+        ubyte[] fmtBody = new ubyte[chunkSize];
+        if (chunkSize > 0ul) {
+          wav_read_exact(in, fmtBody.buffer, chunkSize);
+        }
+        parsedFmt = wav_parse_fmt_body(fmtBody.buffer, chunkSize);
+        seenFmt = true;
+        if ((chunkSize & 1ul) != 0ul) {
+          wav_skip_exact(in, 1ul);
+        }
+      } else if (wav_eq4(&chunkHdr[0], (ubyte) 'd', (ubyte) 'a', (ubyte) 't', (ubyte) 'a')) {
+        if (!seenFmt) {
+          throw new AudioException("WAV stream has 'data' chunk before 'fmt ' chunk");
+        }
+        if (chunkSize > maxDataBytes) {
+          throw new AudioException("WAV data chunk (\{chunkSize} bytes) exceeds limit (\{maxDataBytes} bytes)");
+        }
+        if ((chunkSize % parsedFmt.frameSize) != 0ul) {
+          throw new AudioException("WAV 'data' chunk size (\{chunkSize}) is not aligned to frame size (\{parsedFmt.frameSize})");
+        }
+        return WavParsed(parsedFmt, 0ul, chunkSize);
+      } else {
+        ulong skipLen = chunkSize + (chunkSize & 1ul);
+        if (skipLen > 0ul) {
+          wav_skip_exact(in, skipLen);
+        }
+      }
+    }
+
+    if (!seenFmt) {
+      throw new AudioException("WAV stream is missing required 'fmt ' chunk");
+    }
+    throw new AudioException("WAV stream is missing required 'data' chunk");
+  }
+
   @Override
   AudioInfo inspect(Slice<const ubyte> data) {
     WavParsed parsed = parseHeader(data);
+    ulong frameCnt = parsed.dataSize / parsed.format.frameSize;
+    return AudioInfo(parsed.format, frameCnt, "wav");
+  }
+
+  /** Inspects RIFF/WAVE metadata directly from `in` without reading PCM sample payloads. */
+  @Override
+  AudioInfo inspect(InputStream in) {
+    WavParsed parsed = parseHeaderFromStream(in);
     ulong frameCnt = parsed.dataSize / parsed.format.frameSize;
     return AudioInfo(parsed.format, frameCnt, "wav");
   }
@@ -189,60 +338,84 @@ class WavCodec implements AudioCodec {
     return AudioBuffer.fromBytes(parsed.format, pcm);
   }
 
+  /** Decodes a RIFF/WAVE stream directly into the target `AudioBuffer` without buffering the container file. */
   @Override
-  ubyte[] encode(AudioBuffer buffer) {
+  AudioBuffer decode(InputStream in) {
+    WavParsed parsed = parseHeaderFromStream(in);
+    ubyte[] pcm = new ubyte[parsed.dataSize];
+    if (parsed.dataSize > 0ul) {
+      wav_read_exact(in, pcm.buffer, parsed.dataSize);
+    }
+    return AudioBuffer.fromBytes(parsed.format, pcm);
+  }
+
+  /** Encodes `buffer` directly to `out` in O(1) extra memory (no full-file intermediate copy). */
+  @Override
+  void encode(AudioBuffer buffer, OutputStream out) {
     if (buffer == null) {
       throw new NullPointerException("AudioBuffer must not be null.");
+    }
+    if (out == null) {
+      throw new NullPointerException("OutputStream must not be null.");
     }
     AudioFormat fmt = buffer.format;
     ubyte[] pcm = buffer.data;
     ulong dataLen = pcm.length;
     ulong pad = dataLen & 1ul;
     boolean isFloat = fmt.sampleFormat.isFloat;
-    // Non-PCM (IEEE float) includes a standard 12-byte 'fact' chunk per RIFF/WAVE spec
     ulong factChunkLen = isFloat ? 12ul : 0ul;
     ulong riffPayloadSize = 4ul + 24ul + factChunkLen + 8ul + dataLen + pad;
     if (riffPayloadSize > 0xFFFF_FFFFul) {
       throw new AudioException("AudioBuffer exceeds 4 GiB RIFF/WAVE container limit");
     }
 
-    ubyte[] out = new ubyte[8ul + riffPayloadSize];
-    // RIFF header
-    out[0] = (ubyte) 'R'; out[1] = (ubyte) 'I'; out[2] = (ubyte) 'F'; out[3] = (ubyte) 'F';
-    write_u32_le(out.buffer + 4ul, (uint) riffPayloadSize);
-    out[8] = (ubyte) 'W'; out[9] = (ubyte) 'A'; out[10] = (ubyte) 'V'; out[11] = (ubyte) 'E';
+    ubyte[56] hdr;
+    // RIFF header (12 bytes)
+    hdr[0] = (ubyte) 'R'; hdr[1] = (ubyte) 'I'; hdr[2] = (ubyte) 'F'; hdr[3] = (ubyte) 'F';
+    write_u32_le(&hdr[4], (uint) riffPayloadSize);
+    hdr[8] = (ubyte) 'W'; hdr[9] = (ubyte) 'A'; hdr[10] = (ubyte) 'V'; hdr[11] = (ubyte) 'E';
 
-    // 'fmt ' chunk (16 bytes body)
+    // 'fmt ' chunk (24 bytes)
     ulong pos = 12;
-    out[pos] = (ubyte) 'f'; out[pos + 1ul] = (ubyte) 'm'; out[pos + 2ul] = (ubyte) 't'; out[pos + 3ul] = (ubyte) ' ';
-    write_u32_le(out.buffer + pos + 4ul, 16u32);
-    write_u16_le(out.buffer + pos + 8ul, isFloat ? 3u16 : 1u16);
-    write_u16_le(out.buffer + pos + 10ul, fmt.channels);
-    write_u32_le(out.buffer + pos + 12ul, fmt.sampleRate);
-    write_u32_le(out.buffer + pos + 16ul, (uint) fmt.byteRate);
-    write_u16_le(out.buffer + pos + 20ul, (ushort) fmt.frameSize);
-    write_u16_le(out.buffer + pos + 22ul, fmt.sampleFormat.bitsPerSample);
+    hdr[pos] = (ubyte) 'f'; hdr[pos + 1ul] = (ubyte) 'm'; hdr[pos + 2ul] = (ubyte) 't'; hdr[pos + 3ul] = (ubyte) ' ';
+    write_u32_le(&hdr[pos + 4ul], 16u32);
+    write_u16_le(&hdr[pos + 8ul], isFloat ? 3u16 : 1u16);
+    write_u16_le(&hdr[pos + 10ul], fmt.channels);
+    write_u32_le(&hdr[pos + 12ul], fmt.sampleRate);
+    write_u32_le(&hdr[pos + 16ul], (uint) fmt.byteRate);
+    write_u16_le(&hdr[pos + 20ul], (ushort) fmt.frameSize);
+    write_u16_le(&hdr[pos + 22ul], fmt.sampleFormat.bitsPerSample);
     pos += 24ul;
 
     if (isFloat) {
-      out[pos] = (ubyte) 'f'; out[pos + 1ul] = (ubyte) 'a'; out[pos + 2ul] = (ubyte) 'c'; out[pos + 3ul] = (ubyte) 't';
-      write_u32_le(out.buffer + pos + 4ul, 4u32);
-      write_u32_le(out.buffer + pos + 8ul, (uint) buffer.frameCount);
+      hdr[pos] = (ubyte) 'f'; hdr[pos + 1ul] = (ubyte) 'a'; hdr[pos + 2ul] = (ubyte) 'c'; hdr[pos + 3ul] = (ubyte) 't';
+      write_u32_le(&hdr[pos + 4ul], 4u32);
+      write_u32_le(&hdr[pos + 8ul], (uint) buffer.frameCount);
       pos += 12ul;
     }
 
-    // 'data' chunk
-    out[pos] = (ubyte) 'd'; out[pos + 1ul] = (ubyte) 'a'; out[pos + 2ul] = (ubyte) 't'; out[pos + 3ul] = (ubyte) 'a';
-    write_u32_le(out.buffer + pos + 4ul, (uint) dataLen);
+    // 'data' chunk header (8 bytes)
+    hdr[pos] = (ubyte) 'd'; hdr[pos + 1ul] = (ubyte) 'a'; hdr[pos + 2ul] = (ubyte) 't'; hdr[pos + 3ul] = (ubyte) 'a';
+    write_u32_le(&hdr[pos + 4ul], (uint) dataLen);
     pos += 8ul;
+
+    out.write((const byte*) &hdr[0], 0ul, pos);
     if (dataLen > 0ul) {
-      mem.copy((void*) (out.buffer + pos), (const void*) pcm.buffer, dataLen);
-      pos += dataLen;
+      out.write(pcm);
     }
     if (pad == 1ul) {
-      out[pos] = 0u8;
+      out.writeByte(0u8);
     }
-    return out;
+  }
+
+  @Override
+  ubyte[] encode(AudioBuffer buffer) {
+    if (buffer == null) {
+      throw new NullPointerException("AudioBuffer must not be null.");
+    }
+    ByteArrayOutputStream out = new ByteArrayOutputStream(buffer.data.length + 64ul);
+    encode(buffer, out);
+    return out.toByteArray();
   }
 }
 
@@ -250,6 +423,7 @@ private const WavCodec DEFAULT_WAV_CODEC = new WavCodec();
 
 /** Convenience functions and static `WAV` facade. */
 AudioInfo wav_inspect(Slice<const ubyte> data) { return DEFAULT_WAV_CODEC.inspect(data); }
+AudioInfo wav_inspect(InputStream in) { return DEFAULT_WAV_CODEC.inspect(in); }
 AudioBuffer wav_decode(Slice<const ubyte> data) { return DEFAULT_WAV_CODEC.decode(data); }
 AudioBuffer wav_decode(InputStream in) { return DEFAULT_WAV_CODEC.decode(in); }
 ubyte[] wav_encode(AudioBuffer buffer) { return DEFAULT_WAV_CODEC.encode(buffer); }
@@ -263,6 +437,7 @@ void wav_encode(AudioBuffer buffer, OutputStream out) { DEFAULT_WAV_CODEC.encode
 class WAV {
   static WavCodec codec() { return DEFAULT_WAV_CODEC; }
   static AudioInfo inspect(Slice<const ubyte> data) { return DEFAULT_WAV_CODEC.inspect(data); }
+  static AudioInfo inspect(InputStream in) { return DEFAULT_WAV_CODEC.inspect(in); }
   static AudioBuffer decode(Slice<const ubyte> data) { return DEFAULT_WAV_CODEC.decode(data); }
   static AudioBuffer decode(InputStream in) { return DEFAULT_WAV_CODEC.decode(in); }
   static ubyte[] encode(AudioBuffer buffer) { return DEFAULT_WAV_CODEC.encode(buffer); }

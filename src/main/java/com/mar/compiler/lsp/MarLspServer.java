@@ -9,6 +9,7 @@ import com.mar.compiler.lsp.MarWorkspaceService.TargetLocation;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.*;
+import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -18,23 +19,51 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class MarLspServer {
 
     private final LspTransport transport;
+    private final Object transportLock = new Object();
     private final MarWorkspaceService workspace;
     private final Runnable onShutdownOrExit;
+    private final long debounceMs;
+    private final ScheduledExecutorService debounceScheduler;
+    private final ConcurrentHashMap<Path, ScheduledFuture<?>> pendingDiagnostics = new ConcurrentHashMap<>();
     private final AtomicBoolean cleanupExecuted = new AtomicBoolean(false);
     private boolean shutdownRequested = false;
     private boolean exited = false;
 
     public MarLspServer(LspTransport transport, MarWorkspaceService workspace) {
-        this(transport, workspace, null);
+        this(transport, workspace, null, 0L);
     }
 
     public MarLspServer(LspTransport transport, MarWorkspaceService workspace, Runnable onShutdownOrExit) {
+        this(transport, workspace, onShutdownOrExit, 0L);
+    }
+
+    public MarLspServer(LspTransport transport, MarWorkspaceService workspace, Runnable onShutdownOrExit, long debounceMs) {
         this.transport = Objects.requireNonNull(transport, "transport cannot be null");
         this.workspace = Objects.requireNonNull(workspace, "workspace cannot be null");
         this.onShutdownOrExit = onShutdownOrExit;
+        this.debounceMs = Math.max(0L, debounceMs);
+        this.debounceScheduler = this.debounceMs > 0L
+                ? Executors.newSingleThreadScheduledExecutor(r -> {
+                    Thread t = new Thread(r, "mar-lsp-diagnostics");
+                    t.setDaemon(true);
+                    return t;
+                })
+                : null;
+    }
+
+    private void cancelPendingDiagnostic(Path path) {
+        if (path == null) return;
+        ScheduledFuture<?> prev = pendingDiagnostics.remove(path.toAbsolutePath().normalize());
+        if (prev != null) {
+            prev.cancel(false);
+        }
     }
 
     private void runCleanupOnce() {
+        if (debounceScheduler != null) {
+            debounceScheduler.shutdownNow();
+        }
+        pendingDiagnostics.clear();
         if (onShutdownOrExit != null && cleanupExecuted.compareAndSet(false, true)) {
             try {
                 onShutdownOrExit.run();
@@ -98,6 +127,7 @@ public final class MarLspServer {
                 case "textDocument/didChange" -> handleDidChange(params);
                 case "textDocument/didSave" -> handleDidSave(params);
                 case "textDocument/didClose" -> handleDidClose(params);
+                case "workspace/didChangeWatchedFiles" -> handleDidChangeWatchedFiles(params);
                 case "textDocument/hover" -> handleHover(id, params);
                 case "textDocument/definition" -> handleDefinition(id, params);
                 case "textDocument/documentSymbol" -> handleDocumentSymbol(id, params);
@@ -165,6 +195,7 @@ public final class MarLspServer {
         Path path = MarWorkspaceService.uriToPath(JsonCodec.asString(td.get("uri")));
         String text = JsonCodec.asString(td.get("text"));
         if (path != null && text != null) {
+            cancelPendingDiagnostic(path);
             publishAllDiagnostics(workspace.updateDocument(path, text));
         }
     }
@@ -178,7 +209,29 @@ public final class MarLspServer {
         Map<String, Object> lastChange = JsonCodec.asObject(changes.getLast());
         String text = lastChange != null ? JsonCodec.asString(lastChange.get("text")) : null;
         if (path != null && text != null) {
-            publishAllDiagnostics(workspace.updateDocument(path, text));
+            if (debounceScheduler == null) {
+                publishAllDiagnostics(workspace.updateDocument(path, text));
+                return;
+            }
+            Path norm = path.toAbsolutePath().normalize();
+            long version = workspace.recordDocumentChange(norm, text);
+            cancelPendingDiagnostic(norm);
+            ScheduledFuture<?> future = debounceScheduler.schedule(() -> {
+                try {
+                    if (exited || shutdownRequested) {
+                        return;
+                    }
+                    Optional<Map<Path, List<FrontendIssue>>> diagsOpt = workspace.analyzeOpenDocumentIfCurrent(norm, version);
+                    if (diagsOpt.isPresent()) {
+                        publishAllDiagnostics(diagsOpt.get());
+                    }
+                } catch (Exception ignored) {
+                    // Best-effort background diagnostics must never terminate scheduler thread
+                } finally {
+                    pendingDiagnostics.remove(norm);
+                }
+            }, debounceMs, TimeUnit.MILLISECONDS);
+            pendingDiagnostics.put(norm, future);
         }
     }
 
@@ -189,6 +242,7 @@ public final class MarLspServer {
         Path path = MarWorkspaceService.uriToPath(JsonCodec.asString(td.get("uri")));
         String text = JsonCodec.asString(params.get("text"));
         if (path != null) {
+            cancelPendingDiagnostic(path);
             Map<Path, List<FrontendIssue>> diags = text != null
                     ? workspace.updateDocument(path, text)
                     : workspace.analyzeFile(path);
@@ -202,7 +256,27 @@ public final class MarLspServer {
         if (td == null) return;
         Path path = MarWorkspaceService.uriToPath(JsonCodec.asString(td.get("uri")));
         if (path != null) {
+            cancelPendingDiagnostic(path);
             publishAllDiagnostics(workspace.closeDocument(path));
+        }
+    }
+
+    private void handleDidChangeWatchedFiles(Map<String, Object> params) throws IOException {
+        if (params == null) return;
+        List<Object> changes = JsonCodec.asArray(params.get("changes"));
+        if (changes == null || changes.isEmpty()) return;
+        List<Path> changedPaths = new ArrayList<>();
+        for (Object item : changes) {
+            Map<String, Object> ev = JsonCodec.asObject(item);
+            if (ev != null) {
+                Path p = MarWorkspaceService.uriToPath(JsonCodec.asString(ev.get("uri")));
+                if (p != null) {
+                    changedPaths.add(p);
+                }
+            }
+        }
+        if (!changedPaths.isEmpty()) {
+            publishAllDiagnostics(workspace.onWatchedFilesChanged(changedPaths));
         }
     }
 
@@ -424,9 +498,15 @@ public final class MarLspServer {
         return td != null ? MarWorkspaceService.uriToPath(JsonCodec.asString(td.get("uri"))) : null;
     }
 
+    private void writeTransportMessage(String payload) throws IOException {
+        synchronized (transportLock) {
+            transport.writeMessage(payload);
+        }
+    }
+
     private void sendResult(Object id, Object result) throws IOException {
         Map<String, Object> resp = JsonCodec.obj("jsonrpc", "2.0", "id", id, "result", result);
-        transport.writeMessage(JsonCodec.stringify(resp));
+        writeTransportMessage(JsonCodec.stringify(resp));
     }
 
     private void sendError(Object id, int code, String message) throws IOException {
@@ -435,11 +515,11 @@ public final class MarLspServer {
                 "id", id,
                 "error", JsonCodec.obj("code", code, "message", message)
         );
-        transport.writeMessage(JsonCodec.stringify(resp));
+        writeTransportMessage(JsonCodec.stringify(resp));
     }
 
     private void sendNotification(String method, Map<String, Object> params) throws IOException {
         Map<String, Object> notif = JsonCodec.obj("jsonrpc", "2.0", "method", method, "params", params);
-        transport.writeMessage(JsonCodec.stringify(notif));
+        writeTransportMessage(JsonCodec.stringify(notif));
     }
 }

@@ -828,3 +828,31 @@ boolean p256_ecdsa_verify_der(Slice<const ubyte> publicKey, Slice<const ubyte> m
   }
   return p256_ecdsa_verify(publicKey, message, parsed.unwrap());
 }
+
+/**
+ * Verifies an ASN.1 DER-encoded ECDSA P-256 signature over `message` hashed with `alg`
+ * (truncating digests wider than 256 bits to their leftmost 32 bytes per FIPS 186-4 §6.4).
+ *
+ * @param publicKey SEC1-encoded P-256 public key (compressed or uncompressed).
+ * @param alg Hash algorithm (`SHA256`, `SHA384`, or `SHA512`).
+ * @param message Message bytes to verify.
+ * @param derSig ASN.1 DER-encoded ECDSA signature.
+ * @return `true` if the signature is cryptographically valid.
+ * @since 0.1.7
+ */
+boolean p256_ecdsa_verify_der(
+    Slice<const ubyte> publicKey,
+    HashAlgorithm alg,
+    Slice<const ubyte> message,
+    Slice<const ubyte> derSig
+) {
+  Maybe<EcdsaSignature> parsed = EcdsaSignature.tryFromDer(derSig);
+  if (!parsed.isPresent) {
+    return false;
+  }
+  ubyte[] fullDigest = hash_bytes(alg, message);
+  if (fullDigest.length < 32) {
+    return false;
+  }
+  return p256_ecdsa_verify_digest(publicKey, fullDigest[0..32], parsed.unwrap());
+}

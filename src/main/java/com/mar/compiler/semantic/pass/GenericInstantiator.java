@@ -164,6 +164,9 @@ public final class GenericInstantiator {
                 template.declarationPos()
         );
         concrete.setOwnerModule(template.ownerModule());
+        if (DeclarationCollector.hasPackAnnotation(template.declarationAst())) {
+            concrete.markPacked();
+        }
         if (template.isBuiltin()) {
             concrete.markBuiltin();
         }

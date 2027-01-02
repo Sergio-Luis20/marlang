@@ -17,7 +17,7 @@
             <img src="assets/mar-logo.png" alt="M" width="64" height="64">
             <span>Mar Docs</span>
         </a>
-        <span class="version-pill">v0.1.6-alpha</span>
+        <span class="version-pill">v0.1.7-alpha</span>
     </div>
 
     <div class="search-wrap">
@@ -55,7 +55,7 @@
             </li>
             <li><a class="nav-link" href="concurrency.html">Concurrency &amp; Low-Level<span class="nav-sub">Lambdas, swap, synchronized, volatile, asm &amp; typeof</span></a>
             </li>
-            <li><a class="nav-link" href="modules.html">Modules &amp; Tooling<span class="nav-sub">Imports, @Platform, @Expect/@Actual, docs &amp; LSP</span></a>
+            <li><a class="nav-link" href="modules.html">Modules &amp; Tooling<span class="nav-sub">Imports, pack.yml, .marlib, @Platform &amp; LSP</span></a>
             </li>
         </ul>
     </nav>
@@ -234,6 +234,10 @@ int sumFast(FastBuffer buf, ulong n) {
     return total;
 }</code></pre>
             </div>
+            <p>Inside generic or low-level code, the compiler intrinsic <code>core.is_unsafe()</code> evaluates to a
+                compile-time constant <code>boolean</code> reflecting whether the call site is lexically inside an
+                <code>unsafe</code> block &mdash; allowing dead-branch elimination with
+                <code>const if (is_unsafe()) { ... }</code>.</p>
 
             <nav class="pager" aria-label="Page navigation">
                 <a href="types.html"><span class="pager-label">&larr; Previous</span><span class="pager-title">Types &amp; Literals</span></a>

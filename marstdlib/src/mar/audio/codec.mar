@@ -84,6 +84,12 @@ interface AudioCodec {
   /** Reads format and frame count metadata from container headers. */
   AudioInfo inspect(Slice<const ubyte> data);
 
+  /** Reads format and frame count metadata directly from a `mario.InputStream`. */
+  default AudioInfo inspect(InputStream in) {
+    ubyte[] all = audio_read_stream_all(in, 512ul * 1024ul * 1024ul);
+    return inspect(all);
+  }
+
   /** Decodes encoded audio bytes into a pure PCM `AudioBuffer`. */
   AudioBuffer decode(Slice<const ubyte> data);
 

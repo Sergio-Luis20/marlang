@@ -327,7 +327,7 @@ class HttpHeaders implements Cloneable {
  *
  * @since 0.1.7
  */
-class HttpRequest {
+class HttpRequest implements Closeable {
   /** HTTP request method (`GET`, `POST`, etc.). */
   HttpMethod method;
 
@@ -343,8 +343,57 @@ class HttpRequest {
   /** Case-insensitive HTTP headers. */
   HttpHeaders headers;
 
-  /** Raw request payload bytes (`length == 0` when empty). */
-  ubyte[] body;
+  private ubyte[] bodyBytes;
+  private boolean bodyBuffered;
+  private InputStream liveStream;
+  private ulong? streamLengthVal;
+  private boolean closeStreamOnSendVal;
+  private ulong maxBufferedBytes;
+  private MultipartForm streamingMultipartVal;
+  private boolean requestClosed;
+
+  /**
+   * Request body bytes.
+   *
+   * When backed by a streaming `InputStream`, reading this property materializes
+   * the remaining bytes into memory (enforcing `maxBodyBytes` when configured)
+   * and caches them for subsequent reads. For large uploads/downloads, prefer
+   * `bodyStream`, `transferBodyTo(...)`, or `bodyReader()`.
+   */
+  ubyte[] body {
+    get { return readBodyBytes(); }
+    set {
+      closeBodyStreamOnly();
+      this.bodyBytes = value;
+      this.bodyBuffered = true;
+      this.streamLengthVal = null;
+      this.streamingMultipartVal = null;
+    }
+  }
+
+  /** Returns `true` if this request carries an unbuffered streaming body. */
+  boolean isStreaming => (!bodyBuffered && liveStream != null) || streamingMultipartVal != null;
+
+  /** Returns `true` if an explicit outgoing or incoming `InputStream` is attached. */
+  boolean hasBodyStream => liveStream != null;
+
+  /**
+   * Returns a streaming `InputStream` over the request body without buffering
+   * the entire payload into memory.
+   */
+  InputStream bodyStream {
+    get {
+      if (!bodyBuffered && liveStream != null) {
+        return liveStream;
+      }
+      return new ByteArrayInputStream(bodyBytes);
+    }
+  }
+
+  internal InputStream rawBodyStream => (!bodyBuffered && liveStream != null) ? liveStream : null;
+  internal ulong? rawStreamLength => streamLengthVal;
+  internal boolean shouldCloseStreamOnSend => closeStreamOnSendVal;
+  internal MultipartForm streamingMultipart => streamingMultipartVal;
 
   /** Creates an `HttpRequest` for `method` and `target`. */
   HttpRequest(HttpMethod method, string target) {
@@ -353,7 +402,14 @@ class HttpRequest {
     this.url = null;
     this.version = "HTTP/1.1";
     this.headers = new HttpHeaders();
-    this.body = new ubyte[0];
+    this.bodyBytes = new ubyte[0];
+    this.bodyBuffered = true;
+    this.liveStream = null;
+    this.streamLengthVal = null;
+    this.closeStreamOnSendVal = false;
+    this.maxBufferedBytes = 0ul;
+    this.streamingMultipartVal = null;
+    this.requestClosed = false;
   }
 
   /** Creates an `HttpRequest` for `method` targeting a parsed `Url`. */
@@ -363,7 +419,35 @@ class HttpRequest {
     this.url = url;
     this.version = "HTTP/1.1";
     this.headers = new HttpHeaders();
-    this.body = new ubyte[0];
+    this.bodyBytes = new ubyte[0];
+    this.bodyBuffered = true;
+    this.liveStream = null;
+    this.streamLengthVal = null;
+    this.closeStreamOnSendVal = false;
+    this.maxBufferedBytes = 0ul;
+    this.streamingMultipartVal = null;
+    this.requestClosed = false;
+  }
+
+  internal void attachIncomingStream(InputStream stream, ulong maxBytes) {
+    this.liveStream = stream;
+    this.bodyBytes = new ubyte[0];
+    this.bodyBuffered = stream == null;
+    this.maxBufferedBytes = maxBytes;
+    this.closeStreamOnSendVal = false;
+    this.streamLengthVal = null;
+    this.streamingMultipartVal = null;
+  }
+
+  private void closeBodyStreamOnly() {
+    InputStream s = liveStream;
+    liveStream = null;
+    if (s != null) {
+      try {
+        s.close();
+      } catch (Throwable _) {
+      }
+    }
   }
 
   /** Creates a `GET` request for `urlText`. */
@@ -432,9 +516,76 @@ class HttpRequest {
     return withBody(encode_query_string(fields).toBytes(), "application/x-www-form-urlencoded");
   }
 
-  /** Serializes a `MultipartForm` into the request body and sets `Content-Type` with boundary. */
+  /**
+   * Attaches a streaming request body (`InputStream`) sent using chunked
+   * transfer encoding (`Transfer-Encoding: chunked`) in O(1) memory.
+   *
+   * The stream is automatically closed after transmission finishes.
+   */
+  HttpRequest withStreamBody(InputStream stream, string contentType) {
+    if (stream == null) {
+      throw new NullPointerException("stream must not be null.");
+    }
+    closeBodyStreamOnly();
+    this.liveStream = stream;
+    this.bodyBytes = new ubyte[0];
+    this.bodyBuffered = false;
+    this.streamLengthVal = null;
+    this.closeStreamOnSendVal = true;
+    this.streamingMultipartVal = null;
+    if (contentType.length > 0ul) {
+      headers.set("Content-Type", contentType);
+    }
+    return this;
+  }
+
+  /**
+   * Attaches a streaming request body (`InputStream`) with known exact
+   * `contentLength`, sent in O(1) memory with a `Content-Length` header.
+   *
+   * The stream is automatically closed after transmission finishes.
+   */
+  HttpRequest withStreamBody(InputStream stream, ulong contentLength, string contentType) {
+    withStreamBody(stream, contentType);
+    this.streamLengthVal = contentLength;
+    return this;
+  }
+
+  /**
+   * Attaches a `MultipartForm` payload and sets `Content-Type` with boundary.
+   *
+   * Forms containing streaming parts (`addFileStream(...)`) are automatically
+   * streamed directly to the wire in O(1) memory; purely in-memory forms also
+   * support immediate serialization for HTTP/2 and HTTP/3 compatibility.
+   */
   HttpRequest withMultipartBody(MultipartForm form) {
+    if (form == null) {
+      throw new NullPointerException("form must not be null.");
+    }
+    headers.set("Content-Type", form.contentTypeHeader());
+    if (form.hasStreamingParts) {
+      closeBodyStreamOnly();
+      this.bodyBytes = new ubyte[0];
+      this.bodyBuffered = true;
+      this.streamingMultipartVal = form;
+      return this;
+    }
     this.body = form.encode();
+    return this;
+  }
+
+  /**
+   * Attaches `form` to be streamed directly to the network socket in O(1)
+   * memory without building an intermediate `ubyte[]`.
+   */
+  HttpRequest withStreamingMultipartBody(MultipartForm form) {
+    if (form == null) {
+      throw new NullPointerException("form must not be null.");
+    }
+    closeBodyStreamOnly();
+    this.bodyBytes = new ubyte[0];
+    this.bodyBuffered = true;
+    this.streamingMultipartVal = form;
     headers.set("Content-Type", form.contentTypeHeader());
     return this;
   }
@@ -473,9 +624,72 @@ class HttpRequest {
     return null;
   }
 
-  /** Decodes `body` as a UTF-8 `string`. */
+  /**
+   * Reads and buffers all remaining request body bytes into a `ubyte[]`.
+   *
+   * @throws HttpException If a configured `maxBodyBytes` limit is exceeded.
+   */
+  ubyte[] readBodyBytes() {
+    if (bodyBuffered) {
+      return bodyBytes;
+    }
+    InputStream s = liveStream;
+    if (s == null) {
+      bodyBuffered = true;
+      return bodyBytes;
+    }
+    try {
+      bodyBytes = http_read_stream_bounded(s, maxBufferedBytes);
+      bodyBuffered = true;
+      return bodyBytes;
+    } finally {
+      closeBodyStreamOnly();
+    }
+  }
+
+  /**
+   * Streams the request body directly into `out` in 8 KiB chunks (O(1) memory)
+   * and returns the total number of bytes transferred.
+   */
+  ulong transferBodyTo(OutputStream out) {
+    if (out == null) {
+      throw new NullPointerException("out must not be null.");
+    }
+    if (!bodyBuffered && liveStream != null) {
+      InputStream s = liveStream;
+      try {
+        ulong total = s.transferTo(out);
+        bodyBytes = new ubyte[0];
+        bodyBuffered = true;
+        return total;
+      } finally {
+        closeBodyStreamOnly();
+      }
+    }
+    if (bodyBytes.length > 0ul) {
+      out.write(bodyBytes);
+    }
+    return bodyBytes.length;
+  }
+
+  /** Opens a UTF-8 `Reader` streaming directly from `bodyStream`. */
+  Reader bodyReader() {
+    return new InputStreamReader(bodyStream, Charset.UTF_8);
+  }
+
+  /** Opens a `Reader` with the specified `charset` streaming directly from `bodyStream`. */
+  Reader bodyReader(Charset charset) {
+    return new InputStreamReader(bodyStream, charset);
+  }
+
+  /** Decodes the request body as a UTF-8 `string`. */
   string bodyText() {
-    return string.fromBytes(body);
+    return string.fromBytes(readBodyBytes());
+  }
+
+  /** Decodes the request body using `charset`. */
+  string bodyText(Charset charset) {
+    return charset.decode(readBodyBytes());
   }
 
   /**
@@ -488,16 +702,63 @@ class HttpRequest {
     if (ct == null) {
       throw new HttpException("Missing Content-Type header for multipart request", HTTP_BAD_REQUEST);
     }
-    return multipart_parse_content_type(body, ct!);
+    return multipart_parse_content_type(readBodyBytes(), ct!);
+  }
+
+  internal boolean drainUnconsumedForKeepAlive(ulong maxDrainBytes) {
+    if (bodyBuffered || liveStream == null) {
+      return true;
+    }
+    InputStream s = liveStream;
+    ubyte[] scratch = new ubyte[1024];
+    ulong drained = 0;
+    try {
+      while (true) {
+        ulong n = s.read(scratch);
+        if (n == 0ul) {
+          bodyBuffered = true;
+          return true;
+        }
+        drained += n;
+        if (drained > maxDrainBytes) {
+          return false;
+        }
+      }
+    } catch (Throwable _) {
+      return false;
+    } finally {
+      closeBodyStreamOnly();
+    }
+  }
+
+  /** Releases any attached streaming body. Idempotent. */
+  @Override
+  void close() {
+    if (requestClosed) {
+      return;
+    }
+    requestClosed = true;
+    closeBodyStreamOnly();
   }
 }
 
 /**
- * HTTP/1.1 response message returned by `HttpClient` or produced by `HttpServer` handlers.
+ * HTTP response message returned by `HttpClient` (streaming by default) or
+ * produced by `HttpServer` handlers.
+ *
+ * Callers choose how to consume the response body:
+ * - **Streaming (recommended, O(1) memory):** read incrementally from
+ *   `bodyStream`, pipe directly to a file or sink via `transferBodyTo(out)`,
+ *   or decode text incrementally via `bodyReader()`;
+ * - **Buffered (convenience):** call `readBodyBytes()`, `body`, or `bodyText()`
+ *   to materialize the payload into RAM (bounded by `HttpClientConfig.maxResponseBytes`).
+ *
+ * Implements `Closeable` so `try (HttpResponse resp = client.get(url)) { ... }`
+ * always releases or returns the underlying keep-alive connection cleanly.
  *
  * @since 0.1.7
  */
-class HttpResponse {
+class HttpResponse implements Closeable {
   /** Numeric HTTP status code (e.g. `200`, `404`). */
   int statusCode;
 
@@ -510,8 +771,49 @@ class HttpResponse {
   /** Case-insensitive HTTP headers. */
   HttpHeaders headers;
 
-  /** Raw response body bytes. */
-  ubyte[] body;
+  private ubyte[] bodyBytes;
+  private boolean bodyBuffered;
+  private InputStream liveStream;
+  private ulong maxBufferedBytes;
+  private boolean responseClosed;
+
+  /**
+   * Response body bytes.
+   *
+   * Accessing this property on a streaming response materializes the body into
+   * memory (enforcing `maxResponseBytes`), closes/returns the underlying
+   * connection, and caches the resulting byte array. For large payloads (files,
+   * media, downloads), prefer `bodyStream` or `transferBodyTo(out)`.
+   */
+  ubyte[] body {
+    get { return readBodyBytes(); }
+    set {
+      closeBodyStreamOnly();
+      this.bodyBytes = value;
+      this.bodyBuffered = true;
+    }
+  }
+
+  /** Returns `true` if this response is backed by an unconsumed streaming `InputStream`. */
+  boolean isStreaming => liveStream != null && !bodyBuffered;
+
+  /**
+   * Returns an `InputStream` over the response body.
+   *
+   * When returned by `HttpClient`, this streams directly from the network
+   * socket (including transparent chunked decoding and gzip/deflate
+   * decompression in O(1) memory) without loading the response into RAM.
+   */
+  InputStream bodyStream {
+    get {
+      if (liveStream != null && !bodyBuffered) {
+        return liveStream;
+      }
+      return new ByteArrayInputStream(bodyBytes);
+    }
+  }
+
+  internal InputStream outgoingStream => (!bodyBuffered && liveStream != null) ? liveStream : null;
 
   /** Creates an `HttpResponse` with `statusCode` and standard reason phrase. */
   HttpResponse(int statusCode) {
@@ -524,7 +826,29 @@ class HttpResponse {
     this.reasonPhrase = reasonPhrase;
     this.version = "HTTP/1.1";
     this.headers = new HttpHeaders();
-    this.body = new ubyte[0];
+    this.bodyBytes = new ubyte[0];
+    this.bodyBuffered = true;
+    this.liveStream = null;
+    this.maxBufferedBytes = 0ul;
+    this.responseClosed = false;
+  }
+
+  internal void attachBodyStream(InputStream stream, ulong maxBytes) {
+    this.liveStream = stream;
+    this.bodyBytes = new ubyte[0];
+    this.bodyBuffered = stream == null;
+    this.maxBufferedBytes = maxBytes;
+  }
+
+  private void closeBodyStreamOnly() {
+    InputStream s = liveStream;
+    liveStream = null;
+    if (s != null) {
+      try {
+        s.close();
+      } catch (Throwable _) {
+      }
+    }
   }
 
   /** Returns `true` if `statusCode` is in `200..299`. */
@@ -559,9 +883,137 @@ class HttpResponse {
     return withBytes(text.toBytes(), contentType);
   }
 
-  /** Decodes `body` as a UTF-8 `string`. */
+  /**
+   * Attaches a streaming `InputStream` response body (sent by `HttpServer`
+   * using `Transfer-Encoding: chunked` in O(1) memory).
+   */
+  HttpResponse withStream(InputStream stream, string contentType) {
+    if (stream == null) {
+      throw new NullPointerException("stream must not be null.");
+    }
+    closeBodyStreamOnly();
+    this.liveStream = stream;
+    this.bodyBytes = new ubyte[0];
+    this.bodyBuffered = false;
+    this.maxBufferedBytes = 0ul;
+    if (contentType.length > 0ul) {
+      headers.set("Content-Type", contentType);
+    }
+    return this;
+  }
+
+  /**
+   * Attaches a streaming `InputStream` response body with known `contentLength`
+   * (sent by `HttpServer` with `Content-Length` in O(1) memory).
+   */
+  HttpResponse withStream(InputStream stream, ulong contentLength, string contentType) {
+    withStream(stream, contentType);
+    headers.set("Content-Length", "\{contentLength}");
+    return this;
+  }
+
+  /**
+   * Reads and materializes the entire response body into a `ubyte[]` (bounded
+   * by `HttpClientConfig.maxResponseBytes` when configured) and releases the
+   * underlying connection.
+   *
+   * @throws HttpException If the response body exceeds `maxResponseBytes`.
+   */
+  ubyte[] readBodyBytes() {
+    if (bodyBuffered) {
+      return bodyBytes;
+    }
+    InputStream s = liveStream;
+    if (s == null) {
+      bodyBuffered = true;
+      return bodyBytes;
+    }
+    try {
+      bodyBytes = http_read_stream_bounded(s, maxBufferedBytes);
+      bodyBuffered = true;
+      return bodyBytes;
+    } finally {
+      closeBodyStreamOnly();
+    }
+  }
+
+  /**
+   * Streams the response body directly into `out` in 8 KiB chunks (O(1) memory),
+   * releases/returns the underlying connection upon completion, and returns the
+   * total number of bytes transferred.
+   */
+  ulong transferBodyTo(OutputStream out) {
+    if (out == null) {
+      throw new NullPointerException("out must not be null.");
+    }
+    if (liveStream != null && !bodyBuffered) {
+      InputStream s = liveStream;
+      try {
+        ulong total = s.transferTo(out);
+        bodyBytes = new ubyte[0];
+        bodyBuffered = true;
+        return total;
+      } finally {
+        closeBodyStreamOnly();
+      }
+    }
+    if (bodyBytes.length > 0ul) {
+      out.write(bodyBytes);
+    }
+    return bodyBytes.length;
+  }
+
+  /** Opens a UTF-8 `Reader` streaming directly from `bodyStream`. */
+  Reader bodyReader() {
+    return new InputStreamReader(bodyStream, Charset.UTF_8);
+  }
+
+  /** Opens a `Reader` with `charset` streaming directly from `bodyStream`. */
+  Reader bodyReader(Charset charset) {
+    return new InputStreamReader(bodyStream, charset);
+  }
+
+  /** Decodes the response body as a UTF-8 `string`. */
   string bodyText() {
-    return string.fromBytes(body);
+    return string.fromBytes(readBodyBytes());
+  }
+
+  /** Decodes the response body using `charset`. */
+  string bodyText(Charset charset) {
+    return charset.decode(readBodyBytes());
+  }
+
+  internal void drainAndCloseForReuse(ulong maxDrainBytes) {
+    if (liveStream != null && !bodyBuffered) {
+      InputStream s = liveStream;
+      ubyte[] scratch = new ubyte[1024];
+      ulong drained = 0;
+      try {
+        while (drained <= maxDrainBytes) {
+          ulong n = s.read(scratch);
+          if (n == 0ul) {
+            break;
+          }
+          drained += n;
+        }
+      } catch (Throwable _) {
+      } finally {
+        bodyBuffered = true;
+        closeBodyStreamOnly();
+      }
+      return;
+    }
+    close();
+  }
+
+  /** Closes the response and releases or returns any underlying network stream. Idempotent. */
+  @Override
+  void close() {
+    if (responseClosed) {
+      return;
+    }
+    responseClosed = true;
+    closeBodyStreamOnly();
   }
 
   /** Factory for `200 OK` plain text (`text/plain; charset=utf-8`). */
@@ -577,6 +1029,16 @@ class HttpResponse {
   /** Factory for `200 OK` binary bytes. */
   static HttpResponse bytes(ubyte[] data, string contentType) {
     return new HttpResponse(HTTP_OK).withBytes(data, contentType);
+  }
+
+  /** Factory for `200 OK` streaming response (chunked transfer encoding). */
+  static HttpResponse stream(InputStream body, string contentType) {
+    return new HttpResponse(HTTP_OK).withStream(body, contentType);
+  }
+
+  /** Factory for `200 OK` streaming response with known `contentLength`. */
+  static HttpResponse stream(InputStream body, ulong contentLength, string contentType) {
+    return new HttpResponse(HTTP_OK).withStream(body, contentLength, contentType);
   }
 
   /** Factory for `204 No Content`. */
@@ -809,4 +1271,456 @@ internal ubyte[] http_decompress_body(ubyte[] raw, string contentEncoding, ulong
     }
   }
   return raw;
+}
+
+
+// ==================== Incremental HTTP Framing Streams (O(1) Memory) ====================
+
+internal string http_format_hex(ulong n) {
+  if (n == 0ul) {
+    return "0";
+  }
+  ubyte[16] buf;
+  ulong pos = 16;
+  ulong v = n;
+  while (v > 0ul) {
+    pos--;
+    ubyte d = (ubyte) (v & 0xFul);
+    buf[pos] = d < 10u8 ? (ubyte) ((ubyte) '0' + d) : (ubyte) ((ubyte) 'a' + (d - 10u8));
+    v >>= 4ul;
+  }
+  return string.fromBytes(&buf[0] + pos, 16ul - pos);
+}
+
+internal ubyte[] http_read_stream_bounded(InputStream src, ulong maxBytes) {
+  ByteArrayOutputStream out = new ByteArrayOutputStream(512ul);
+  ubyte[] scratch = new ubyte[8192];
+  while (true) {
+    ulong n = src.read((byte*) scratch.buffer, 0ul, scratch.length);
+    if (n == 0ul) {
+      return out.toByteArray();
+    }
+    if (maxBytes > 0ul && (n > maxBytes || out.size > maxBytes - n)) {
+      throw new HttpException("HTTP body exceeds configured maximum of \{maxBytes} bytes", HTTP_PAYLOAD_TOO_LARGE);
+    }
+    out.write((const byte*) scratch.buffer, 0ul, n);
+  }
+}
+
+internal void http_write_chunked_stream(OutputStream out, InputStream src) {
+  ubyte[] scratch = new ubyte[8192];
+  while (true) {
+    ulong n = src.read(scratch);
+    if (n == 0ul) {
+      break;
+    }
+    out.write(http_format_hex(n));
+    out.write("\r\n");
+    out.write((const byte*) scratch.buffer, 0ul, n);
+    out.write("\r\n");
+  }
+  out.write("0\r\n\r\n");
+}
+
+internal void http_write_fixed_stream(OutputStream out, InputStream src, ulong expectedLength) {
+  ubyte[] scratch = new ubyte[8192];
+  ulong written = 0;
+  while (written < expectedLength) {
+    ulong rem = expectedLength - written;
+    ulong toRead = rem < scratch.length ? rem : scratch.length;
+    ulong n = src.read((byte*) scratch.buffer, 0ul, toRead);
+    if (n == 0ul) {
+      throw new HttpException("Unexpected EOF while streaming HTTP body (sent \{written} of \{expectedLength} bytes)", HTTP_BAD_REQUEST);
+    }
+    out.write((const byte*) scratch.buffer, 0ul, n);
+    written += n;
+  }
+}
+
+/**
+ * Streaming `InputStream` that reads an exact `Content-Length` HTTP body
+ * without allocating a full-body buffer or touching bytes past the message boundary.
+ */
+internal class HttpFixedLengthInputStream extends InputStream {
+  private InputStream raw;
+  private ulong expectedLen;
+  private ulong remaining;
+  private boolean eofReached;
+
+  HttpFixedLengthInputStream(InputStream raw, ulong length) {
+    super(-1, false);
+    this.raw = raw;
+    this.expectedLen = length;
+    this.remaining = length;
+    this.eofReached = length == 0ul;
+  }
+
+  boolean isEof => eofReached;
+
+  @Override
+  ulong available {
+    get {
+      ensureOpen();
+      if (remaining == 0ul) {
+        return 0ul;
+      }
+      ulong inner = raw.available;
+      return inner < remaining ? inner : remaining;
+    }
+  }
+
+  @Override
+  protected void ensureOpen() {
+    if (closed) {
+      throw new IOException("HttpFixedLengthInputStream is closed");
+    }
+  }
+
+  @Override
+  synchronized ulong read(byte* ptr, ulong offset, ulong length) {
+    ensureOpen();
+    if (length == 0ul || eofReached) {
+      return 0ul;
+    }
+    if (ptr == null) {
+      throw new IllegalArgumentException("Destination buffer pointer cannot be null");
+    }
+    ulong capped = length < remaining ? length : remaining;
+    ulong n = raw.read(ptr, offset, capped);
+    if (n == 0ul) {
+      ulong got = expectedLen - remaining;
+      throw new HttpException("Unexpected EOF reading HTTP body (got \{got} of \{expectedLen} bytes)", HTTP_BAD_REQUEST);
+    }
+    remaining -= n;
+    if (remaining == 0ul) {
+      eofReached = true;
+    }
+    return n;
+  }
+
+  @Override
+  synchronized ubyte? readByte() {
+    ensureOpen();
+    if (eofReached) {
+      return null;
+    }
+    ubyte[1] one = { 0 };
+    ulong n = read((byte*) &one[0], 0ul, 1ul);
+    if (n == 0ul) {
+      return null;
+    }
+    return one[0];
+  }
+
+  @Override
+  synchronized void close() {
+    closed = true;
+  }
+}
+
+/**
+ * Streaming RFC 9112 `Transfer-Encoding: chunked` decoder operating in O(1) memory.
+ */
+internal class HttpChunkedInputStream extends InputStream {
+  private InputStream raw;
+  private ulong maxBytes;
+  private ulong totalRead;
+  private ulong chunkRemaining;
+  private boolean needChunkCrlf;
+  private boolean eofReached;
+
+  HttpChunkedInputStream(InputStream raw, ulong maxBytes) {
+    super(-1, false);
+    this.raw = raw;
+    this.maxBytes = maxBytes;
+    this.totalRead = 0ul;
+    this.chunkRemaining = 0ul;
+    this.needChunkCrlf = false;
+    this.eofReached = false;
+  }
+
+  boolean isEof => eofReached;
+
+  @Override
+  ulong available {
+    get {
+      ensureOpen();
+      return chunkRemaining;
+    }
+  }
+
+  @Override
+  protected void ensureOpen() {
+    if (closed) {
+      throw new IOException("HttpChunkedInputStream is closed");
+    }
+  }
+
+  private void advanceChunkIfNeeded() {
+    if (eofReached || chunkRemaining > 0ul) {
+      return;
+    }
+    if (needChunkCrlf) {
+      string? crlf = http_read_line(raw, 16ul);
+      if (crlf == null || crlf!.length != 0ul) {
+        throw new HttpException("Malformed chunk terminator in chunked body", HTTP_BAD_REQUEST);
+      }
+      needChunkCrlf = false;
+    }
+    string? sizeLineOpt = http_read_line(raw, 4096ul);
+    if (sizeLineOpt == null) {
+      throw new HttpException("Unexpected EOF reading chunked size line", HTTP_BAD_REQUEST);
+    }
+    string sizeLine = sizeLineOpt!;
+    ulong? semi = index_of(sizeLine, ";");
+    string hexPart = trim(semi != null ? slice_bytes(sizeLine, 0ul, semi!) : sizeLine);
+    ulong chunkSize = http_parse_hex_ulong(hexPart);
+
+    if (chunkSize == 0ul) {
+      // Consume optional trailer headers until blank line
+      while (true) {
+        string? tr = http_read_line(raw, 4096ul);
+        if (tr == null || tr!.length == 0ul) {
+          break;
+        }
+      }
+      eofReached = true;
+      return;
+    }
+    if (maxBytes > 0ul && (chunkSize > maxBytes || totalRead > maxBytes - chunkSize)) {
+      throw new HttpException("Chunked HTTP body exceeds maximum allowed size", HTTP_PAYLOAD_TOO_LARGE);
+    }
+    chunkRemaining = chunkSize;
+    needChunkCrlf = true;
+  }
+
+  @Override
+  synchronized ulong read(byte* ptr, ulong offset, ulong length) {
+    ensureOpen();
+    if (length == 0ul || eofReached) {
+      return 0ul;
+    }
+    if (ptr == null) {
+      throw new IllegalArgumentException("Destination buffer pointer cannot be null");
+    }
+    advanceChunkIfNeeded();
+    if (eofReached) {
+      return 0ul;
+    }
+    ulong toRead = length < chunkRemaining ? length : chunkRemaining;
+    ulong n = raw.read(ptr, offset, toRead);
+    if (n == 0ul) {
+      throw new HttpException("Unexpected EOF inside HTTP chunk payload", HTTP_BAD_REQUEST);
+    }
+    chunkRemaining -= n;
+    totalRead += n;
+    if (chunkRemaining == 0ul) {
+      // Consume trailing CRLF eagerly when chunk finishes
+      string? crlf = http_read_line(raw, 16ul);
+      if (crlf == null || crlf!.length != 0ul) {
+        throw new HttpException("Malformed chunk terminator in chunked body", HTTP_BAD_REQUEST);
+      }
+      needChunkCrlf = false;
+    }
+    return n;
+  }
+
+  @Override
+  synchronized ubyte? readByte() {
+    ensureOpen();
+    if (eofReached) {
+      return null;
+    }
+    ubyte[1] one = { 0 };
+    ulong n = read((byte*) &one[0], 0ul, 1ul);
+    if (n == 0ul) {
+      return null;
+    }
+    return one[0];
+  }
+
+  @Override
+  synchronized void close() {
+    closed = true;
+  }
+}
+
+/**
+ * Streaming HTTP body reader for responses framed by connection EOF (no Content-Length / chunked).
+ */
+internal class HttpEofInputStream extends InputStream {
+  private InputStream raw;
+  private ulong maxBytes;
+  private ulong totalRead;
+  private boolean eofReached;
+
+  HttpEofInputStream(InputStream raw, ulong maxBytes) {
+    super(-1, false);
+    this.raw = raw;
+    this.maxBytes = maxBytes;
+    this.totalRead = 0ul;
+    this.eofReached = false;
+  }
+
+  @Override
+  ulong available {
+    get {
+      ensureOpen();
+      return eofReached ? 0ul : raw.available;
+    }
+  }
+
+  @Override
+  protected void ensureOpen() {
+    if (closed) {
+      throw new IOException("HttpEofInputStream is closed");
+    }
+  }
+
+  @Override
+  synchronized ulong read(byte* ptr, ulong offset, ulong length) {
+    ensureOpen();
+    if (length == 0ul || eofReached) {
+      return 0ul;
+    }
+    if (ptr == null) {
+      throw new IllegalArgumentException("Destination buffer pointer cannot be null");
+    }
+    ulong n = raw.read(ptr, offset, length);
+    if (n == 0ul) {
+      eofReached = true;
+      return 0ul;
+    }
+    if (maxBytes > 0ul && (n > maxBytes || totalRead > maxBytes - n)) {
+      throw new HttpException("HTTP response body exceeds maximum allowed size", HTTP_PAYLOAD_TOO_LARGE);
+    }
+    totalRead += n;
+    return n;
+  }
+
+  @Override
+  synchronized ubyte? readByte() {
+    ensureOpen();
+    if (eofReached) {
+      return null;
+    }
+    ubyte[1] one = { 0 };
+    ulong n = read((byte*) &one[0], 0ul, 1ul);
+    if (n == 0ul) {
+      return null;
+    }
+    return one[0];
+  }
+
+  @Override
+  synchronized void close() {
+    closed = true;
+  }
+}
+
+/**
+ * Streaming HTTP `Content-Encoding: deflate` decoder that peeks the first 2
+ * bytes via `PushbackInputStream` to transparently select either RFC 1950
+ * `ZlibInputStream` (standard) or raw `DeflateInputStream` (legacy servers)
+ * in O(1) memory.
+ */
+internal class HttpDeflateAutoInputStream extends InputStream {
+  private InputStream raw;
+  private ulong maxOutputBytes;
+  private InputStream delegate;
+  private boolean initialized;
+  private boolean eofReached;
+
+  HttpDeflateAutoInputStream(InputStream raw, ulong maxOutputBytes) {
+    super(-1, false);
+    this.raw = raw;
+    this.maxOutputBytes = maxOutputBytes;
+    this.delegate = null;
+    this.initialized = false;
+    this.eofReached = false;
+  }
+
+  @Override
+  protected void ensureOpen() {
+    if (closed) {
+      throw new IOException("HttpDeflateAutoInputStream is closed");
+    }
+  }
+
+  private void ensureInitialized() {
+    if (initialized) {
+      return;
+    }
+    initialized = true;
+    PushbackInputStream pb = new PushbackInputStream(raw, 2ul, false);
+    ubyte? b0Opt = pb.readByte();
+    if (b0Opt == null) {
+      eofReached = true;
+      return;
+    }
+    ubyte b0 = b0Opt!;
+    ubyte? b1Opt = pb.readByte();
+    if (b1Opt == null) {
+      pb.unread(b0);
+      delegate = new DeflateInputStream(pb, maxOutputBytes, false);
+      return;
+    }
+    ubyte b1 = b1Opt!;
+    pb.unread(b1);
+    pb.unread(b0);
+
+    boolean looksLikeZlib = ((b0 & 0x0Fu8) == 8u8)
+      && ((((uint) b0 << 8u32) | (uint) b1) % 31u32 == 0u32);
+    if (looksLikeZlib) {
+      delegate = new ZlibInputStream(pb, maxOutputBytes, false);
+    } else {
+      delegate = new DeflateInputStream(pb, maxOutputBytes, false);
+    }
+  }
+
+  @Override
+  synchronized ulong read(byte* ptr, ulong offset, ulong length) {
+    ensureOpen();
+    if (length == 0ul || eofReached) {
+      return 0ul;
+    }
+    ensureInitialized();
+    if (eofReached || delegate == null) {
+      return 0ul;
+    }
+    ulong n = delegate.read(ptr, offset, length);
+    if (n == 0ul) {
+      eofReached = true;
+    }
+    return n;
+  }
+
+  @Override
+  synchronized ubyte? readByte() {
+    ensureOpen();
+    if (eofReached) {
+      return null;
+    }
+    ubyte[1] one = { 0 };
+    ulong n = read((byte*) &one[0], 0ul, 1ul);
+    if (n == 0ul) {
+      return null;
+    }
+    return one[0];
+  }
+
+  @Override
+  synchronized void close() {
+    if (closed) {
+      return;
+    }
+    closed = true;
+    if (delegate != null) {
+      try {
+        delegate.close();
+      } catch (Throwable _) {
+      }
+      delegate = null;
+    }
+  }
 }

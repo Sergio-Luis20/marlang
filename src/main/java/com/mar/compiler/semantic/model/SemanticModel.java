@@ -100,6 +100,7 @@ public final class SemanticModel {
     private final Map<Object, DocComment> astDocComments = new IdentityHashMap<>();
     private final Map<Object, DocComment> symbolDocComments = new IdentityHashMap<>();
     private final Map<CastExpression, CallExpression> reinterpretedCastCalls = new IdentityHashMap<>();
+    private final Map<VariableDeclarationStatement, BinaryExpression> reinterpretedBinaryStatements = new IdentityHashMap<>();
     private int nextSwapId = 0;
     private int nextDeferId = 0;
     private final Set<VariableSymbol> capturedVariables = Collections.newSetFromMap(new IdentityHashMap<>());
@@ -2456,5 +2457,13 @@ public final class SemanticModel {
 
     public Optional<ForEachPlan> getForEachPlan(ForEachStatement stmt) {
         return Optional.ofNullable(forEachPlans.get(stmt));
+    }
+
+    public void recordReinterpretedBinaryStatement(VariableDeclarationStatement stmt, BinaryExpression expr) {
+        reinterpretedBinaryStatements.put(stmt, expr);
+    }
+
+    public Optional<BinaryExpression> getReinterpretedBinaryStatement(VariableDeclarationStatement stmt) {
+        return Optional.ofNullable(reinterpretedBinaryStatements.get(stmt));
     }
 }

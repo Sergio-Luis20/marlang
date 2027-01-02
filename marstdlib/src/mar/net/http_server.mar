@@ -35,8 +35,11 @@ class HttpServerConfig {
   /** Maximum allowed request header block bytes (default `64 KiB`). */
   ulong maxHeaderBytes;
 
-  /** Maximum allowed request body size in bytes (default `16 MiB`). */
+  /** Maximum allowed buffered request body size in bytes (default `16 MiB`, `0` = unlimited). */
   ulong maxBodyBytes;
+
+  /** Optional maximum byte cap when streaming request bodies via `req.bodyStream` (default `0` = unlimited). */
+  ulong maxStreamBytes;
 
   /** Whether to support HTTP/1.1 persistent keep-alive connections (default `true`). */
   boolean keepAlive;
@@ -50,12 +53,14 @@ class HttpServerConfig {
     this.maxHeaders = HttpHeaders.DEFAULT_MAX_HEADERS;
     this.maxHeaderBytes = HttpHeaders.DEFAULT_MAX_HEADER_BYTES;
     this.maxBodyBytes = 16ul * 1024ul * 1024ul;
+    this.maxStreamBytes = 0ul;
     this.keepAlive = true;
     this.tlsConfig = null;
   }
 
   HttpServerConfig withReadTimeout(Duration timeout) { this.readTimeout = timeout; return this; }
   HttpServerConfig withMaxBodyBytes(ulong maxBytes) { this.maxBodyBytes = maxBytes; return this; }
+  HttpServerConfig withMaxStreamBytes(ulong maxBytes) { this.maxStreamBytes = maxBytes; return this; }
   HttpServerConfig withKeepAlive(boolean enabled) { this.keepAlive = enabled; return this; }
   HttpServerConfig withTlsConfig(TlsServerConfig cfg) { this.tlsConfig = cfg; return this; }
 }
@@ -326,11 +331,22 @@ class HttpServer implements Closeable {
           resp = HttpResponse.notFound("Not Found");
         }
 
+        if (!req.drainUnconsumedForKeepAlive(4096ul)) {
+          keepOpen = false;
+        }
         if (http_header_has_token(resp.headers, "Connection", "close")) {
           keepOpen = false;
         }
 
-        writeResponse(outS, resp, req.method == HttpMethod.HEAD, keepOpen);
+        try {
+          boolean cleanOut = writeResponse(outS, resp, req.method == HttpMethod.HEAD, keepOpen);
+          if (!cleanOut) {
+            keepOpen = false;
+          }
+        } finally {
+          resp.close();
+          req.close();
+        }
         if (!keepOpen) {
           break;
         }
@@ -374,41 +390,57 @@ class HttpServer implements Closeable {
       throw new HttpException("Ambiguous HTTP framing: both Transfer-Encoding and Content-Length present", HTTP_BAD_REQUEST);
     }
 
-    ubyte[] body;
+    HttpRequest req = new HttpRequest(method, target);
+    req.version = version;
+    req.headers = headers;
+
     if (hasTe) {
       if (!http_header_has_token(headers, "Transfer-Encoding", "chunked")) {
         throw new HttpException("Unsupported Transfer-Encoding (only 'chunked' is supported)", HTTP_BAD_REQUEST);
       }
-      body = http_read_chunked_body(inS, config.maxBodyBytes);
+      req.attachIncomingStream(new HttpChunkedInputStream(inS, config.maxStreamBytes), config.maxBodyBytes);
     } else {
       ulong? cl = headers.contentLength();
-      if (cl != null) {
-        body = http_read_exact_bytes(inS, cl!, config.maxBodyBytes);
-      } else {
-        body = new ubyte[0];
+      if (cl != null && cl! > 0ul) {
+        if (config.maxStreamBytes > 0ul && cl! > config.maxStreamBytes) {
+          throw new HttpException("HTTP payload size \{cl!} exceeds limit \{config.maxStreamBytes}", HTTP_PAYLOAD_TOO_LARGE);
+        }
+        req.attachIncomingStream(new HttpFixedLengthInputStream(inS, cl!), config.maxBodyBytes);
       }
     }
-
-    HttpRequest req = new HttpRequest(method, target);
-    req.version = version;
-    req.headers = headers;
-    req.body = body;
     return req;
   }
 
-  private static void writeResponse(OutputStream outS, HttpResponse resp, boolean isHead, boolean keepAlive) {
+  private static boolean writeResponse(OutputStream outS, HttpResponse resp, boolean isHead, boolean keepAlive) {
     HttpHeaders h = resp.headers.clone();
     boolean hasNoBodyStatus = (resp.statusCode >= 100 && resp.statusCode < 200)
       || resp.statusCode == HTTP_NO_CONTENT
       || resp.statusCode == HTTP_NOT_MODIFIED;
 
+    InputStream outBodyStream = resp.outgoingStream;
     boolean sendChunked = http_header_has_token(h, "Transfer-Encoding", "chunked");
-    if (sendChunked) {
-      // RFC 9112 §6.3: never emit Content-Length alongside Transfer-Encoding: chunked
-      h.remove("Content-Length");
-    } else if (!hasNoBodyStatus && !h.contains("Content-Length")) {
-      h.set("Content-Length", "\{resp.body.length}");
+    ulong? explicitStreamLen = null;
+
+    if (outBodyStream != null) {
+      if (!sendChunked && !hasNoBodyStatus) {
+        explicitStreamLen = h.contentLength();
+        if (explicitStreamLen == null) {
+          sendChunked = true;
+          h.set("Transfer-Encoding", "chunked");
+        }
+      }
+      if (sendChunked) {
+        h.remove("Content-Length");
+      }
+    } else {
+      if (sendChunked) {
+        // RFC 9112 §6.3: never emit Content-Length alongside Transfer-Encoding: chunked
+        h.remove("Content-Length");
+      } else if (!hasNoBodyStatus && !h.contains("Content-Length")) {
+        h.set("Content-Length", "\{resp.body.length}");
+      }
     }
+
     if (!h.contains("Connection")) {
       h.set("Connection", keepAlive ? "keep-alive" : "close");
     }
@@ -425,34 +457,28 @@ class HttpServer implements Closeable {
 
     outS.write(sb.toString());
     if (!isHead && !hasNoBodyStatus) {
-      if (sendChunked) {
-        if (resp.body.length > 0ul) {
-          outS.write(http_format_hex(resp.body.length));
-          outS.write("\r\n");
-          outS.write(resp.body);
-          outS.write("\r\n");
+      if (outBodyStream != null) {
+        if (sendChunked) {
+          http_write_chunked_stream(outS, outBodyStream);
+        } else {
+          http_write_fixed_stream(outS, outBodyStream, explicitStreamLen!);
         }
-        outS.write("0\r\n\r\n");
-      } else if (resp.body.length > 0ul) {
-        outS.write(resp.body);
+      } else {
+        ubyte[] bodyBytes = resp.body;
+        if (sendChunked) {
+          if (bodyBytes.length > 0ul) {
+            outS.write(http_format_hex(bodyBytes.length));
+            outS.write("\r\n");
+            outS.write(bodyBytes);
+            outS.write("\r\n");
+          }
+          outS.write("0\r\n\r\n");
+        } else if (bodyBytes.length > 0ul) {
+          outS.write(bodyBytes);
+        }
       }
     }
     outS.flush();
-  }
-
-  private static string http_format_hex(ulong n) {
-    if (n == 0ul) {
-      return "0";
-    }
-    ubyte[16] buf;
-    ulong pos = 16;
-    ulong v = n;
-    while (v > 0ul) {
-      pos--;
-      ubyte d = (ubyte) (v & 0xFul);
-      buf[pos] = d < 10u8 ? (ubyte) ((ubyte) '0' + d) : (ubyte) ((ubyte) 'a' + (d - 10u8));
-      v >>= 4ul;
-    }
-    return string.fromBytes(&buf[0] + pos, 16ul - pos);
+    return true;
   }
 }

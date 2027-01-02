@@ -17,7 +17,7 @@
             <img src="assets/mar-logo.png" alt="M" width="64" height="64">
             <span>Mar Docs</span>
         </a>
-        <span class="version-pill">v0.1.6-alpha</span>
+        <span class="version-pill">v0.1.7-alpha</span>
     </div>
 
     <div class="search-wrap">
@@ -55,7 +55,7 @@
             </li>
             <li><a class="nav-link" href="concurrency.html">Concurrency &amp; Low-Level<span class="nav-sub">Lambdas, swap, synchronized, volatile, asm &amp; typeof</span></a>
             </li>
-            <li><a class="nav-link" href="modules.html">Modules &amp; Tooling<span class="nav-sub">Imports, @Platform, @Expect/@Actual, docs &amp; LSP</span></a>
+            <li><a class="nav-link" href="modules.html">Modules &amp; Tooling<span class="nav-sub">Imports, pack.yml, .marlib, @Platform &amp; LSP</span></a>
             </li>
         </ul>
     </nav>
@@ -120,6 +120,30 @@ if (cfg.hasField("tls")) {
                 at compile time (<code>E3049</code>), while invalidating tracked schemas automatically across aliasing,
                 control flow, and mutator calls.</p>
 
+            <h2 id="dynamic-chaining">Direct Dynamic Chaining (<code>DynamicValue</code>)</h2>
+            <p>Accessing fields directly on a dynamic <code>dummy</code> returns an ARC-safe <code>DynamicValue</code>
+                that supports fluent JavaScript-style chaining, safe navigation (<code>?.</code>), numeric and
+                string-key indexing (<code>[i]</code> / <code>["key"]</code>), <code>.length</code>, in-place
+                mutations, built-in dummy reflection methods, and delegate invocation &mdash; making
+                <code>JSON.parse</code>, <code>YAML.parse</code>, and <code>XML.parse</code> ergonomic without manual
+                intermediate casts:</p>
+            <div class="code-block">
+                <div class="code-header"><span>Chained reads, mutations &amp; safe navigation</span>
+                    <button class="copy-btn" type="button">Copy</button>
+                </div>
+                <pre><code class="lang-mar">import json;
+
+void example() {
+    dummy data = JSON.parse("{\"user\":{\"name\":\"Ana\"},\"tags\":[\"mar\",\"llvm\"]}");
+    string name = data.user.name;         // Direct nested field read
+    string first = data.tags[0];          // Typed slice indexing inside DynamicValue
+    ulong count = data.tags.length;       // .length on nested slice or string
+    var missing = data.nope?.deep?.leaf;  // Safe navigation yields null
+
+    data.user.name = "Bia";               // Direct nested mutation
+    data.tags[1] = "native";              // Direct element mutation (bounds-checked)
+}</code></pre>
+            </div>
             <h2 id="destructuring">Destructuring Parameters</h2>
             <p>Functions can destructure static dummies, dynamic dummies, or structs directly in their parameter
                 list:</p>

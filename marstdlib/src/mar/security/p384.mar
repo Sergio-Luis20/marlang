@@ -1,0 +1,247 @@
+import parent security;
+
+// ==================== NIST P-384 / secp384r1 (FIPS 186-4 / SEC 2) ====================
+
+private const string P384_P_HEX        = "fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffff0000000000000000ffffffff";
+private const string P384_B_HEX        = "b3312fa7e23ee7e4988e056be3f82d19181d9c6efe8141120314088f5013875ac656398d8a2ed19d2a85c8edd3ec2aef";
+private const string P384_N_HEX        = "ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973";
+private const string P384_GX_HEX       = "aa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab7";
+private const string P384_GY_HEX       = "3617de4a96262c6f5d9e98bf9292dc29f8f41dbd289a147ce9da3113b5f0b8c00a60b1ce1d7e819d7a431d7c90ea0e5f";
+private const string P384_SQRT_EXP_HEX = "3fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffbfffffffc00000000000000040000000";
+
+private struct P384Point {
+  BigUInt x;
+  BigUInt y;
+  BigUInt z;
+
+  P384Point(BigUInt x, BigUInt y, BigUInt z) {
+    this.x = x;
+    this.y = y;
+    this.z = z;
+  }
+
+  static P384Point infinity() {
+    return P384Point(BigUInt.of(0), BigUInt.of(1), BigUInt.of(0));
+  }
+}
+
+private BigUInt p384_fadd(BigUInt a, BigUInt b, BigUInt p) {
+  BigUInt s = a.add(b);
+  return s.compareTo(p) >= 0 ? s.sub(p) : s;
+}
+
+private BigUInt p384_fsub(BigUInt a, BigUInt b, BigUInt p) {
+  return a.compareTo(b) >= 0 ? a.sub(b) : a.add(p).sub(b);
+}
+
+private BigUInt p384_fmul(BigUInt a, BigUInt b, BigUInt p) {
+  return a.mul(b).rem(p);
+}
+
+private BigUInt p384_fsqr(BigUInt a, BigUInt p) {
+  return a.square().rem(p);
+}
+
+private P384Point p384_point_double(P384Point pt, BigUInt p) {
+  if (pt.z.isZero || pt.y.isZero) {
+    return P384Point.infinity();
+  }
+  // Short Weierstrass with a = -3 mod p: M = 3*(X - Z^2)*(X + Z^2)
+  BigUInt z2 = p384_fsqr(pt.z, p);
+  BigUInt m = p384_fmul(p384_fsub(pt.x, z2, p), p384_fadd(pt.x, z2, p), p).mul(3ul).rem(p);
+  BigUInt y2 = p384_fsqr(pt.y, p);
+  BigUInt s = p384_fmul(pt.x, y2, p).mul(4ul).rem(p);
+  BigUInt x3 = p384_fsub(p384_fsqr(m, p), p384_fadd(s, s, p), p);
+  BigUInt y4 = p384_fsqr(y2, p);
+  BigUInt y3 = p384_fsub(p384_fmul(m, p384_fsub(s, x3, p), p), y4.mul(8ul).rem(p), p);
+  BigUInt z3 = p384_fmul(pt.y, pt.z, p).mul(2ul).rem(p);
+  return P384Point(x3, y3, z3);
+}
+
+private P384Point p384_point_add(P384Point p1, P384Point p2, BigUInt p) {
+  if (p1.z.isZero) return p2;
+  if (p2.z.isZero) return p1;
+
+  BigUInt z1_2 = p384_fsqr(p1.z, p);
+  BigUInt z2_2 = p384_fsqr(p2.z, p);
+  BigUInt u1 = p384_fmul(p1.x, z2_2, p);
+  BigUInt u2 = p384_fmul(p2.x, z1_2, p);
+  BigUInt s1 = p384_fmul(p1.y, p384_fmul(p2.z, z2_2, p), p);
+  BigUInt s2 = p384_fmul(p2.y, p384_fmul(p1.z, z1_2, p), p);
+
+  if (u1.equals(u2)) {
+    if (s1.equals(s2)) {
+      return p384_point_double(p1, p);
+    }
+    return P384Point.infinity();
+  }
+
+  BigUInt h = p384_fsub(u2, u1, p);
+  BigUInt r = p384_fsub(s2, s1, p);
+  BigUInt h2 = p384_fsqr(h, p);
+  BigUInt h3 = p384_fmul(h, h2, p);
+  BigUInt u1h2 = p384_fmul(u1, h2, p);
+  BigUInt x3 = p384_fsub(p384_fsub(p384_fsqr(r, p), h3, p), p384_fadd(u1h2, u1h2, p), p);
+  BigUInt y3 = p384_fsub(p384_fmul(r, p384_fsub(u1h2, x3, p), p), p384_fmul(s1, h3, p), p);
+  BigUInt z3 = p384_fmul(h, p384_fmul(p1.z, p2.z, p), p);
+  return P384Point(x3, y3, z3);
+}
+
+private P384Point p384_scalar_mul(BigUInt k, P384Point pt, BigUInt p) {
+  P384Point res = P384Point.infinity();
+  ulong bits = k.bitLength;
+  for (ulong i = bits; i > 0; i--) {
+    res = p384_point_double(res, p);
+    if (k.testBit(i - 1)) {
+      res = p384_point_add(res, pt, p);
+    }
+  }
+  return res;
+}
+
+private Maybe<P384Point> p384_decode_public_key(Slice<const ubyte> sec1, BigUInt p, BigUInt b) {
+  if (sec1.length == 97 && sec1.buffer[0] == 0x04) {
+    BigUInt x = BigUInt.fromBytesBE(sec1[1..49]);
+    BigUInt y = BigUInt.fromBytesBE(sec1[49..97]);
+    if (x.compareTo(p) >= 0 || y.compareTo(p) >= 0) {
+      return Maybe<P384Point>.none();
+    }
+    // Check y^2 == x^3 - 3x + b (mod p)
+    BigUInt lhs = p384_fsqr(y, p);
+    BigUInt rhs = p384_fadd(p384_fsub(p384_fmul(p384_fsqr(x, p), x, p), x.mul(3ul).rem(p), p), b, p);
+    if (!lhs.equals(rhs)) {
+      return Maybe<P384Point>.none();
+    }
+    return some(P384Point(x, y, BigUInt.of(1)));
+  }
+  if (sec1.length == 49 && (sec1.buffer[0] == 0x02 || sec1.buffer[0] == 0x03)) {
+    BigUInt x = BigUInt.fromBytesBE(sec1[1..49]);
+    if (x.compareTo(p) >= 0) {
+      return Maybe<P384Point>.none();
+    }
+    BigUInt rhs = p384_fadd(p384_fsub(p384_fmul(p384_fsqr(x, p), x, p), x.mul(3ul).rem(p), p), b, p);
+    BigUInt sqrtExp = BigUInt.fromHex(P384_SQRT_EXP_HEX);
+    BigUInt y = rhs.modPow(sqrtExp, p);
+    if (!p384_fsqr(y, p).equals(rhs)) {
+      return Maybe<P384Point>.none();
+    }
+    boolean wantOdd = sec1.buffer[0] == 0x03;
+    if (y.testBit(0) != wantOdd) {
+      y = p.sub(y);
+    }
+    return some(P384Point(x, y, BigUInt.of(1)));
+  }
+  return Maybe<P384Point>.none();
+}
+
+private Maybe<EcdsaSignature> p384_parse_der_sig(Slice<const ubyte> derSig) {
+  try {
+    Asn1Reader root = new Asn1Reader(derSig);
+    Asn1Reader seq = root.readSequence();
+    root.expectEnd();
+    BigInt rInt = seq.readInteger();
+    BigInt sInt = seq.readInteger();
+    seq.expectEnd();
+    if (rInt.signum <= 0 || rInt.bitLength > 384 || sInt.signum <= 0 || sInt.bitLength > 384) {
+      return Maybe<EcdsaSignature>.none();
+    }
+    return some(EcdsaSignature(rInt.magnitude().toBytesBE(48), sInt.magnitude().toBytesBE(48)));
+  } catch (Asn1Exception _) {
+    return Maybe<EcdsaSignature>.none();
+  }
+}
+
+/**
+ * Verifies an ECDSA **NIST P-384** (`secp384r1`) signature over a precomputed
+ * `digest` (truncating digests wider than 384 bits to their leftmost 48 bytes
+ * per FIPS 186-4 §6.4).
+ *
+ * @param publicKey SEC1-encoded P-384 public key (97-byte uncompressed or 49-byte compressed).
+ * @param digest Hash digest bytes.
+ * @param sig Parsed `(r, s)` ECDSA signature (48 bytes each).
+ * @return `true` if the signature is valid.
+ * @since 0.1.7
+ */
+boolean p384_ecdsa_verify_digest(Slice<const ubyte> publicKey, Slice<const ubyte> digest, EcdsaSignature sig) {
+  if (digest.length == 0 || sig.r.length != 48 || sig.s.length != 48) {
+    return false;
+  }
+  BigUInt p = BigUInt.fromHex(P384_P_HEX);
+  BigUInt b = BigUInt.fromHex(P384_B_HEX);
+  BigUInt n = BigUInt.fromHex(P384_N_HEX);
+
+  BigUInt r = BigUInt.fromBytesBE(sig.r);
+  BigUInt s = BigUInt.fromBytesBE(sig.s);
+  if (r.isZero || r.compareTo(n) >= 0 || s.isZero || s.compareTo(n) >= 0) {
+    return false;
+  }
+
+  Maybe<P384Point> qOpt = p384_decode_public_key(publicKey, p, b);
+  if (!qOpt.isPresent) {
+    return false;
+  }
+
+  Maybe<BigUInt> wOpt = s.modInverse(n);
+  if (!wOpt.isPresent) {
+    return false;
+  }
+  BigUInt w = wOpt.unwrap();
+
+  Slice<const ubyte> usedDigest = digest.length > 48 ? digest[0..48] : digest;
+  BigUInt z = BigUInt.fromBytesBE(usedDigest).rem(n);
+  BigUInt u1 = z.mul(w).rem(n);
+  BigUInt u2 = r.mul(w).rem(n);
+
+  P384Point g = P384Point(BigUInt.fromHex(P384_GX_HEX), BigUInt.fromHex(P384_GY_HEX), BigUInt.of(1));
+  P384Point p1 = p384_scalar_mul(u1, g, p);
+  P384Point p2 = p384_scalar_mul(u2, qOpt.unwrap(), p);
+  P384Point sum = p384_point_add(p1, p2, p);
+  if (sum.z.isZero) {
+    return false;
+  }
+
+  Maybe<BigUInt> ziOpt = sum.z.modInverse(p);
+  if (!ziOpt.isPresent) {
+    return false;
+  }
+  BigUInt zi2 = p384_fsqr(ziOpt.unwrap(), p);
+  BigUInt vx = p384_fmul(sum.x, zi2, p).rem(n);
+  return vx.equals(r);
+}
+
+/**
+ * Verifies an ASN.1 DER-encoded ECDSA **NIST P-384** signature over `message`
+ * hashed with `alg` (`SHA384`, `SHA256`, or `SHA512`).
+ *
+ * @param publicKey SEC1-encoded P-384 public key (compressed or uncompressed).
+ * @param alg Hash algorithm used to hash `message`.
+ * @param message Message bytes to verify.
+ * @param derSig ASN.1 DER-encoded ECDSA signature.
+ * @return `true` if the signature is valid.
+ * @since 0.1.7
+ */
+boolean p384_ecdsa_verify_der(
+    Slice<const ubyte> publicKey,
+    HashAlgorithm alg,
+    Slice<const ubyte> message,
+    Slice<const ubyte> derSig
+) {
+  Maybe<EcdsaSignature> parsed = p384_parse_der_sig(derSig);
+  if (!parsed.isPresent) {
+    return false;
+  }
+  return p384_ecdsa_verify_digest(publicKey, hash_bytes(alg, message), parsed.unwrap());
+}
+
+/**
+ * Verifies an ASN.1 DER-encoded ECDSA **NIST P-384 + SHA-384** signature over `message`.
+ *
+ * @param publicKey SEC1-encoded P-384 public key (compressed or uncompressed).
+ * @param message Message bytes to verify.
+ * @param derSig ASN.1 DER-encoded ECDSA signature.
+ * @return `true` if the signature is valid.
+ * @since 0.1.7
+ */
+boolean p384_ecdsa_verify_der(Slice<const ubyte> publicKey, Slice<const ubyte> message, Slice<const ubyte> derSig) {
+  return p384_ecdsa_verify_der(publicKey, HashAlgorithm.SHA384, message, derSig);
+}

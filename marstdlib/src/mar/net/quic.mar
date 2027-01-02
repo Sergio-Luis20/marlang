@@ -62,6 +62,7 @@ private const ushort QUIC_TLS_EXT_TRANSPORT_PARAMS = 0x0039;
 private const ushort QUIC_TLS_CIPHER_AES128_GCM    = 0x1301;
 private const ushort QUIC_TLS_GROUP_X25519         = 0x001D;
 private const ushort QUIC_TLS_SIG_ECDSA_P256       = 0x0403;
+private const ushort QUIC_TLS_SIG_ECDSA_P384       = 0x0503;
 private const ushort QUIC_TLS_SIG_RSA_PSS_SHA256   = 0x0804;
 private const ushort QUIC_TLS_SIG_ED25519          = 0x0807;
 
@@ -706,12 +707,13 @@ internal ubyte[] quic_build_tls13_client_hello(
   quic_write_u16(exts, 2u16);
   quic_write_u16(exts, QUIC_TLS_GROUP_X25519);
 
-  // 4. signature_algorithms (0x000D): Ed25519, ECDSA-P256-SHA256, RSA-PSS-SHA256
+  // 4. signature_algorithms (0x000D): Ed25519, ECDSA-P256-SHA256, ECDSA-P384-SHA384, RSA-PSS-SHA256
   quic_write_u16(exts, QUIC_TLS_EXT_SIG_ALGS);
+  quic_write_u16(exts, 10u16);
   quic_write_u16(exts, 8u16);
-  quic_write_u16(exts, 6u16);
   quic_write_u16(exts, QUIC_TLS_SIG_ED25519);
   quic_write_u16(exts, QUIC_TLS_SIG_ECDSA_P256);
+  quic_write_u16(exts, QUIC_TLS_SIG_ECDSA_P384);
   quic_write_u16(exts, QUIC_TLS_SIG_RSA_PSS_SHA256);
 
   // 5. key_share (0x0033): X25519 32-byte public key
@@ -1843,6 +1845,8 @@ class QuicConnection implements Closeable {
           sigOk = ed25519_verify(leaf.ecPublicKeyBytes, cvInput, sig);
         } else if (scheme == QUIC_TLS_SIG_ECDSA_P256 && leaf.keyAlgorithm == X509KeyAlgorithm.EC_P256) {
           sigOk = p256_ecdsa_verify_der(leaf.ecPublicKeyBytes, cvInput, sig);
+        } else if (scheme == QUIC_TLS_SIG_ECDSA_P384 && leaf.keyAlgorithm == X509KeyAlgorithm.EC_P384) {
+          sigOk = p384_ecdsa_verify_der(leaf.ecPublicKeyBytes, cvInput, sig);
         } else if (scheme == QUIC_TLS_SIG_RSA_PSS_SHA256 && leaf.keyAlgorithm == X509KeyAlgorithm.RSA && leaf.rsaPublicKey != null) {
           sigOk = rsa_pss_verify(leaf.rsaPublicKey, HashAlgorithm.SHA256, cvInput, sig);
         }

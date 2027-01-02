@@ -55,6 +55,7 @@ public final class Main {
 		Path outputFile = null;
 		Path sourceRoot = null;
 		Path stdlibDir = null;
+		Path stdlibArchive = null;
 		String entryModule = null;
 		String targetTriple = null;
 		String explicitName = null;
@@ -96,6 +97,13 @@ public final class Main {
 						return 1;
 					}
 					stdlibDir = Path.of(args[++i]);
+				}
+				case "--stdlib-lib" -> {
+					if (i + 1 >= args.length) {
+						System.err.println("Missing archive path after --stdlib-lib");
+						return 1;
+					}
+					stdlibArchive = Path.of(args[++i]);
 				}
 				case "--entry" -> {
 					if (i + 1 >= args.length) {
@@ -174,7 +182,7 @@ public final class Main {
 				? TargetLayout.forPlatform(TargetPlatform.fromTriple(targetTriple))
 				: TargetLayout.DEFAULT_64BIT;
 		ClangDriver clangDriver = new ClangDriver();
-		MarProjectCompiler compiler = new MarProjectCompiler(targetLayout, new LlvmNativeBackend(), clangDriver, stdlibDir);
+		MarProjectCompiler compiler = new MarProjectCompiler(targetLayout, new LlvmNativeBackend(), clangDriver, stdlibDir).setExplicitStdlibArchive(stdlibArchive);
 
 		Path cwd = Path.of(System.getProperty("user.dir", ".")).toAbsolutePath().normalize();
 
@@ -612,7 +620,9 @@ public final class Main {
 		Integer socketPort = null;
 		Path sourceRoot = null;
 		Path stdlibDir = null;
+		Path stdlibArchive = null;
 		Path cacheDir = null;
+		long debounceMs = 180L;
 		boolean cleanCacheOnExit = true;
 		for (int i = 1; i < args.length; i++) {
 			String arg = args[i];
@@ -644,6 +654,13 @@ public final class Main {
 					}
 					stdlibDir = Path.of(args[++i]);
 				}
+				case "--stdlib-lib" -> {
+					if (i + 1 >= args.length) {
+						System.err.println("Missing archive path after --stdlib-lib");
+						return 1;
+					}
+					stdlibArchive = Path.of(args[++i]);
+				}
 				case "--cache-dir" -> {
 					if (i + 1 >= args.length) {
 						System.err.println("Missing directory after --cache-dir");
@@ -652,6 +669,18 @@ public final class Main {
 					cacheDir = Path.of(args[++i]);
 				}
 				case "--keep-cache" -> cleanCacheOnExit = false;
+				case "--debounce-ms" -> {
+					if (i + 1 >= args.length) {
+						System.err.println("Missing milliseconds after --debounce-ms");
+						return 1;
+					}
+					try {
+						debounceMs = Math.max(0L, Long.parseLong(args[++i]));
+					} catch (NumberFormatException e) {
+						System.err.println("Invalid debounce value: " + args[i]);
+						return 1;
+					}
+				}
 				default -> {
 					System.err.println("Unknown lsp option: " + arg);
 					return 1;
@@ -668,7 +697,7 @@ public final class Main {
 		Runnable cleanupCache = cleanCacheOnExit
 				? () -> {
 					if (cleaned.compareAndSet(false, true)) {
-						BuildCache.clearCacheDirectoryBestEffort(effectiveCacheDir);
+						BuildCache.clearTransientCacheBestEffort(effectiveCacheDir);
 					}
 				}
 				: null;
@@ -678,7 +707,8 @@ public final class Main {
 		}
 
 		MarWorkspaceService workspace = new MarWorkspaceService(
-				new MarProjectCompiler(TargetLayout.DEFAULT_64BIT, new LlvmNativeBackend(), new ClangDriver(), stdlibDir),
+				new MarProjectCompiler(TargetLayout.DEFAULT_64BIT, new LlvmNativeBackend(), new ClangDriver(), stdlibDir)
+						.setExplicitStdlibArchive(stdlibArchive),
 				sourceRoot
 		);
 		try {
@@ -689,12 +719,12 @@ public final class Main {
 						if (transport == null) {
 							return 0;
 						}
-						return new MarLspServer(transport, workspace, cleanupCache).run();
+						return new MarLspServer(transport, workspace, cleanupCache, debounceMs).run();
 					}
 				}
 			} else {
 				try (LspTransport transport = new StdioLspTransport()) {
-					return new MarLspServer(transport, workspace, cleanupCache).run();
+					return new MarLspServer(transport, workspace, cleanupCache, debounceMs).run();
 				}
 			}
 		} catch (Exception e) {
@@ -722,7 +752,7 @@ public final class Main {
                   mar pack  [<dir|pack.yml>] [-o <output.marlib>] [--src <dir>] [--resources <dir>] [--name <name>] [--version <ver>] [--lib <path|dir|glob>] [-l <link>] [-O0|-O1|-O2|-O3] [--stdlib <dir>] [--target <triple>]
                   mar precompile-stdlib [-o <marstdlib.marlib>] [-O0|-O1|-O2|-O3] [--stdlib <dir>] [--target <triple>] [--no-cache] [--timings]
                   mar ir    <file.mar> [--src <dir>] [--stdlib <dir>] [--target <triple>]
-                  mar lsp   [--stdio | --socket <port>] [--src <dir>] [--stdlib <dir>] [--keep-cache] [--cache-dir <dir>]
+                  mar lsp   [--stdio | --socket <port>] [--src <dir>] [--stdlib <dir>] [--stdlib-lib <marstdlib.marlib>] [--debounce-ms <ms>] [--keep-cache] [--cache-dir <dir>]
 
                 Defaults:
                   run   uses -O0 (fast dev compile) with on-disk .obj/.exe cache

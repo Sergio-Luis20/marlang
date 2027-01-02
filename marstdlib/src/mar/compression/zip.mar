@@ -242,6 +242,108 @@ private class ZipRecord {
  * @see ZipFileSystem
  * @since 0.1.6
  */
+
+/**
+ * Streaming `InputStream` that incrementally decompresses a ZIP entry in O(1)
+ * memory while computing its running IEEE 802.3 CRC-32 and verifying both
+ * uncompressed size and CRC-32 upon reaching EOF.
+ */
+private class ZipEntryVerifyInputStream extends InputStream {
+  private string entryName;
+  private InputStream inner;
+  private Crc32 crc;
+  private ulong expectedSize;
+  private uint expectedCrc;
+  private ulong totalRead;
+  private boolean verified;
+
+  ZipEntryVerifyInputStream(string entryName, InputStream inner, ulong expectedSize, uint expectedCrc) {
+    super(-1, false);
+    this.entryName = entryName;
+    this.inner = inner;
+    this.crc = new Crc32();
+    this.expectedSize = expectedSize;
+    this.expectedCrc = expectedCrc;
+    this.totalRead = 0ul;
+    this.verified = false;
+  }
+
+  @Override
+  ulong available {
+    get {
+      ensureOpen();
+      return totalRead < expectedSize ? expectedSize - totalRead : 0ul;
+    }
+  }
+
+  @Override
+  protected void ensureOpen() {
+    if (closed) {
+      throw new IOException("ZipEntry InputStream is closed");
+    }
+  }
+
+  private void verifyAtEof() {
+    if (verified) {
+      return;
+    }
+    verified = true;
+    if (totalRead != expectedSize) {
+      throw new CompressionException("ZIP entry uncompressed size mismatch: \{entryName}");
+    }
+    if (crc.value != expectedCrc) {
+      throw new CompressionException("ZIP entry CRC-32 mismatch: \{entryName}");
+    }
+  }
+
+  @Override
+  synchronized ulong read(byte* ptr, ulong offset, ulong length) {
+    ensureOpen();
+    if (length == 0ul || verified) {
+      return 0ul;
+    }
+    if (ptr == null) {
+      throw new IllegalArgumentException("Destination buffer pointer cannot be null");
+    }
+    ulong n = inner.read(ptr, offset, length);
+    if (n == 0ul) {
+      verifyAtEof();
+      return 0ul;
+    }
+    crc.update((const ubyte*) (ptr + offset), n);
+    totalRead += n;
+    if (totalRead > expectedSize) {
+      throw new CompressionException("ZIP entry uncompressed size mismatch: \{entryName}");
+    }
+    return n;
+  }
+
+  @Override
+  synchronized ubyte? readByte() {
+    ensureOpen();
+    if (verified) {
+      return null;
+    }
+    ubyte[1] one = { 0 };
+    ulong n = read((byte*) &one[0], 0ul, 1ul);
+    if (n == 0ul) {
+      return null;
+    }
+    return one[0];
+  }
+
+  @Override
+  synchronized void close() {
+    if (closed) {
+      return;
+    }
+    closed = true;
+    if (inner != null) {
+      inner.close();
+    }
+  }
+}
+
 class ZipArchive {
   private ArrayList<string> entryOrder;
   private HashMap<string, ZipRecord> records;
@@ -605,7 +707,46 @@ class ZipArchive {
    * @return The resulting `InputStream` value.
    */
   InputStream openEntry(string name) {
-    return new ByteArrayInputStream(readEntry(name));
+    return openEntry(name, 0ul);
+  }
+
+  /**
+   * Opens a streaming `InputStream` reading the uncompressed bytes of entry
+   * `name` in O(1) memory, verifying uncompressed size and CRC-32 at EOF.
+   *
+   * @param name Entry path inside the archive.
+   * @param maxOutputBytes Optional anti-zip-bomb limit (`0` = unlimited).
+   * @return Streaming `InputStream` for the entry.
+   */
+  InputStream openEntry(string name, ulong maxOutputBytes) {
+    string norm = normalize_zip_name(name, false);
+    Maybe<ZipRecord> found = records.tryGet(norm);
+    if (!found.isPresent) {
+      throw new CompressionException("ZIP entry not found: \{name}");
+    }
+    ZipRecord rec = found.unwrap();
+    if (rec.meta.isDirectory) {
+      return new ByteArrayInputStream(new ubyte[0]);
+    }
+    if (maxOutputBytes > 0ul && rec.meta.uncompressedSize > maxOutputBytes) {
+      throw new CompressionException(
+        "ZIP entry '\{norm}' exceeds configured maximum of \{maxOutputBytes} bytes"
+      );
+    }
+    if (rec.meta.method == ZipCompressionMethod.STORED) {
+      if (rec.compressedBytes.length != rec.meta.uncompressedSize) {
+        throw new CompressionException("Corrupt STORED ZIP entry size mismatch: \{norm}");
+      }
+      return new ZipEntryVerifyInputStream(
+        norm,
+        new ByteArrayInputStream(rec.compressedBytes),
+        rec.meta.uncompressedSize,
+        rec.meta.crc32
+      );
+    }
+    InputStream raw = new ByteArrayInputStream(rec.compressedBytes);
+    InputStream inf = new DeflateInputStream(raw, maxOutputBytes, true);
+    return new ZipEntryVerifyInputStream(norm, inf, rec.meta.uncompressedSize, rec.meta.crc32);
   }
 
   /**
@@ -690,6 +831,92 @@ class ZipArchive {
    * @param name Identifier or name.
    * @param text Input text string.
    */
+  /**
+   * Streams uncompressed bytes from `source` into a new or replaced archive
+   * entry using `DEFLATE` at `CompressionLevel.DEFAULT`, computing CRC-32 and
+   * compressing incrementally without loading the uncompressed input into RAM.
+   */
+  void addEntry(string name, InputStream source) {
+    addEntry(name, source, ZipCompressionMethod.DEFLATE, CompressionLevel.DEFAULT, SystemTime.now(), "");
+  }
+
+  /**
+   * Streams uncompressed bytes from `source` into a new or replaced archive
+   * entry with explicit `method` and `level`.
+   */
+  void addEntry(
+    string name,
+    InputStream source,
+    ZipCompressionMethod method,
+    CompressionLevel level
+  ) {
+    addEntry(name, source, method, level, SystemTime.now(), "");
+  }
+
+  /**
+   * Streams uncompressed bytes from `source` into a new or replaced archive
+   * entry with full metadata control.
+   */
+  void addEntry(
+    string name,
+    InputStream source,
+    ZipCompressionMethod method,
+    CompressionLevel level,
+    SystemTime modifiedAt,
+    string entryComment
+  ) {
+    if (source == null) {
+      throw new NullPointerException("source InputStream must not be null.");
+    }
+    string norm = normalize_zip_name(name, false);
+    if (ends_with(norm, "/")) {
+      throw new IllegalArgumentException("File entry name cannot end with '/': \{name}");
+    }
+    Crc32 crc = new Crc32();
+    ulong uncompressedLen = 0ul;
+    ByteArrayOutputStream sink = new ByteArrayOutputStream(256ul);
+    ZipCompressionMethod effMethod = (method == ZipCompressionMethod.STORED || level == CompressionLevel.NONE)
+      ? ZipCompressionMethod.STORED
+      : ZipCompressionMethod.DEFLATE;
+
+    ubyte[] scratch = new ubyte[8192];
+    if (effMethod == ZipCompressionMethod.STORED) {
+      while (true) {
+        ulong n = source.read(scratch);
+        if (n == 0ul) {
+          break;
+        }
+        crc.update(scratch.buffer, n);
+        sink.write((const byte*) scratch.buffer, 0ul, n);
+        uncompressedLen += n;
+      }
+    } else {
+      try (DeflateOutputStream defOut = new DeflateOutputStream(sink, level, false)) {
+        while (true) {
+          ulong n = source.read(scratch);
+          if (n == 0ul) {
+            break;
+          }
+          crc.update(scratch.buffer, n);
+          defOut.write((const byte*) scratch.buffer, 0ul, n);
+          uncompressedLen += n;
+        }
+      }
+    }
+    ubyte[] payload = sink.toByteArray();
+    ZipEntry meta = ZipEntry(
+      norm,
+      effMethod,
+      crc.value,
+      payload.length,
+      uncompressedLen,
+      modifiedAt,
+      entryComment,
+      false
+    );
+    putRecord(norm, new ZipRecord(meta, payload));
+  }
+
   void addTextEntry(string name, string text) {
     addEntry(name, text.toBytes(), ZipCompressionMethod.DEFLATE, CompressionLevel.DEFAULT, SystemTime.now(), "");
   }
@@ -928,8 +1155,9 @@ class ZipArchive {
           }
           targetFs.mkdirAll(parentDir);
         }
-        ubyte[] content = readEntry(meta.name);
-        targetFs.writeAllBytes(cur, content);
+        try (InputStream src = openEntry(meta.name); OutputStream dst = targetFs.openWrite(cur)) {
+          src.transferTo(dst);
+        }
       }
     }
   }

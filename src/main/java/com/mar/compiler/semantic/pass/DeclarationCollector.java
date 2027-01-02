@@ -401,15 +401,15 @@ public final class DeclarationCollector {
         if (modifiers.contains(TokenType.KW_EXTERN) || modifiers.contains(TokenType.KW_SYNCHRONIZED) || modifiers.contains(TokenType.KW_ASYNC)) {
             model.diagnostics().error("E2030", nameToken.pos(), "Modifier not allowed on type declaration '" + nameToken.lexeme() + "'.");
         }
-        if (modifiers.contains(TokenType.KW_PACK)
+        if (hasPackAnnotation(declNode)
                 && kind != CompositeSemanticType.Kind.STRUCT
                 && kind != CompositeSemanticType.Kind.UNION
                 && kind != CompositeSemanticType.Kind.CLASS
                 && kind != CompositeSemanticType.Kind.DUMMY) {
             model.diagnostics().error(
-                    "E2030",
+                    "E2052",
                     nameToken.pos(),
-                    "Modifier 'pack' is only allowed on 'struct', 'union', or 'class' declarations."
+                    "'@Pack' is only allowed on 'struct', 'union', 'class', or 'dummy' declarations."
             );
         }
         boolean allowsOoMods = (kind == CompositeSemanticType.Kind.CLASS || kind == CompositeSemanticType.Kind.INTERFACE);
@@ -490,15 +490,15 @@ public final class DeclarationCollector {
         if (modifiers.contains(TokenType.KW_EXTERN) || modifiers.contains(TokenType.KW_SYNCHRONIZED) || modifiers.contains(TokenType.KW_ASYNC)) {
             model.diagnostics().error("E2030", nameToken.pos(), "Modifier not allowed on type declaration '" + nameToken.lexeme() + "'.");
         }
-        if (modifiers.contains(TokenType.KW_PACK)
+        if (hasPackAnnotation(declNode)
                 && kind != CompositeSemanticType.Kind.STRUCT
                 && kind != CompositeSemanticType.Kind.UNION
                 && kind != CompositeSemanticType.Kind.CLASS
                 && kind != CompositeSemanticType.Kind.DUMMY) {
             model.diagnostics().error(
-                    "E2030",
+                    "E2052",
                     nameToken.pos(),
-                    "Modifier 'pack' is only allowed on 'struct', 'union', or 'class' declarations."
+                    "'@Pack' is only allowed on 'struct', 'union', 'class', or 'dummy' declarations."
             );
         }
 
@@ -545,6 +545,9 @@ public final class DeclarationCollector {
                 ? enclosingOwner.name() + "$" + nameToken.lexeme()
                 : nameToken.lexeme();
         CompositeSemanticType composite = new CompositeSemanticType(fullName, kind, modifiers, nameToken.pos());
+        if (hasPackAnnotation(declNode)) {
+            composite.markPacked();
+        }
         composite.setOwnerModule(model.moduleId());
         TypeSymbol sym = new TypeSymbol(composite);
         if (enclosingOwner != null) {
@@ -3133,9 +3136,6 @@ public final class DeclarationCollector {
         if (modifiers.contains(TokenType.KW_RECORD)) {
             model.diagnostics().error("E2030", namePos, "Modifier 'record' is only allowed on 'struct' or 'class' declarations.");
         }
-        if (modifiers.contains(TokenType.KW_PACK)) {
-            model.diagnostics().error("E2030", namePos, "Modifier 'pack' is only allowed on 'struct', 'union', or 'class' declarations.");
-        }
         if (modifiers.contains(TokenType.KW_SYNCHRONIZED)) {
             model.diagnostics().error("E2030", namePos, "Top-level function '" + name + "' cannot be 'synchronized'; use a 'synchronized (lockObj) { ... }' block.");
         }
@@ -3492,9 +3492,6 @@ public final class DeclarationCollector {
         }
         if (modifiers.contains(TokenType.KW_ASYNC)) {
             model.diagnostics().error("E2030", decl.pos(), "Modifier 'async' is only allowed on functions, methods, blocks, and lambdas.");
-        }
-        if (modifiers.contains(TokenType.KW_PACK)) {
-            model.diagnostics().error("E2030", decl.pos(), "Modifier 'pack' is only allowed on 'struct', 'union', or 'class' declarations.");
         }
         if (modifiers.contains(TokenType.KW_SEALED) || modifiers.contains(TokenType.KW_NONSEALED)) {
             model.diagnostics().error("E2030", decl.pos(), "Modifier 'sealed'/'nonsealed' is only allowed on 'class' or 'interface' declarations.");
@@ -3979,9 +3976,28 @@ public final class DeclarationCollector {
         if (modifiers.contains(TokenType.KW_RECORD)) {
             model.diagnostics().error("E2030", pos, "Modifier 'record' is only allowed on 'struct' or 'class' declarations.");
         }
-        if (modifiers.contains(TokenType.KW_PACK)) {
-            model.diagnostics().error("E2030", pos, "Modifier 'pack' is only allowed on 'struct', 'union', or 'class' declarations.");
+    }
+
+
+    static boolean hasPackAnnotation(Statement declNode) {
+        List<AnnotationUse> annotations = switch (declNode) {
+            case StructDeclarationStatement s -> s.annotations();
+            case UnionDeclarationStatement u -> u.annotations();
+            case ClassDeclarationStatement c -> c.annotations();
+            case DummyDeclarationStatement d -> d.annotations();
+            case InterfaceDeclarationStatement i -> i.annotations();
+            case EnumDeclarationStatement e -> e.annotations();
+            case AnnotationDeclarationStatement a -> a.annotations();
+            default -> List.of();
+        };
+        for (AnnotationUse use : annotations) {
+            if ("Pack".equals(use.simpleName())
+                    && (use.nameSegments().size() == 1
+                    || (use.nameSegments().size() == 2 && "core".equals(use.nameSegments().getFirst())))) {
+                return true;
+            }
         }
+        return false;
     }
 
     static boolean isVarType(VariableDeclarationStatement decl) {

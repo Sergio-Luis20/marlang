@@ -4,7 +4,7 @@ internal class LinkedHashNode<K, V> {
   internal K key;
   internal V value;
   internal ulong hash;
-  internal LinkedHashNode<K, V> hashNext;
+  internal weak LinkedHashNode<K, V> hashNext;
   internal LinkedHashNode<K, V> after;
   internal weak LinkedHashNode<K, V> before;
 
@@ -103,7 +103,8 @@ internal class LinkedHashMapIterator<K, V> implements Iterator<MapEntry<K, V>> {
  * order — either **insertion order** (default) or **access order** (LRU, when
  * constructed with `accessOrder = true`).
  *
- * Uses `weak` backward pointers (`before`) so entries never form ARC reference cycles.
+ * Uses `weak` backward pointers (`before`) and `weak` bucket chain pointers (`hashNext`)
+ * so entries never form ARC reference cycles even under hash collisions or LRU reordering.
  *
  * @see Map
  * @see HashMap

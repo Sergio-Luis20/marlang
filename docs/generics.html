@@ -17,7 +17,7 @@
             <img src="assets/mar-logo.png" alt="M" width="64" height="64">
             <span>Mar Docs</span>
         </a>
-        <span class="version-pill">v0.1.6-alpha</span>
+        <span class="version-pill">v0.1.7-alpha</span>
     </div>
 
     <div class="search-wrap">
@@ -55,7 +55,7 @@
             </li>
             <li><a class="nav-link" href="concurrency.html">Concurrency &amp; Low-Level<span class="nav-sub">Lambdas, swap, synchronized, volatile, asm &amp; typeof</span></a>
             </li>
-            <li><a class="nav-link" href="modules.html">Modules &amp; Tooling<span class="nav-sub">Imports, @Platform, @Expect/@Actual, docs &amp; LSP</span></a>
+            <li><a class="nav-link" href="modules.html">Modules &amp; Tooling<span class="nav-sub">Imports, pack.yml, .marlib, @Platform &amp; LSP</span></a>
             </li>
         </ul>
     </nav>
@@ -149,7 +149,10 @@ interface WritableSliceable&lt;T&gt; extends Sliceable&lt;T&gt;, WritableIndexab
                 four protocols &mdash; using zero-overhead direct GEP indexing in monomorphized generics and on-demand
                 boxed itables for polymorphic interface dispatch. Implementing <code>Sliceable&lt;T&gt;</code> and
                 <code>WritableIndexable&lt;ulong, T&gt;</code> separately without
-                <code>WritableSliceable&lt;T&gt;</code> emits suppressible warning <code>W2010</code>.</p>
+                <code>WritableSliceable&lt;T&gt;</code> emits suppressible warning <code>W2010</code>. More generally,
+                whenever a type separately implements 2+ interfaces covered by any visible pure combining interface
+                (an interface extending those parents without adding new members), the compiler emits <code>W2010</code>
+                (suppressible via <code>@SuppressWarnings("combining-interface")</code>).</p>
             <h2 id="core-protocols">Numeric &amp; Core Generic Protocols</h2>
             <p>The implicit <code>core</code> prelude defines zero-boxing numeric protocols satisfied automatically by Mar's 14 primitive numeric types inside monomorphized generic bounds, as well as core ordering and cloning contracts:</p>
             <div class="table-wrap">
@@ -163,6 +166,9 @@ interface WritableSliceable&lt;T&gt; extends Sliceable&lt;T&gt;, WritableIndexab
                     <tr><td><code>FloatingPoint</code></td><td>IEEE 754 floating-point types (<code>half</code>, <code>float</code>, <code>double</code>, <code>decimal</code>).</td></tr>
                     <tr><td><code>Comparable&lt;T&gt;</code> / <code>Comparator&lt;T&gt;</code></td><td>Natural total ordering (<code>compareTo</code>) and functional custom ordering (<code>compare</code>, lambda-compatible).</td></tr>
                     <tr><td><code>Cloneable</code></td><td>Opt-in cloning contract (<code>object clone()</code>, refined covariantly by implementing types).</td></tr>
+                    <tr><td><code>ReadOnlyIterable&lt;T&gt;</code> / <code>ReadOnlyIterator&lt;T&gt;</code></td><td>Read-only iteration protocol in <code>core</code> (implemented by built-in <code>string</code> via zero-alloc UTF-8 <code>StringCharIterator</code> and consumed by simplified <code>for</code> and <code>pipeline(...)</code>).</td></tr>
+                    <tr><td><code>Enum&lt;T&gt;</code></td><td>Implicitly implemented by every <code>enum</code> type (<code>ordinal()</code>, <code>name()</code>, <code>compareTo</code>).</td></tr>
+                    <tr><td><code>Hashable</code> / <code>HashBuilder</code></td><td>Compositional SipHash-1-3 hashing with per-process anti-HashDoS 128-bit cryptographic seed.</td></tr>
                     </tbody>
                 </table>
             </div>

@@ -57,16 +57,16 @@ class ErgonomicsAndLayoutTest {
     @DisplayName("Semantic diagnostics: pack restrictions, const/weak parameter checks, and raw pointer open-end slice")
     void semanticDiagnosticsForEtapa6() throws Exception {
         // pack forbidden on variables, functions, fields, interfaces, enums, parameters
-        assertTrue(analyze("pack int x = 1;").diagnostics().errors().stream().anyMatch(d -> "E2030".equals(d.code())));
-        assertTrue(analyze("pack void f() {}").diagnostics().errors().stream().anyMatch(d -> "E2030".equals(d.code())));
-        assertTrue(analyze("pack interface I {}").diagnostics().errors().stream().anyMatch(d -> "E2030".equals(d.code())));
-        assertTrue(analyze("pack enum E { A }").diagnostics().errors().stream().anyMatch(d -> "E2030".equals(d.code())));
-        assertTrue(analyze("struct S { pack int x; }").diagnostics().errors().stream().anyMatch(d -> "E2030".equals(d.code())));
-        assertTrue(analyze("void f(pack int x) {}").diagnostics().errors().stream().anyMatch(d -> "E2030".equals(d.code())));
+        assertTrue(analyze("@Pack int x = 1;").diagnostics().errors().stream().anyMatch(d -> "E2052".equals(d.code())));
+        assertTrue(analyze("@Pack void f() {}").diagnostics().errors().stream().anyMatch(d -> "E2052".equals(d.code())));
+        assertTrue(analyze("@Pack interface I {}").diagnostics().errors().stream().anyMatch(d -> "E2052".equals(d.code())));
+        assertTrue(analyze("@Pack enum E { A }").diagnostics().errors().stream().anyMatch(d -> "E2052".equals(d.code())));
+        assertTrue(analyze("struct S { @Pack int x; }").diagnostics().errors().stream().anyMatch(d -> "E2052".equals(d.code())));
+        assertTrue(analyze("void f(@Pack int x) {}").diagnostics().errors().stream().anyMatch(d -> "E2052".equals(d.code())));
 
         // Mismatched pack in class inheritance
         SemanticModel mPackMismatch = analyze("""
-                pack class A { int x; }
+                @Pack class A { int x; }
                 class B extends A { byte y; }
                 """);
         assertTrue(mPackMismatch.diagnostics().errors().stream().anyMatch(d -> "E2030".equals(d.code())));
@@ -100,13 +100,13 @@ class ErgonomicsAndLayoutTest {
                     byte c;
                 }
 
-                pack struct Packed {
+                @Pack struct Packed {
                     byte a;
                     int b;
                     byte c;
                 }
 
-                pack class PackedNode {
+                @Pack class PackedNode {
                     public byte tag;
                     public long id;
                     public PackedNode(byte t, long i) {

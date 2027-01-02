@@ -84,6 +84,12 @@ interface ImageCodec {
   /** Reads dimensions and target pixel format from the header without decoding pixels. */
   ImageInfo inspect(Slice<const ubyte> data);
 
+  /** Reads dimensions and target pixel format directly from a `mario.InputStream`. */
+  default ImageInfo inspect(InputStream in) {
+    ubyte[] all = image_read_stream_all(in, 256ul * 1024ul * 1024ul);
+    return inspect(all);
+  }
+
   /** Decodes an encoded image byte buffer into a pure `Image` pixel container. */
   Image decode(Slice<const ubyte> data);
 

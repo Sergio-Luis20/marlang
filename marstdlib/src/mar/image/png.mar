@@ -214,6 +214,270 @@ struct PngOptions {
  *
  * @since 0.1.7
  */
+
+private void png_read_exact(InputStream in, ubyte* dst, ulong count) {
+  ulong got = 0;
+  while (got < count) {
+    ulong n = in.read((byte*) dst, got, count - got);
+    if (n == 0ul) {
+      throw new ImageException("Truncated PNG stream (expected \{count} bytes, got \{got})");
+    }
+    got += n;
+  }
+}
+
+private void png_skip_chunk_and_verify(InputStream in, const ubyte* typePtr, ulong chunkLen, boolean verifyCrc) {
+  uint crc = 0xFFFF_FFFFu32;
+  if (verifyCrc) {
+    crc = png_crc32_update(crc, typePtr, 4ul);
+  }
+  ubyte[] scratch = new ubyte[4096];
+  ulong remaining = chunkLen;
+  while (remaining > 0ul) {
+    ulong step = remaining < scratch.length ? remaining : scratch.length;
+    png_read_exact(in, scratch.buffer, step);
+    if (verifyCrc) {
+      crc = png_crc32_update(crc, scratch.buffer, step);
+    }
+    remaining -= step;
+  }
+  ubyte[4] crcBuf;
+  png_read_exact(in, &crcBuf[0], 4ul);
+  if (verifyCrc) {
+    uint expected = read_u32_be(&crcBuf[0]);
+    if ((crc ^ 0xFFFF_FFFFu32) != expected) {
+      throw new ImageException("PNG chunk CRC-32 mismatch");
+    }
+  }
+}
+
+private void png_write_chunk_to_stream(OutputStream out, ubyte t0, ubyte t1, ubyte t2, ubyte t3, const ubyte* body, ulong bodyLen) {
+  ubyte[8] hdr;
+  write_u32_be(&hdr[0], (uint) bodyLen);
+  hdr[4] = t0;
+  hdr[5] = t1;
+  hdr[6] = t2;
+  hdr[7] = t3;
+  out.write((const byte*) &hdr[0], 0ul, 8ul);
+  if (bodyLen > 0ul) {
+    out.write((const byte*) body, 0ul, bodyLen);
+  }
+  uint crc = png_crc32_chunk(&hdr[4], body, bodyLen);
+  ubyte[4] crcBuf;
+  write_u32_be(&crcBuf[0], crc);
+  out.write((const byte*) &crcBuf[0], 0ul, 4ul);
+}
+
+/**
+ * Streaming `OutputStream` sink that frames compressed zlib bytes into fixed-size
+ * 32 KiB PNG `IDAT` chunks on the fly in O(1) memory.
+ */
+private class PngIdatChunkOutputStream extends OutputStream {
+  private OutputStream target;
+  private ubyte[] buf;
+  private ulong count;
+
+  PngIdatChunkOutputStream(OutputStream target) {
+    super(-1, false);
+    this.target = target;
+    this.buf = new ubyte[32768];
+    this.count = 0ul;
+  }
+
+  @Override
+  protected void ensureOpen() {
+    if (closed) {
+      throw new IOException("PngIdatChunkOutputStream is closed");
+    }
+  }
+
+  void flushChunk() {
+    if (count == 0ul) {
+      return;
+    }
+    ulong n = count;
+    count = 0ul;
+    png_write_chunk_to_stream(target, (ubyte) 'I', (ubyte) 'D', (ubyte) 'A', (ubyte) 'T', buf.buffer, n);
+  }
+
+  @Override
+  synchronized ulong write(const byte* ptr, ulong offset, ulong length) {
+    ensureOpen();
+    if (length == 0ul) {
+      return 0ul;
+    }
+    if (ptr == null) {
+      throw new IllegalArgumentException("Source buffer pointer cannot be null");
+    }
+    ulong pos = 0ul;
+    while (pos < length) {
+      ulong free = buf.length - count;
+      if (free == 0ul) {
+        flushChunk();
+        free = buf.length;
+      }
+      ulong take = (length - pos) < free ? (length - pos) : free;
+      mem.copy((void*) (buf.buffer + count), (const void*) (ptr + offset + pos), take);
+      count += take;
+      pos += take;
+    }
+    return length;
+  }
+
+  @Override
+  synchronized void writeByte(ubyte value) {
+    ensureOpen();
+    if (count >= buf.length) {
+      flushChunk();
+    }
+    buf[count] = value;
+    count++;
+  }
+
+  @Override
+  synchronized void flush() {
+    ensureOpen();
+    flushChunk();
+    target.flush();
+  }
+
+  @Override
+  synchronized void close() {
+    if (closed) {
+      return;
+    }
+    try {
+      flushChunk();
+    } finally {
+      closed = true;
+    }
+  }
+}
+
+/**
+ * Streaming `InputStream` that transparently concatenates consecutive PNG
+ * `IDAT` chunks while verifying every chunk CRC-32, exposing the first
+ * non-`IDAT` chunk header to the caller once the `IDAT` sequence ends.
+ */
+private class PngIdatInputStream extends InputStream {
+  private InputStream raw;
+  private boolean verifyCrc;
+  private ulong chunkRemaining;
+  private uint chunkCrc;
+  private boolean eofReached;
+
+  boolean hasPendingNextChunk;
+  ulong pendingChunkLen;
+  ubyte[4] pendingChunkTag;
+
+  PngIdatInputStream(InputStream raw, ulong firstChunkLen, const ubyte* firstTagPtr, boolean verifyCrc) {
+    super(-1, false);
+    this.raw = raw;
+    this.verifyCrc = verifyCrc;
+    this.chunkRemaining = firstChunkLen;
+    this.chunkCrc = verifyCrc ? png_crc32_update(0xFFFF_FFFFu32, firstTagPtr, 4ul) : 0u32;
+    this.eofReached = false;
+    this.hasPendingNextChunk = false;
+    this.pendingChunkLen = 0ul;
+  }
+
+  @Override
+  protected void ensureOpen() {
+    if (closed) {
+      throw new IOException("PngIdatInputStream is closed");
+    }
+  }
+
+  private void finishCurrentChunkAndAdvance() {
+    uint tagIdat = png_tag((ubyte) 'I', (ubyte) 'D', (ubyte) 'A', (ubyte) 'T');
+    while (chunkRemaining == 0ul && !eofReached) {
+      ubyte[4] crcBuf;
+      png_read_exact(raw, &crcBuf[0], 4ul);
+      if (verifyCrc) {
+        uint expected = read_u32_be(&crcBuf[0]);
+        if ((chunkCrc ^ 0xFFFF_FFFFu32) != expected) {
+          throw new ImageException("PNG IDAT chunk CRC-32 mismatch");
+        }
+      }
+      ubyte[8] nextHdr;
+      png_read_exact(raw, &nextHdr[0], 8ul);
+      ulong nextLen = (ulong) read_u32_be(&nextHdr[0]);
+      if (nextLen > 0x7FFF_FFFFul) {
+        throw new ImageException("Invalid PNG chunk length: \{nextLen}");
+      }
+      uint nextTag = read_u32_be(&nextHdr[4]);
+      if (nextTag == tagIdat) {
+        chunkRemaining = nextLen;
+        chunkCrc = verifyCrc ? png_crc32_update(0xFFFF_FFFFu32, &nextHdr[4], 4ul) : 0u32;
+      } else {
+        hasPendingNextChunk = true;
+        pendingChunkLen = nextLen;
+        pendingChunkTag[0] = nextHdr[4];
+        pendingChunkTag[1] = nextHdr[5];
+        pendingChunkTag[2] = nextHdr[6];
+        pendingChunkTag[3] = nextHdr[7];
+        eofReached = true;
+      }
+    }
+  }
+
+  void drainRemainingIdatChunks() {
+    ubyte[256] scratch;
+    while (!eofReached) {
+      ulong n = read((byte*) &scratch[0], 0ul, 256ul);
+      if (n == 0ul) {
+        break;
+      }
+    }
+  }
+
+  @Override
+  synchronized ulong read(byte* ptr, ulong offset, ulong length) {
+    ensureOpen();
+    if (length == 0ul || eofReached) {
+      return 0ul;
+    }
+    if (ptr == null) {
+      throw new IllegalArgumentException("Destination buffer pointer cannot be null");
+    }
+    if (chunkRemaining == 0ul) {
+      finishCurrentChunkAndAdvance();
+      if (eofReached) {
+        return 0ul;
+      }
+    }
+    ulong toRead = length < chunkRemaining ? length : chunkRemaining;
+    ulong n = raw.read(ptr, offset, toRead);
+    if (n == 0ul) {
+      throw new ImageException("Truncated PNG IDAT chunk body");
+    }
+    if (verifyCrc) {
+      chunkCrc = png_crc32_update(chunkCrc, (const ubyte*) (ptr + offset), n);
+    }
+    chunkRemaining -= n;
+    return n;
+  }
+
+  @Override
+  synchronized ubyte? readByte() {
+    ensureOpen();
+    if (eofReached) {
+      return null;
+    }
+    ubyte[1] one = { 0 };
+    ulong n = read((byte*) &one[0], 0ul, 1ul);
+    if (n == 0ul) {
+      return null;
+    }
+    return one[0];
+  }
+
+  @Override
+  synchronized void close() {
+    closed = true;
+  }
+}
+
 class PngCodec implements ImageCodec {
   private static const ulong[7] ADAM7_X_START = { 0ul, 4ul, 0ul, 2ul, 0ul, 1ul, 0ul };
   private static const ulong[7] ADAM7_Y_START = { 0ul, 0ul, 4ul, 0ul, 2ul, 0ul, 1ul };
@@ -282,6 +546,27 @@ class PngCodec implements ImageCodec {
       default:  fmt = PixelFormat.RGBA8; break;
     }
     return ImageInfo(w, h, fmt, "png");
+  }
+
+  /** Inspects PNG dimensions and pixel format by reading only the first 33 bytes from `in`. */
+  @Override
+  ImageInfo inspect(InputStream in) {
+    if (in == null) {
+      throw new NullPointerException("InputStream must not be null.");
+    }
+    ubyte[33] hdr;
+    ulong got = 0;
+    while (got < 33ul) {
+      ulong n = in.read((byte*) &hdr[0], got, 33ul - got);
+      if (n == 0ul) {
+        if (got < 8ul) {
+          throw new ImageException("Invalid PNG signature");
+        }
+        throw new ImageException("Truncated PNG header");
+      }
+      got += n;
+    }
+    return inspect(hdr);
   }
 
   private void decodeRowIntoImage(
@@ -397,7 +682,29 @@ class PngCodec implements ImageCodec {
 
   @Override
   Image decode(Slice<const ubyte> data) {
-    if (!png_has_signature(data)) {
+    return decode(new ByteArrayInputStream(data));
+  }
+
+  /**
+   * Incrementally decodes a PNG `InputStream` chunk-by-chunk and scanline-by-scanline
+   * using `ZlibInputStream` in O(width) scratch memory without loading the compressed
+   * PNG file or full raw scanline buffer into RAM.
+   */
+  @Override
+  Image decode(InputStream in) {
+    if (in == null) {
+      throw new NullPointerException("InputStream must not be null.");
+    }
+    ubyte[8] sig;
+    ulong sigGot = 0;
+    while (sigGot < 8ul) {
+      ulong n = in.read((byte*) &sig[0], sigGot, 8ul - sigGot);
+      if (n == 0ul) {
+        throw new ImageException("Invalid PNG signature");
+      }
+      sigGot += n;
+    }
+    if (!png_has_signature(sig)) {
       throw new ImageException("Invalid PNG signature");
     }
 
@@ -412,50 +719,46 @@ class PngCodec implements ImageCodec {
     ubyte[] palette = new ubyte[0];
     ubyte[] trns = new ubyte[0];
 
-    // Accumulate concatenated IDAT chunk payloads
-    ulong idatCap = 1024;
-    ubyte[] idatBuf = new ubyte[idatCap];
-    ulong idatLen = 0;
-
     uint tagIhdr = png_tag((ubyte) 'I', (ubyte) 'H', (ubyte) 'D', (ubyte) 'R');
     uint tagPlte = png_tag((ubyte) 'P', (ubyte) 'L', (ubyte) 'T', (ubyte) 'E');
     uint tagTrns = png_tag((ubyte) 't', (ubyte) 'R', (ubyte) 'N', (ubyte) 'S');
     uint tagIdat = png_tag((ubyte) 'I', (ubyte) 'D', (ubyte) 'A', (ubyte) 'T');
     uint tagIend = png_tag((ubyte) 'I', (ubyte) 'E', (ubyte) 'N', (ubyte) 'D');
 
-    ulong pos = 8;
-    while (pos < data.length) {
-      if (pos + 12ul > data.length) {
-        throw new ImageException("Truncated PNG chunk header at offset \{pos}");
-      }
-      ulong chunkLen = (ulong) read_u32_be(data.buffer + pos);
-      uint chunkTag = read_u32_be(data.buffer + pos + 4ul);
-      if (chunkLen > 0x7FFF_FFFFul || pos + 12ul + chunkLen > data.length) {
-        throw new ImageException("Truncated PNG chunk body at offset \{pos}");
-      }
+    ubyte[8] chunkHdr;
+    boolean enteredIdat = false;
+    ulong firstIdatLen = 0ul;
+    ubyte[4] firstIdatTag;
 
-      const ubyte* typePtr = data.buffer + pos + 4ul;
-      const ubyte* bodyPtr = data.buffer + pos + 8ul;
-      uint chunkCrc = read_u32_be(data.buffer + pos + 8ul + chunkLen);
-
-      if (opts.verifyCrc) {
-        uint computed = png_crc32_chunk(typePtr, bodyPtr, chunkLen);
-        if (computed != chunkCrc) {
-          throw new ImageException("PNG chunk CRC-32 mismatch at offset \{pos}");
-        }
+    while (true) {
+      png_read_exact(in, &chunkHdr[0], 8ul);
+      ulong chunkLen = (ulong) read_u32_be(&chunkHdr[0]);
+      if (chunkLen > 0x7FFF_FFFFul) {
+        throw new ImageException("Invalid PNG chunk length: \{chunkLen}");
       }
+      uint chunkTag = read_u32_be(&chunkHdr[4]);
 
       if (!seenIhdr) {
         if (chunkTag != tagIhdr || chunkLen != 13ul) {
           throw new ImageException("PNG must start with a 13-byte IHDR chunk");
         }
-        width = (ulong) read_u32_be(bodyPtr);
-        height = (ulong) read_u32_be(bodyPtr + 4ul);
-        bitDepth = bodyPtr[8];
-        colorType = bodyPtr[9];
-        ubyte compressionMethod = bodyPtr[10];
-        ubyte filterMethod = bodyPtr[11];
-        interlace = bodyPtr[12];
+        ubyte[13] ihdrBody;
+        png_read_exact(in, &ihdrBody[0], 13ul);
+        ubyte[4] crcBuf;
+        png_read_exact(in, &crcBuf[0], 4ul);
+        if (opts.verifyCrc) {
+          uint expectedCrc = read_u32_be(&crcBuf[0]);
+          if (png_crc32_chunk(&chunkHdr[4], &ihdrBody[0], 13ul) != expectedCrc) {
+            throw new ImageException("PNG IHDR chunk CRC-32 mismatch");
+          }
+        }
+        width = (ulong) read_u32_be(&ihdrBody[0]);
+        height = (ulong) read_u32_be(&ihdrBody[4]);
+        bitDepth = ihdrBody[8];
+        colorType = ihdrBody[9];
+        ubyte compressionMethod = ihdrBody[10];
+        ubyte filterMethod = ihdrBody[11];
+        interlace = ihdrBody[12];
 
         if (width == 0ul || height == 0ul) {
           throw new ImageException("PNG dimensions must be positive");
@@ -480,56 +783,56 @@ class PngCodec implements ImageCodec {
           throw new ImageException("Invalid PNG PLTE chunk length: \{chunkLen}");
         }
         palette = new ubyte[chunkLen];
-        mem.copy((void*) palette.buffer, (const void*) bodyPtr, chunkLen);
+        png_read_exact(in, palette.buffer, chunkLen);
+        ubyte[4] crcBuf;
+        png_read_exact(in, &crcBuf[0], 4ul);
+        if (opts.verifyCrc && png_crc32_chunk(&chunkHdr[4], palette.buffer, chunkLen) != read_u32_be(&crcBuf[0])) {
+          throw new ImageException("PNG PLTE chunk CRC-32 mismatch");
+        }
       } else if (chunkTag == tagTrns) {
+        if (chunkLen > 768ul) {
+          throw new ImageException("Invalid PNG tRNS chunk length: \{chunkLen}");
+        }
         trns = new ubyte[chunkLen];
         if (chunkLen > 0ul) {
-          mem.copy((void*) trns.buffer, (const void*) bodyPtr, chunkLen);
+          png_read_exact(in, trns.buffer, chunkLen);
+        }
+        ubyte[4] crcBuf;
+        png_read_exact(in, &crcBuf[0], 4ul);
+        if (opts.verifyCrc && png_crc32_chunk(&chunkHdr[4], trns.buffer, chunkLen) != read_u32_be(&crcBuf[0])) {
+          throw new ImageException("PNG tRNS chunk CRC-32 mismatch");
         }
       } else if (chunkTag == tagIdat) {
-        if (chunkLen > 0ul) {
-          if (idatLen + chunkLen > opts.maxDecodedBytes) {
-            throw new ImageException("PNG compressed IDAT stream exceeds safety limit");
-          }
-          if (idatLen + chunkLen > idatCap) {
-            ulong newCap = idatCap;
-            while (newCap < idatLen + chunkLen) {
-              newCap = newCap * 2ul;
-            }
-            ubyte[] grown = new ubyte[newCap];
-            if (idatLen > 0ul) {
-              mem.copy((void*) grown.buffer, (const void*) idatBuf.buffer, idatLen);
-            }
-            idatBuf = grown;
-            idatCap = newCap;
-          }
-          mem.copy((void*) (idatBuf.buffer + idatLen), (const void*) bodyPtr, chunkLen);
-          idatLen += chunkLen;
-        }
+        enteredIdat = true;
+        firstIdatLen = chunkLen;
+        firstIdatTag[0] = chunkHdr[4];
+        firstIdatTag[1] = chunkHdr[5];
+        firstIdatTag[2] = chunkHdr[6];
+        firstIdatTag[3] = chunkHdr[7];
+        break;
       } else if (chunkTag == tagIend) {
+        png_skip_chunk_and_verify(in, &chunkHdr[4], chunkLen, opts.verifyCrc);
         seenIend = true;
         break;
       } else {
-        // Reject unknown critical chunks (bit 5 of first byte == 0)
-        if ((typePtr[0] & 0x20u8) == 0u8) {
+        if ((chunkHdr[4] & 0x20u8) == 0u8) {
           throw new ImageException("Unsupported critical PNG chunk");
         }
+        png_skip_chunk_and_verify(in, &chunkHdr[4], chunkLen, opts.verifyCrc);
       }
-
-      pos += 12ul + chunkLen;
     }
 
-    if (!seenIhdr || !seenIend) {
-      throw new ImageException("Incomplete PNG stream (missing IHDR or IEND)");
+    if (!seenIhdr) {
+      throw new ImageException("Incomplete PNG stream (missing IHDR)");
     }
     if (colorType == 3u8 && palette.length == 0ul) {
       throw new ImageException("Indexed PNG (color type 3) requires a PLTE chunk");
     }
-    if (idatLen == 0ul) {
+    if (!enteredIdat) {
       throw new ImageException("PNG contains no IDAT image data");
     }
 
-    // Compute exact expected decompressed byte size
+    // Compute exact expected decompressed byte size for anti-decompression-bomb check
     ulong expectedRawBytes = 0;
     if (interlace == 0u8) {
       ulong rowBytes = png_scanline_bytes(width, colorType, bitDepth);
@@ -548,19 +851,6 @@ class PngCodec implements ImageCodec {
       throw new ImageException("PNG decoded scanline size (\{expectedRawBytes}) exceeds maxDecodedBytes (\{opts.maxDecodedBytes})");
     }
 
-    ubyte[] idatSlice = new ubyte[idatLen];
-    mem.copy((void*) idatSlice.buffer, (const void*) idatBuf.buffer, idatLen);
-    ubyte[] raw;
-    try {
-      raw = zlib_decompress(idatSlice, opts.maxDecodedBytes);
-    } catch (Throwable ex) {
-      throw new ImageException("Failed to decompress PNG IDAT stream: \{ex.message}");
-    }
-    if (raw.length < expectedRawBytes) {
-      throw new ImageException("Decompressed PNG IDAT data truncated (expected \{expectedRawBytes}, got \{raw.length})");
-    }
-
-    // Choose lossless native PixelFormat matching the PNG color type + tRNS
     PixelFormat outFmt;
     switch (colorType) {
       case 0: outFmt = trns.length >= 2ul ? PixelFormat.GRAYA8 : PixelFormat.GRAY8; break;
@@ -576,41 +866,82 @@ class PngCodec implements ImageCodec {
     ulong filterBpp = (bitsPerPixel + 7ul) / 8ul;
     if (filterBpp == 0ul) filterBpp = 1ul;
 
-    ulong rawPos = 0;
-    if (interlace == 0u8) {
-      ulong rowBytes = png_scanline_bytes(width, colorType, bitDepth);
-      ubyte[] curRow = new ubyte[rowBytes];
-      ubyte[] prevRow = new ubyte[rowBytes];
-      for (ulong y = 0; y < height; y++) {
-        ubyte fType = raw[rawPos];
-        rawPos++;
-        mem.copy((void*) curRow.buffer, (const void*) (raw.buffer + rawPos), rowBytes);
-        rawPos += rowBytes;
-        png_unfilter_row(fType, curRow.buffer, prevRow.buffer, y > 0ul, rowBytes, filterBpp);
-        decodeRowIntoImage(img, curRow.buffer, width, y, 0ul, 1ul, colorType, bitDepth, palette, trns);
-        mem.copy((void*) prevRow.buffer, (const void*) curRow.buffer, rowBytes);
-      }
-    } else {
-      for (ulong pass = 0; pass < 7ul; pass++) {
-        ulong xs = ADAM7_X_START[pass];
-        ulong ys = ADAM7_Y_START[pass];
-        ulong dx = ADAM7_X_STEP[pass];
-        ulong dy = ADAM7_Y_STEP[pass];
-        if (xs >= width || ys >= height) continue;
-        ulong pw = (width - xs + dx - 1ul) / dx;
-        ulong ph = (height - ys + dy - 1ul) / dy;
-        ulong rowBytes = png_scanline_bytes(pw, colorType, bitDepth);
+    PngIdatInputStream idatIn = new PngIdatInputStream(in, firstIdatLen, &firstIdatTag[0], opts.verifyCrc);
+    try (ZlibInputStream zin = new ZlibInputStream(idatIn, opts.maxDecodedBytes, false)) {
+      if (interlace == 0u8) {
+        ulong rowBytes = png_scanline_bytes(width, colorType, bitDepth);
         ubyte[] curRow = new ubyte[rowBytes];
         ubyte[] prevRow = new ubyte[rowBytes];
-        for (ulong py = 0; py < ph; py++) {
-          ubyte fType = raw[rawPos];
-          rawPos++;
-          mem.copy((void*) curRow.buffer, (const void*) (raw.buffer + rawPos), rowBytes);
-          rawPos += rowBytes;
-          png_unfilter_row(fType, curRow.buffer, prevRow.buffer, py > 0ul, rowBytes, filterBpp);
-          decodeRowIntoImage(img, curRow.buffer, pw, ys + py * dy, xs, dx, colorType, bitDepth, palette, trns);
+        ubyte[1] filterByte;
+        for (ulong y = 0; y < height; y++) {
+          png_read_exact(zin, &filterByte[0], 1ul);
+          png_read_exact(zin, curRow.buffer, rowBytes);
+          png_unfilter_row(filterByte[0], curRow.buffer, prevRow.buffer, y > 0ul, rowBytes, filterBpp);
+          decodeRowIntoImage(img, curRow.buffer, width, y, 0ul, 1ul, colorType, bitDepth, palette, trns);
           mem.copy((void*) prevRow.buffer, (const void*) curRow.buffer, rowBytes);
         }
+      } else {
+        ubyte[1] filterByte;
+        for (ulong pass = 0; pass < 7ul; pass++) {
+          ulong xs = ADAM7_X_START[pass];
+          ulong ys = ADAM7_Y_START[pass];
+          ulong dx = ADAM7_X_STEP[pass];
+          ulong dy = ADAM7_Y_STEP[pass];
+          if (xs >= width || ys >= height) continue;
+          ulong pw = (width - xs + dx - 1ul) / dx;
+          ulong ph = (height - ys + dy - 1ul) / dy;
+          ulong rowBytes = png_scanline_bytes(pw, colorType, bitDepth);
+          ubyte[] curRow = new ubyte[rowBytes];
+          ubyte[] prevRow = new ubyte[rowBytes];
+          for (ulong py = 0; py < ph; py++) {
+            png_read_exact(zin, &filterByte[0], 1ul);
+            png_read_exact(zin, curRow.buffer, rowBytes);
+            png_unfilter_row(filterByte[0], curRow.buffer, prevRow.buffer, py > 0ul, rowBytes, filterBpp);
+            decodeRowIntoImage(img, curRow.buffer, pw, ys + py * dy, xs, dx, colorType, bitDepth, palette, trns);
+            mem.copy((void*) prevRow.buffer, (const void*) curRow.buffer, rowBytes);
+          }
+        }
+      }
+      // Force ZlibInputStream to consume and verify the trailing Adler-32 checksum
+      ubyte[1] eofProbe;
+      zin.read((byte*) &eofProbe[0], 0ul, 1ul);
+    } catch (ImageException iex) {
+      throw iex;
+    } catch (Throwable ex) {
+      throw new ImageException("Failed to decompress PNG IDAT stream: \{ex.message}");
+    }
+
+    // Drain any remaining empty IDAT chunks and verify post-IDAT chunks through IEND
+    idatIn.drainRemainingIdatChunks();
+    if (idatIn.hasPendingNextChunk) {
+      uint pTag = read_u32_be(&idatIn.pendingChunkTag[0]);
+      if (pTag == tagIend) {
+        png_skip_chunk_and_verify(in, &idatIn.pendingChunkTag[0], idatIn.pendingChunkLen, opts.verifyCrc);
+        seenIend = true;
+      } else {
+        if ((idatIn.pendingChunkTag[0] & 0x20u8) == 0u8) {
+          throw new ImageException("Unsupported critical PNG chunk");
+        }
+        png_skip_chunk_and_verify(in, &idatIn.pendingChunkTag[0], idatIn.pendingChunkLen, opts.verifyCrc);
+      }
+    }
+    while (!seenIend) {
+      png_read_exact(in, &chunkHdr[0], 8ul);
+      ulong chunkLen = (ulong) read_u32_be(&chunkHdr[0]);
+      if (chunkLen > 0x7FFF_FFFFul) {
+        throw new ImageException("Invalid PNG chunk length: \{chunkLen}");
+      }
+      uint chunkTag = read_u32_be(&chunkHdr[4]);
+      if (chunkTag == tagIend) {
+        png_skip_chunk_and_verify(in, &chunkHdr[4], chunkLen, opts.verifyCrc);
+        seenIend = true;
+      } else if (chunkTag == tagIdat) {
+        throw new ImageException("Non-consecutive PNG IDAT chunk");
+      } else {
+        if ((chunkHdr[4] & 0x20u8) == 0u8) {
+          throw new ImageException("Unsupported critical PNG chunk");
+        }
+        png_skip_chunk_and_verify(in, &chunkHdr[4], chunkLen, opts.verifyCrc);
       }
     }
 
@@ -626,25 +957,18 @@ class PngCodec implements ImageCodec {
     return score;
   }
 
-  private static void writeChunk(ubyte[] dst, ulong* pos, ubyte t0, ubyte t1, ubyte t2, ubyte t3, const ubyte* body, ulong bodyLen) {
-    ulong p = *pos;
-    write_u32_be(dst.buffer + p, (uint) bodyLen);
-    dst[p + 4ul] = t0;
-    dst[p + 5ul] = t1;
-    dst[p + 6ul] = t2;
-    dst[p + 7ul] = t3;
-    if (bodyLen > 0ul) {
-      mem.copy((void*) (dst.buffer + p + 8ul), (const void*) body, bodyLen);
-    }
-    uint crc = png_crc32_chunk(dst.buffer + p + 4ul, dst.buffer + p + 8ul, bodyLen);
-    write_u32_be(dst.buffer + p + 8ul + bodyLen, crc);
-    *pos = p + 12ul + bodyLen;
-  }
-
+  /**
+   * Streams PNG encoding directly into `out`, filtering scanline-by-scanline
+   * through `ZlibOutputStream` and emitting 32 KiB `IDAT` chunks in O(width)
+   * scratch memory.
+   */
   @Override
-  ubyte[] encode(Image img) {
+  void encode(Image img, OutputStream out) {
     if (img == null) {
       throw new NullPointerException("Image must not be null.");
+    }
+    if (out == null) {
+      throw new NullPointerException("OutputStream must not be null.");
     }
     ulong w = img.width;
     ulong h = img.height;
@@ -652,8 +976,6 @@ class PngCodec implements ImageCodec {
       throw new ImageException("Invalid image dimensions for PNG encoding: \{w}x\{h}");
     }
 
-    // PNG color types natively support GRAY8 (0), RGB8 (2), GRAYA8 (4), RGBA8 (6);
-    // ARGB8 is swizzled losslessly to RGBA8 scanlines on the fly.
     ubyte colorType;
     ulong bpp;
     boolean swizzleArgb = false;
@@ -666,95 +988,8 @@ class PngCodec implements ImageCodec {
       default:     colorType = 6u8; bpp = 4ul; break;
     }
 
-    ulong rowBytes = w * bpp;
-    ubyte[] rawScanlines = new ubyte[h * (1ul + rowBytes)];
-    ubyte[] curRow = new ubyte[rowBytes];
-    ubyte[] prevRow = new ubyte[rowBytes];
-    ubyte[] candSub = new ubyte[rowBytes];
-    ubyte[] candUp = new ubyte[rowBytes];
-    ubyte[] candAvg = new ubyte[rowBytes];
-    ubyte[] candPaeth = new ubyte[rowBytes];
-
-    ubyte[] srcPixels = img.pixels;
-
-    for (ulong y = 0; y < h; y++) {
-      ulong srcOff = y * rowBytes;
-      if (!swizzleArgb) {
-        mem.copy((void*) curRow.buffer, (const void*) (srcPixels.buffer + srcOff), rowBytes);
-      } else {
-        for (ulong x = 0; x < w; x++) {
-          ulong p = x * 4ul;
-          curRow[p]       = srcPixels[srcOff + p + 1ul]; // R
-          curRow[p + 1ul] = srcPixels[srcOff + p + 2ul]; // G
-          curRow[p + 2ul] = srcPixels[srcOff + p + 3ul]; // B
-          curRow[p + 3ul] = srcPixels[srcOff + p];       // A
-        }
-      }
-
-      ulong dstOff = y * (1ul + rowBytes);
-      if (!opts.adaptiveFilter) {
-        rawScanlines[dstOff] = 0u8;
-        mem.copy((void*) (rawScanlines.buffer + dstOff + 1ul), (const void*) curRow.buffer, rowBytes);
-      } else {
-        // Evaluate all 5 RFC 2083 scanline filters and pick minimum sum of absolute deltas
-        ubyte bestFilter = 0;
-        ulong bestScore = scoreFilteredRow(curRow.buffer, rowBytes);
-
-        // 1: Sub
-        for (ulong i = 0; i < rowBytes; i++) {
-          ubyte a = i >= bpp ? curRow[i - bpp] : 0u8;
-          candSub[i] = (ubyte) ((uint) curRow[i] - (uint) a);
-        }
-        ulong sSub = scoreFilteredRow(candSub.buffer, rowBytes);
-        if (sSub < bestScore) { bestScore = sSub; bestFilter = 1u8; }
-
-        // 2: Up
-        for (ulong i = 0; i < rowBytes; i++) {
-          ubyte b = y > 0ul ? prevRow[i] : 0u8;
-          candUp[i] = (ubyte) ((uint) curRow[i] - (uint) b);
-        }
-        ulong sUp = scoreFilteredRow(candUp.buffer, rowBytes);
-        if (sUp < bestScore) { bestScore = sUp; bestFilter = 2u8; }
-
-        // 3: Average
-        for (ulong i = 0; i < rowBytes; i++) {
-          uint a = i >= bpp ? (uint) curRow[i - bpp] : 0u32;
-          uint b = y > 0ul ? (uint) prevRow[i] : 0u32;
-          candAvg[i] = (ubyte) ((uint) curRow[i] - ((a + b) >> 1u32));
-        }
-        ulong sAvg = scoreFilteredRow(candAvg.buffer, rowBytes);
-        if (sAvg < bestScore) { bestScore = sAvg; bestFilter = 3u8; }
-
-        // 4: Paeth
-        for (ulong i = 0; i < rowBytes; i++) {
-          ubyte a = i >= bpp ? curRow[i - bpp] : 0u8;
-          ubyte b = y > 0ul ? prevRow[i] : 0u8;
-          ubyte c = (y > 0ul && i >= bpp) ? prevRow[i - bpp] : 0u8;
-          candPaeth[i] = (ubyte) ((uint) curRow[i] - (uint) png_paeth_predictor(a, b, c));
-        }
-        ulong sPaeth = scoreFilteredRow(candPaeth.buffer, rowBytes);
-        if (sPaeth < bestScore) { bestFilter = 4u8; }
-
-        rawScanlines[dstOff] = bestFilter;
-        const ubyte* chosenPtr = curRow.buffer;
-        if (bestFilter == 1u8) chosenPtr = candSub.buffer;
-        else if (bestFilter == 2u8) chosenPtr = candUp.buffer;
-        else if (bestFilter == 3u8) chosenPtr = candAvg.buffer;
-        else if (bestFilter == 4u8) chosenPtr = candPaeth.buffer;
-        mem.copy((void*) (rawScanlines.buffer + dstOff + 1ul), (const void*) chosenPtr, rowBytes);
-      }
-
-      mem.copy((void*) prevRow.buffer, (const void*) curRow.buffer, rowBytes);
-    }
-
-    ubyte[] compressed = zlib_compress(rawScanlines);
-
-    // Total output: 8 (sig) + 25 (IHDR) + (12 + compressed.length) (IDAT) + 12 (IEND)
-    ulong totalLen = 8ul + 25ul + 12ul + compressed.length + 12ul;
-    ubyte[] out = new ubyte[totalLen];
-    for (ulong i = 0; i < 8ul; i++) {
-      out[i] = PNG_SIGNATURE[i];
-    }
+    // 1. PNG signature + IHDR chunk
+    out.write((const byte*) &PNG_SIGNATURE[0], 0ul, 8ul);
 
     ubyte[13] ihdrBody;
     write_u32_be(&ihdrBody[0], (uint) w);
@@ -764,12 +999,99 @@ class PngCodec implements ImageCodec {
     ihdrBody[10] = 0u8;       // deflate compression
     ihdrBody[11] = 0u8;       // adaptive filtering
     ihdrBody[12] = 0u8;       // no interlace
+    png_write_chunk_to_stream(out, (ubyte) 'I', (ubyte) 'H', (ubyte) 'D', (ubyte) 'R', &ihdrBody[0], 13ul);
 
-    ulong cursor = 8;
-    writeChunk(out, &cursor, (ubyte) 'I', (ubyte) 'H', (ubyte) 'D', (ubyte) 'R', &ihdrBody[0], 13ul);
-    writeChunk(out, &cursor, (ubyte) 'I', (ubyte) 'D', (ubyte) 'A', (ubyte) 'T', compressed.buffer, compressed.length);
-    writeChunk(out, &cursor, (ubyte) 'I', (ubyte) 'E', (ubyte) 'N', (ubyte) 'D', null, 0ul);
-    return out;
+    // 2. Stream scanline filtering -> ZlibOutputStream -> 32 KiB IDAT chunks
+    ulong rowBytes = w * bpp;
+    ubyte[] curRow = new ubyte[rowBytes];
+    ubyte[] prevRow = new ubyte[rowBytes];
+    ubyte[] candSub = opts.adaptiveFilter ? new ubyte[rowBytes] : new ubyte[0];
+    ubyte[] candUp = opts.adaptiveFilter ? new ubyte[rowBytes] : new ubyte[0];
+    ubyte[] candAvg = opts.adaptiveFilter ? new ubyte[rowBytes] : new ubyte[0];
+    ubyte[] candPaeth = opts.adaptiveFilter ? new ubyte[rowBytes] : new ubyte[0];
+    ubyte[] srcPixels = img.pixels;
+
+    PngIdatChunkOutputStream idatOut = new PngIdatChunkOutputStream(out);
+    try (ZlibOutputStream zout = new ZlibOutputStream(idatOut, CompressionLevel.DEFAULT, false)) {
+      for (ulong y = 0; y < h; y++) {
+        ulong srcOff = y * rowBytes;
+        if (!swizzleArgb) {
+          mem.copy((void*) curRow.buffer, (const void*) (srcPixels.buffer + srcOff), rowBytes);
+        } else {
+          for (ulong x = 0; x < w; x++) {
+            ulong p = x * 4ul;
+            curRow[p]       = srcPixels[srcOff + p + 1ul]; // R
+            curRow[p + 1ul] = srcPixels[srcOff + p + 2ul]; // G
+            curRow[p + 2ul] = srcPixels[srcOff + p + 3ul]; // B
+            curRow[p + 3ul] = srcPixels[srcOff + p];       // A
+          }
+        }
+
+        if (!opts.adaptiveFilter) {
+          zout.writeByte(0u8);
+          zout.write((const byte*) curRow.buffer, 0ul, rowBytes);
+        } else {
+          ubyte bestFilter = 0;
+          ulong bestScore = scoreFilteredRow(curRow.buffer, rowBytes);
+
+          // 1: Sub
+          for (ulong i = 0; i < rowBytes; i++) {
+            ubyte a = i >= bpp ? curRow[i - bpp] : 0u8;
+            candSub[i] = (ubyte) ((uint) curRow[i] - (uint) a);
+          }
+          ulong sSub = scoreFilteredRow(candSub.buffer, rowBytes);
+          if (sSub < bestScore) { bestScore = sSub; bestFilter = 1u8; }
+
+          // 2: Up
+          for (ulong i = 0; i < rowBytes; i++) {
+            ubyte b = y > 0ul ? prevRow[i] : 0u8;
+            candUp[i] = (ubyte) ((uint) curRow[i] - (uint) b);
+          }
+          ulong sUp = scoreFilteredRow(candUp.buffer, rowBytes);
+          if (sUp < bestScore) { bestScore = sUp; bestFilter = 2u8; }
+
+          // 3: Average
+          for (ulong i = 0; i < rowBytes; i++) {
+            uint a = i >= bpp ? (uint) curRow[i - bpp] : 0u32;
+            uint b = y > 0ul ? (uint) prevRow[i] : 0u32;
+            candAvg[i] = (ubyte) ((uint) curRow[i] - ((a + b) >> 1u32));
+          }
+          ulong sAvg = scoreFilteredRow(candAvg.buffer, rowBytes);
+          if (sAvg < bestScore) { bestScore = sAvg; bestFilter = 3u8; }
+
+          // 4: Paeth
+          for (ulong i = 0; i < rowBytes; i++) {
+            ubyte a = i >= bpp ? curRow[i - bpp] : 0u8;
+            ubyte b = y > 0ul ? prevRow[i] : 0u8;
+            ubyte c = (y > 0ul && i >= bpp) ? prevRow[i - bpp] : 0u8;
+            candPaeth[i] = (ubyte) ((uint) curRow[i] - (uint) png_paeth_predictor(a, b, c));
+          }
+          ulong sPaeth = scoreFilteredRow(candPaeth.buffer, rowBytes);
+          if (sPaeth < bestScore) { bestFilter = 4u8; }
+
+          zout.writeByte(bestFilter);
+          const ubyte* chosenPtr = curRow.buffer;
+          if (bestFilter == 1u8) chosenPtr = candSub.buffer;
+          else if (bestFilter == 2u8) chosenPtr = candUp.buffer;
+          else if (bestFilter == 3u8) chosenPtr = candAvg.buffer;
+          else if (bestFilter == 4u8) chosenPtr = candPaeth.buffer;
+          zout.write((const byte*) chosenPtr, 0ul, rowBytes);
+        }
+
+        mem.copy((void*) prevRow.buffer, (const void*) curRow.buffer, rowBytes);
+      }
+    }
+    idatOut.flushChunk();
+
+    // 3. IEND chunk
+    png_write_chunk_to_stream(out, (ubyte) 'I', (ubyte) 'E', (ubyte) 'N', (ubyte) 'D', null, 0ul);
+  }
+
+  @Override
+  ubyte[] encode(Image img) {
+    ByteArrayOutputStream out = new ByteArrayOutputStream(256ul);
+    encode(img, out);
+    return out.toByteArray();
   }
 }
 
@@ -777,6 +1099,7 @@ private const PngCodec DEFAULT_PNG_CODEC = new PngCodec();
 
 /** Convenience functions and static `PNG` facade. */
 ImageInfo png_inspect(Slice<const ubyte> data) { return DEFAULT_PNG_CODEC.inspect(data); }
+ImageInfo png_inspect(InputStream in) { return DEFAULT_PNG_CODEC.inspect(in); }
 Image png_decode(Slice<const ubyte> data) { return DEFAULT_PNG_CODEC.decode(data); }
 Image png_decode(InputStream in) { return DEFAULT_PNG_CODEC.decode(in); }
 ubyte[] png_encode(Image img) { return DEFAULT_PNG_CODEC.encode(img); }
@@ -790,6 +1113,7 @@ void png_encode(Image img, OutputStream out) { DEFAULT_PNG_CODEC.encode(img, out
 class PNG {
   static PngCodec codec() { return DEFAULT_PNG_CODEC; }
   static ImageInfo inspect(Slice<const ubyte> data) { return DEFAULT_PNG_CODEC.inspect(data); }
+  static ImageInfo inspect(InputStream in) { return DEFAULT_PNG_CODEC.inspect(in); }
   static Image decode(Slice<const ubyte> data) { return DEFAULT_PNG_CODEC.decode(data); }
   static Image decode(InputStream in) { return DEFAULT_PNG_CODEC.decode(in); }
   static ubyte[] encode(Image img) { return DEFAULT_PNG_CODEC.encode(img); }

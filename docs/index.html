@@ -17,7 +17,7 @@
             <img src="assets/mar-logo.png" alt="M" width="64" height="64">
             <span>Mar Docs</span>
         </a>
-        <span class="version-pill">v0.1.6-alpha</span>
+        <span class="version-pill">v0.1.7-alpha</span>
     </div>
 
     <div class="search-wrap">
@@ -55,7 +55,7 @@
             </li>
             <li><a class="nav-link" href="concurrency.html">Concurrency &amp; Low-Level<span class="nav-sub">Lambdas, swap, synchronized, volatile, asm &amp; typeof</span></a>
             </li>
-            <li><a class="nav-link" href="modules.html">Modules &amp; Tooling<span class="nav-sub">Imports, @Platform, @Expect/@Actual, docs &amp; LSP</span></a>
+            <li><a class="nav-link" href="modules.html">Modules &amp; Tooling<span class="nav-sub">Imports, pack.yml, .marlib, @Platform &amp; LSP</span></a>
             </li>
         </ul>
     </nav>
@@ -68,23 +68,27 @@
                 dummies, and inline assembly.</p>
 
             <div class="callout">
-                <strong>Project Status: Stage 0 Compiler (v0.1.6-alpha)</strong>
+                <strong>Project Status: Stage 0 Compiler (v0.1.7-alpha)</strong>
                 The complete core language, ARC runtime, pure-IR IEEE 754 <code>half</code>/<code>decimal</code> &amp;
                 128-bit integer runtime, full conditional compilation (<code>@Platform</code>, <code>@file:Platform</code>,
-                <code>@Expect</code>/<code>@Actual</code>, and compile-time <code>const if</code> + <code>TargetPlatform</code>),
-                intra-project cyclic imports, native stackless <code>async</code>/<code>await</code>,
-                <code>@Inline(InlineMode)</code>, <code>@FullArgs</code>, Mar-backed core primitive/<code>string</code>
-                companions, native doc comments, LLVM native backend, editor-agnostic LSP server with warm IDE
-                compilation, and the full <code>marstdlib</code> (<code>core</code>, <code>mario</code>,
-                <code>strings</code>, <code>validation</code>, <code>testing</code>, <code>collections</code>,
-                <code>collections.pipeline</code>, <code>collections.concurrent</code>, <code>mem</code>,
-                <code>bytes</code>, <code>math</code> + arbitrary-precision <code>Big*</code>, <code>time</code>,
-                <code>random</code>, <code>env</code>, <code>os</code>, <code>process</code>,
-                <code>compression</code>, <code>net</code> + pure-Mar TLS 1.3 / proxies / async TCP,
-                <code>security</code> + X.509 / OS trust store, <code>concurrent</code> OS threads / Fibers /
-                <code>AsyncRuntime</code>, and <code>reactive</code>) are implemented and passing end-to-end tests in
-                the Stage 0 Java 25 + LLVM 21 bootstrap compiler. Next milestone: low-level self-hosting primitives
-                (<code>@Naked</code>, <code>@Intrinsic</code>, <code>threadlocal</code>) and Stage 1 self-hosting in Mar.
+                <code>@Expect</code>/<code>@Actual</code>, <code>const if</code> + <code>TargetPlatform</code>),
+                simplified <code>for</code> loops, contiguous rectangular arrays (<code>T[,]</code>),
+                <code>switch</code> type pattern matching with <code>when</code> guards &amp; <code>_</code> discard,
+                direct dynamic <code>dummy</code> chaining, <code>@Pack</code>, <code>@Inline(InlineMode)</code>,
+                <code>@Intrinsic</code> (SIMD &amp; bit ops), <code>pack.yml</code> project manifests, precompiled
+                <code>.marlib</code> archives with <code>embed_*</code> resources, native stackless
+                <code>async</code>/<code>await</code>, debounced LSP server with warm IDE compilation, and the full
+                streaming <code>marstdlib</code> (<code>core</code>, <code>mario</code>, <code>strings</code>,
+                <code>fmt</code>, <code>collections</code>, <code>collections.pipeline</code>,
+                <code>collections.concurrent</code>, <code>mem</code>, <code>bytes</code>, <code>simd</code>,
+                <code>math</code> + <code>Big*</code>, <code>time</code>, <code>random</code>, <code>env</code>,
+                <code>os</code>, <code>process</code>, <code>compression</code>, <code>regex</code>,
+                <code>net</code> HTTP/1.1/2/3 + QUIC + TLS 1.3 + FTP + WebSocket, <code>security</code> + X.509/P-384,
+                <code>concurrent</code>, <code>reactive</code>, <code>json</code>/<code>yaml</code>/<code>xml</code>,
+                <code>image</code>, <code>audio</code>, <code>uuid</code>, <code>args</code>, <code>logging</code>,
+                <code>db</code>, <code>validation</code>, <code>testing</code>) are implemented and passing end-to-end
+                tests in the Stage 0 Java 25 + LLVM 21 bootstrap compiler. Next milestone: low-level self-hosting
+                primitives (<code>@Naked</code>, <code>threadlocal</code>) and Stage 1 self-hosting in Mar.
             </div>
 
             <h2 id="quick-tour">Quick Tour</h2>
@@ -185,16 +189,25 @@ int main() {
                     </thead>
                     <tbody>
                     <tr>
-                        <td><code>mar build &lt;file.mar&gt; [-o &lt;out&gt;] [-O0..O3] [--src &lt;dir&gt;] [--stdlib
-                            &lt;dir&gt;] [--target &lt;triple&gt;] [--no-cache] [--verify-ir] [--no-lld]
-                            [--timings]</code></td>
-                        <td>Compiles a single file or multifile project into a native executable (defaults to
-                            <code>-O2</code>, reusing the incremental on-disk cache).
+                        <td><code>mar init [--bin | --lib] [--name &lt;name&gt;] [dir]</code></td>
+                        <td>Scaffolds a new project with <code>pack.yml</code> and starter sources under
+                            <code>src/mar/</code> (executable binary or <code>.marlib</code> library).
                         </td>
                     </tr>
                     <tr>
-                        <td><code>mar run &lt;file.mar&gt; [-O0..O3] [--src &lt;dir&gt;] [--stdlib &lt;dir&gt;]
-                            [--no-cache] [--verify-ir] [--no-lld] [--timings] [-- &lt;args...&gt;]</code>
+                        <td><code>mar build [&lt;file.mar|dir|pack.yml&gt;] [-o &lt;out&gt;] [-O0..O3] [--src &lt;dir&gt;]
+                            [--stdlib &lt;dir&gt;] [--stdlib-lib &lt;file.marlib&gt;] [--lib &lt;path|dir|glob&gt;]
+                            [-l &lt;link&gt;] [--resources &lt;dir&gt;] [--target &lt;triple&gt;] [--no-cache]
+                            [--verify-ir] [--no-lld] [--timings]</code></td>
+                        <td>Compiles a file or <code>pack.yml</code> project into a native executable (or a
+                            <code>.marlib</code> archive when <code>kind: marlib</code>). Defaults to <code>-O2</code>
+                            and reuses precompiled <code>.marlib</code> objects and the incremental cache.
+                        </td>
+                    </tr>
+                    <tr>
+                        <td><code>mar run [&lt;file.mar|dir|pack.yml&gt;] [-O0..O3] [--src &lt;dir&gt;]
+                            [--stdlib &lt;dir&gt;] [--stdlib-lib &lt;file.marlib&gt;] [--lib &lt;path|dir|glob&gt;]
+                            [-l &lt;link&gt;] [--no-cache] [--verify-ir] [--no-lld] [--timings] [-- &lt;args...&gt;]</code>
                         </td>
                         <td>Compiles with fast dev defaults (<code>-O0</code> + cached <code>.obj</code>/<code>.exe</code>
                             and source-manifest fast path), executes the binary, and forwards arguments after
@@ -202,15 +215,33 @@ int main() {
                         </td>
                     </tr>
                     <tr>
-                        <td><code>mar ir &lt;file.mar&gt; [--src &lt;dir&gt;] [--stdlib &lt;dir&gt;] [--target
-                            &lt;triple&gt;]</code></td>
+                        <td><code>mar pack [&lt;dir|pack.yml&gt;] [-o &lt;out.marlib&gt;] [--src &lt;dir&gt;]
+                            [--resources &lt;dir&gt;] [--name &lt;name&gt;] [--version &lt;ver&gt;] [-O0..O3]</code></td>
+                        <td>Compiles a Mar library tree into a portable precompiled <code>.marlib</code> archive
+                            (containing <code>manifest.yml</code>, <code>sources/</code>, <code>objects/</code>, and
+                            <code>resources/</code>). See <a href="modules.html#pack-marlib">pack.yml &amp; .marlib</a>.
+                        </td>
+                    </tr>
+                    <tr>
+                        <td><code>mar precompile-stdlib [-o &lt;marstdlib.marlib&gt;] [-O0..O3] [--stdlib &lt;dir&gt;]
+                            [--target &lt;triple&gt;] [--timings]</code></td>
+                        <td>Precompiles all concrete <code>marstdlib</code> modules into a reusable
+                            <code>.marlib</code> archive (by default under <code>~/.mar/cache/stdlib/</code>, where
+                            future <code>mar run</code>/<code>mar build</code> commands auto-discover it).
+                        </td>
+                    </tr>
+                    <tr>
+                        <td><code>mar ir &lt;file.mar&gt; [--src &lt;dir&gt;] [--stdlib &lt;dir&gt;]
+                            [--stdlib-lib &lt;file.marlib&gt;] [--target &lt;triple&gt;]</code></td>
                         <td>Runs the frontend and prints generated LLVM IR to stdout.</td>
                     </tr>
                     <tr>
-                        <td><code>mar lsp [--stdio | --socket &lt;port&gt;] [--src &lt;dir&gt;] [--stdlib
-                            &lt;dir&gt;]</code></td>
-                        <td>Starts the editor-agnostic JSON-RPC 2.0 Language Server (also serving warm IDE
-                            <code>mar/compileForRun</code> and <code>mar/buildFile</code> requests).
+                        <td><code>mar lsp [--stdio | --socket &lt;port&gt;] [--src &lt;dir&gt;] [--stdlib &lt;dir&gt;]
+                            [--stdlib-lib &lt;file.marlib&gt;] [--debounce-ms &lt;ms&gt;] [--keep-cache]
+                            [--cache-dir &lt;dir&gt;]</code></td>
+                        <td>Starts the editor-agnostic JSON-RPC 2.0 Language Server with debounced diagnostics
+                            (default <code>180 ms</code>) and warm IDE <code>mar/compileForRun</code> /
+                            <code>mar/buildFile</code> requests.
                         </td>
                     </tr>
                     </tbody>
@@ -219,12 +250,14 @@ int main() {
 
             <h3 id="build-cache">Incremental Build Cache &amp; Performance Flags</h3>
             <p>Both <code>mar build</code> and <code>mar run</code> reuse a content-addressed on-disk cache under
-                <code>~/.mar/cache/</code> (overridable via <code>MAR_CACHE_DIR</code>) with four layers:
+                <code>~/.mar/cache/</code> (overridable via <code>MAR_CACHE_DIR</code>) with six layers:
                 <code>obj/</code> (native object files keyed by target triple, host CPU, opt level, and IR),
                 <code>ir/</code> (transitive IR cache for unchanged non-entry modules), <code>exe/</code> (cached
-                <code>run</code> binaries with automatic pruning), and <code>manifest/</code> (source-fingerprint
-                manifests that skip frontend, IR, LLVM emission, and linking on unchanged runs). Uncached modules emit
-                object files in parallel across available CPU cores.</p>
+                <code>run</code> binaries with automatic pruning), <code>manifest/</code> (source-fingerprint
+                manifests that skip frontend, IR, LLVM emission, and linking on unchanged runs),
+                <code>marlibs/</code> (extracted <code>.marlib</code> dependency cache), and <code>stdlib/</code>
+                (precompiled <code>marstdlib.marlib</code> archives, preserved across LSP restarts). Uncached modules
+                emit object files in parallel across available CPU cores.</p>
             <ul>
                 <li><code>--timings</code> &mdash; prints a per-phase millisecond breakdown (JVM startup, parse,
                     semantic, IR codegen, LLVM object emission, linking, and program execution) to <code>stderr</code>.
@@ -267,12 +300,20 @@ npx @vscode/vsce package</code></pre>
                 <pre><code class="lang-json">{
   "mar.lsp.command": "java",
   "mar.lsp.args": ["-jar", "/absolute/path/to/mar-compiler.jar"],
+  "mar.lsp.diagnosticsDebounceMs": 180,
+  "mar.stdlib.path": "/absolute/path/to/marstdlib/src/mar",
+  "mar.stdlib.marlib": "/absolute/path/to/marstdlib.marlib",
   "mar.run.useLsp": true,
   "mar.run.optLevel": "-O0",
   "mar.build.optLevel": "-O2",
   "mar.run.showTimings": false
 }</code></pre>
             </div>
+            <p>Pairing <code>mar.stdlib.marlib</code> with <code>mar.stdlib.path</code> gives the best of both worlds:
+                <strong>Run</strong> and <strong>Build</strong> reuse precompiled stdlib objects directly without
+                recompiling <code>marstdlib</code>, while <strong>Go To Definition</strong> and documentation hover open
+                the original <code>.mar</code> source files (and you can rebuild the archive anytime via the
+                <code>Mar: Precompile Standard Library</code> command).</p>
             <h2 id="naming-conventions">Naming Conventions</h2>
             <ul>
                 <li><strong>Free functions &amp; FFI bindings:</strong> <code>snake_case</code></li>

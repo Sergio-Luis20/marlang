@@ -2,6 +2,8 @@ import collections;
 import mario;
 import testing;
 
+extern long __mar_arc_live_count();
+
 struct CollectionStableItem {
   public int key;
   public int sequence;
@@ -107,12 +109,49 @@ void test_views_reflect_backing_storage_and_enforce_readonly() {
   assert_equals(30, backing[2]);
 }
 
+
+void test_linked_hash_map_collision_and_lru_arc_zero_leaks() {
+  long baseLive = __mar_arc_live_count();
+  {
+    // 1. Insertion-order map with guaranteed bucket collisions + rehashes, dropped without clear()
+    LinkedHashMap<string, string> m = new LinkedHashMap<string, string>(4ul, false);
+    for (int i = 0; i < 64; i++) {
+      m.put("key_\{i}", "val_\{i}");
+    }
+    assert_equals(64ul, m.size());
+    for (int i = 0; i < 64; i += 2) {
+      assert_equals("val_\{i}", m.get("key_\{i}"));
+    }
+    for (int i = 0; i < 16; i++) {
+      assert_true(m.remove("key_\{i}").isPresent);
+    }
+    assert_equals(48ul, m.size());
+  }
+  assert_equals(baseLive, __mar_arc_live_count());
+
+  {
+    // 2. LRU (accessOrder = true) map with heavy reordering + collisions, dropped without clear()
+    LinkedHashMap<string, string> lru = new LinkedHashMap<string, string>(4ul, true);
+    for (int i = 0; i < 48; i++) {
+      lru.put("lru_\{i}", "payload_\{i}");
+    }
+    // Reorder entries across buckets in reverse order
+    for (int i = 47; i >= 0; i--) {
+      assert_equals("payload_\{i}", lru.get("lru_\{i}"));
+    }
+    assert_equals("lru_47", lru.firstEntry().unwrap().key);
+    assert_equals("lru_0", lru.lastEntry().unwrap().key);
+  }
+  assert_equals(baseLive, __mar_arc_live_count());
+}
+
 int main() {
   test_binary_search_duplicate_bounds_and_empty_ranges();
   test_stable_sort_preserves_equal_key_order();
   test_priority_queue_duplicates_and_removal_contract();
   test_linked_hash_map_insertion_and_access_order();
   test_views_reflect_backing_storage_and_enforce_readonly();
+  test_linked_hash_map_collision_and_lru_arc_zero_leaks();
   stdout.println("Collections regression tests passed!");
   return 0;
 }

@@ -17,7 +17,7 @@
             <img src="assets/mar-logo.png" alt="M" width="64" height="64">
             <span>Mar Docs</span>
         </a>
-        <span class="version-pill">v0.1.6-alpha</span>
+        <span class="version-pill">v0.1.7-alpha</span>
     </div>
 
     <div class="search-wrap">
@@ -55,7 +55,7 @@
             </li>
             <li><a class="nav-link" href="concurrency.html">Concurrency &amp; Low-Level<span class="nav-sub">Lambdas, swap, synchronized, volatile, asm &amp; typeof</span></a>
             </li>
-            <li><a class="nav-link" href="modules.html">Modules &amp; Tooling<span class="nav-sub">Imports, @Platform, @Expect/@Actual, docs &amp; LSP</span></a>
+            <li><a class="nav-link" href="modules.html">Modules &amp; Tooling<span class="nav-sub">Imports, pack.yml, .marlib, @Platform &amp; LSP</span></a>
             </li>
         </ul>
     </nav>
@@ -299,8 +299,19 @@ weak Node[4] fixedObservers;                // Fixed-size array of weak referenc
                         <td><code>T[N]</code></td>
                         <td><code>[N x T]</code> inline value</td>
                         <td>Stack/inline fixed-size array copied by value. Supports positional <code>{ ... }</code>
-                            init, nested dims <code>int[2][3]</code>, structural <code>==</code>/<code>hashCode()</code>/<code>toString()</code>,
-                            and checked conversion from <code>T[]</code>/<code>Slice&lt;T&gt;</code>.
+                            init, <code>.buffer</code> raw pointer, nested dims <code>int[2][3]</code>, structural
+                            <code>==</code>/<code>hashCode()</code>/<code>toString()</code>, and checked conversion from
+                            <code>T[]</code>/<code>Slice&lt;T&gt;</code>.
+                        </td>
+                    </tr>
+                    <tr>
+                        <td><code>T[,]</code>, <code>T[,,]</code></td>
+                        <td>Contiguous ARC handle <code>{ T* buffer, [rank x ulong] dims }</code></td>
+                        <td>C#-style multi-dimensional rectangular array allocated in a single contiguous row-major
+                            ARC block via <code>new T[r, c, ...]</code> (with overflow guard). Supports
+                            <code>m[i, j]</code> with per-axis bounds checks (disabled in <code>unsafe</code>),
+                            <code>.rank</code>, <code>.dim(axis)</code>, <code>.length</code>, <code>.buffer</code>,
+                            <code>.clone()</code>, <code>.toArray()</code>, and row-major simplified <code>for</code>.
                         </td>
                     </tr>
                     </tbody>
@@ -316,7 +327,42 @@ Slice&lt;int&gt; tail = nums[2..];         // Keeps 'nums' buffer alive
 int[] copy = tail.toArray();         // Materializes an independent T[]
 Slice&lt;int&gt; clonedView = tail.clone();// Preserves exact type Slice&lt;int&gt;
 
-int[2][3] matrix = { { 1, 2, 3 }, { 4, 5, 6 } };</code></pre>
+int[2][3] fixedGrid = { { 1, 2, 3 }, { 4, 5, 6 } };
+
+// Contiguous heap rectangular matrix (single ARC allocation, row-major)
+double[,] grid = new double[3, 4];
+grid[1, 2] = 9.5;
+ulong rows = grid.dim(0);            // 3
+ulong cols = grid.dim(1);            // 4
+double[] flat = grid.toArray();      // Flat 12-element copy</code></pre>
+            </div>
+
+            <h2 id="foreach-and-discard">Simplified <code>for</code> Loops &amp; Discard (<code>_</code>)</h2>
+            <p>Mar supports concise, zero-copy <code>for (T x : source)</code> and indexed
+                <code>for (ulong i, T x : source)</code> loops across built-in arrays (<code>T[]</code>,
+                <code>Slice&lt;T&gt;</code>, <code>T[N]</code>, <code>T[M][N]</code>, <code>T[,]</code>), UTF-8
+                <code>string</code> (decoding Unicode scalar <code>char</code> values directly without allocating a
+                <code>char[]</code>), and any type conforming to <code>ReadOnlyIterable&lt;T&gt;</code> /
+                <code>iterator()</code>:</p>
+            <div class="code-block">
+                <div class="code-header"><span>Simplified for loops and unnamed discard _</span>
+                    <button class="copy-btn" type="button">Copy</button>
+                </div>
+                <pre><code class="lang-mar">for (var ch : "Olá 🚀") {          // Infers 'char', zero-copy UTF-8 decode
+    // ...
+}
+
+for (ulong idx, var val : grid) {  // Row-major traversal over T[,]
+    // ...
+}
+
+// Unnamed discard '_' works in locals, try-with-resources, parameters, for, catch, patterns, and assignments:
+_ = computeSideEffect();
+try {
+    riskyOp();
+} catch (IOException _) {
+    // Intentionally ignore exception variable without unused-variable noise
+}</code></pre>
             </div>
 
             <nav class="pager" aria-label="Page navigation">

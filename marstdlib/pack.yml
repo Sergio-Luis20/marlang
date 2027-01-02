@@ -1,0 +1,15 @@
+package:
+  name: marstdlib
+  version: 0.1.7
+  kind: marlib # bin | marlib  (futuro: staticlib | sharedlib)
+  # entry: src/main.mar # obrigatório para bin; opcional para marlib (exporta src/)
+  src: src
+
+build:
+  opt: O2
+  out_dir: build # diretório onde o artefato final será gravado
+  links: [] # bibliotecas C/sistema extras (ex.: sqlite3)
+
+
+# dependencies:
+#   - libs/*.marlib # glob ou diretório (ex.: libs/) ou caminho direto (.marlib)

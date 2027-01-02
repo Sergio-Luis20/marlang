@@ -2,7 +2,7 @@
   "name": "mar-lang",
   "displayName": "Mar Language Support",
   "description": "Syntax highlighting and LSP client for the Mar programming language.",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "publisher": "mar-lang",
   "icon": "images/mar-icon.png",
   "engines": {
@@ -16,15 +16,21 @@
     "onCommand:mar.restartServer",
     "onCommand:mar.runFile",
     "onCommand:mar.runFileWithOptimization",
-    "onCommand:mar.buildFile"
+    "onCommand:mar.buildFile",
+    "onCommand:mar.precompileStdlib"
   ],
   "main": "./out/extension.js",
   "contributes": {
     "languages": [
       {
         "id": "mar",
-        "aliases": ["Mar", "mar"],
-        "extensions": [".mar"],
+        "aliases": [
+          "Mar",
+          "mar"
+        ],
+        "extensions": [
+          ".mar"
+        ],
         "configuration": "./language-configuration.json",
         "icon": {
           "light": "./images/mar-icon.png",
@@ -57,6 +63,10 @@
         "command": "mar.buildFile",
         "title": "Mar: Build File",
         "icon": "$(tools)"
+      },
+      {
+        "command": "mar.precompileStdlib",
+        "title": "Mar: Precompile Standard Library"
       }
     ],
     "menus": {
@@ -169,6 +179,22 @@
           "type": "boolean",
           "default": false,
           "description": "Log detailed compilation phase timings (to the Mar Language Server output channel in LSP mode, or '--timings' in CLI mode)."
+        },
+        "mar.stdlib.path": {
+          "type": "string",
+          "default": "",
+          "description": "Optional path to the Mar standard library source directory (e.g. 'marstdlib' or 'marstdlib/src/mar'), passed as '--stdlib <dir>' for Go To Definition, documentation hover, and compilation."
+        },
+        "mar.stdlib.marlib": {
+          "type": "string",
+          "default": "",
+          "description": "Optional path to a precompiled 'marstdlib.marlib' archive, passed as '--stdlib-lib <file>' so Run/Build reuse precompiled stdlib objects without recompiling stdlib sources (pair with 'mar.stdlib.path' to jump directly to source files on Go To Definition)."
+        },
+        "mar.lsp.diagnosticsDebounceMs": {
+          "type": "number",
+          "default": 180,
+          "minimum": 0,
+          "description": "Delay in milliseconds after typing before the Mar Language Server runs semantic analysis and publishes diagnostics (0 = immediate on every keystroke)."
         }
       }
     }

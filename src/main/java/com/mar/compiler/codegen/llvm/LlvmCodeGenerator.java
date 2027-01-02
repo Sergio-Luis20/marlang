@@ -1234,6 +1234,12 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
 
     @Override
     public LlvmValue visitVariableDeclarationStatement(VariableDeclarationStatement stmt, CodegenContext ctx) {
+        Optional<BinaryExpression> reinterpretedBin = model.getReinterpretedBinaryStatement(stmt);
+        if (reinterpretedBin.isPresent()) {
+            ctx.consumePendingLabel();
+            arcGen.runInTempScope(ctx, () -> eval(reinterpretedBin.get(), ctx));
+            return LlvmValue.VOID;
+        }
         if (ctx.isAsyncPoll()) {
             return asyncGen.emitAsyncLocalVarDecl(stmt, ctx);
         }

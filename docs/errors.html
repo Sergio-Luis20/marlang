@@ -17,7 +17,7 @@
             <img src="assets/mar-logo.png" alt="M" width="64" height="64">
             <span>Mar Docs</span>
         </a>
-        <span class="version-pill">v0.1.6-alpha</span>
+        <span class="version-pill">v0.1.7-alpha</span>
     </div>
 
     <div class="search-wrap">
@@ -55,7 +55,7 @@
             </li>
             <li><a class="nav-link" href="concurrency.html">Concurrency &amp; Low-Level<span class="nav-sub">Lambdas, swap, synchronized, volatile, asm &amp; typeof</span></a>
             </li>
-            <li><a class="nav-link" href="modules.html">Modules &amp; Tooling<span class="nav-sub">Imports, @Platform, @Expect/@Actual, docs &amp; LSP</span></a>
+            <li><a class="nav-link" href="modules.html">Modules &amp; Tooling<span class="nav-sub">Imports, pack.yml, .marlib, @Platform &amp; LSP</span></a>
             </li>
         </ul>
     </nav>
@@ -135,8 +135,11 @@ void work() {
                     and <code>toString()</code>.
                 </li>
                 <li><code>Throwable</code> provides <code>getStackTrace()</code>, <code>fillInStackTrace()</code>,
-                    <code>formatStackTrace()</code>, and <code>printStackTrace()</code> (writing formatted traces
-                    including <code>Caused by:</code> and <code>Suppressed:</code> chains to <code>stderr</code>).
+                    <code>formatStackTrace()</code>, <code>printStackTrace()</code> (writing to <code>stderr</code>),
+                    and <code>printStackTrace(TextSink)</code> (streaming directly to any <code>OutputStream</code>,
+                    <code>Writer</code>, or <code>StringBuilder</code>) with module-qualified exception headers
+                    (e.g. <code>mario.IOException: ...</code>), <code>Caused by:</code>, and <code>Suppressed:</code>
+                    chains.
                 </li>
                 <li>Uncaught exceptions print the full formatted trace before terminating.</li>
             </ul>

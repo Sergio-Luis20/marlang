@@ -649,6 +649,25 @@ public final class BuildCache {
      *
      * <p>Locked files (e.g., an executable currently running on Windows) are skipped silently.
      */
+
+    /**
+     * Deletes transient per-session cache subdirectories ({@code obj/}, {@code ir/}, {@code exe/},
+     * {@code manifest/}, {@code libs/}) while preserving {@code stdlib/} (precompiled
+     * {@code marstdlib.marlib} archives) so closing the LSP never forces stdlib recompilation.
+     */
+    public static void clearTransientCacheBestEffort(Path cacheRoot) {
+        if (cacheRoot == null) {
+            return;
+        }
+        Path norm = cacheRoot.toAbsolutePath().normalize();
+        if (norm.getParent() == null || Files.isSymbolicLink(norm) || !Files.isDirectory(norm)) {
+            return;
+        }
+        for (String sub : List.of("obj", "ir", "exe", "manifest", "marlibs")) {
+            clearCacheDirectoryBestEffort(norm.resolve(sub));
+        }
+    }
+
     public static void clearCacheDirectoryBestEffort(Path cacheRoot) {
         if (cacheRoot == null) {
             return;

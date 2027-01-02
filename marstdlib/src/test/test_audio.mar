@@ -140,9 +140,36 @@ void test_wav_codec_all_formats_streams_and_chunk_skipping() {
   assert_throws<AudioException>(() -> { WAV.decode(extWav[0..60]); }); // missing data chunk
 }
 
+
+void test_wav_streaming_inspect_decode_encode() {
+  AudioBuffer src = new AudioBuffer(AudioFormat.cdStereo(), 64ul);
+  for (ulong f = 0; f < 64ul; f++) {
+    src.setSampleFloat(f, 0u16, 0.25f);
+    src.setSampleFloat(f, 1u16, -0.25f);
+  }
+  ByteArrayOutputStream sink = new ByteArrayOutputStream(64ul);
+  WAV.encode(src, sink);
+  ubyte[] wavBytes = sink.toByteArray();
+
+  // Streaming inspect must not consume the PCM data payload!
+  try (ByteArrayInputStream in = new ByteArrayInputStream(wavBytes)) {
+    AudioInfo info = WAV.inspect(in);
+    assert_equals(src.format, info.format);
+    assert_equals(64ul, info.frameCount);
+    assert_equals(src.data.length, in.remaining);
+  }
+
+  // Streaming decode directly into AudioBuffer
+  try (ByteArrayInputStream in = new ByteArrayInputStream(wavBytes)) {
+    AudioBuffer decoded = WAV.decode(in);
+    assert_equals(src, decoded);
+  }
+}
+
 int main() {
   test_audio_buffer_dsp_and_conversions();
   test_wav_codec_all_formats_streams_and_chunk_skipping();
+  test_wav_streaming_inspect_decode_encode();
   stdout.println("ALL audio & WAV tests passed!");
   return 0;
 }

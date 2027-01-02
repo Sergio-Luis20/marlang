@@ -7,7 +7,8 @@ enum X509KeyAlgorithm : ubyte {
   UNKNOWN = 0,
   RSA     = 1,
   EC_P256 = 2,
-  ED25519 = 3
+  ED25519 = 3,
+  EC_P384 = 4
 }
 
 /** Signature algorithm used to sign an X.509 certificate. */
@@ -21,7 +22,9 @@ enum X509SignatureAlgorithm : ubyte {
   RSA_PSS_SHA384   = 6,
   RSA_PSS_SHA512   = 7,
   ECDSA_P256_SHA256 = 8,
-  ED25519          = 9
+  ED25519          = 9,
+  ECDSA_SHA384     = 10,
+  ECDSA_SHA512     = 11
 }
 
 private long x509_utc_civil_to_epoch(long year, long month, long day, long hour, long minute, long second) {
@@ -89,6 +92,8 @@ private X509SignatureAlgorithm x509_parse_sig_alg(Asn1Reader algSeq) {
   if (oid == OID_SHA384_WITH_RSA)   return X509SignatureAlgorithm.RSA_PKCS1_SHA384;
   if (oid == OID_SHA512_WITH_RSA)   return X509SignatureAlgorithm.RSA_PKCS1_SHA512;
   if (oid == OID_ECDSA_WITH_SHA256) return X509SignatureAlgorithm.ECDSA_P256_SHA256;
+  if (oid == OID_ECDSA_WITH_SHA384) return X509SignatureAlgorithm.ECDSA_SHA384;
+  if (oid == OID_ECDSA_WITH_SHA512) return X509SignatureAlgorithm.ECDSA_SHA512;
   if (oid == OID_ED25519)           return X509SignatureAlgorithm.ED25519;
 
   if (oid == OID_RSASSA_PSS) {
@@ -465,6 +470,9 @@ class X509Certificate {
         if (curveOid == OID_PRIME256V1) {
           keyAlg = X509KeyAlgorithm.EC_P256;
           ecPub = pkBits;
+        } else if (curveOid == OID_SECP384R1) {
+          keyAlg = X509KeyAlgorithm.EC_P384;
+          ecPub = pkBits;
         }
       }
     } else if (pkOid == OID_ED25519) {
@@ -739,8 +747,29 @@ class X509Certificate {
         return issuer.keyAlgVal == X509KeyAlgorithm.RSA && issuer.rsaPubVal != null
           && rsa_pss_verify(issuer.rsaPubVal, HashAlgorithm.SHA512, tbsDer, sigBytesVal);
       case X509SignatureAlgorithm.ECDSA_P256_SHA256:
-        return issuer.keyAlgVal == X509KeyAlgorithm.EC_P256
-          && p256_ecdsa_verify_der(issuer.ecPubVal, tbsDer, sigBytesVal);
+        if (issuer.keyAlgVal == X509KeyAlgorithm.EC_P256) {
+          return p256_ecdsa_verify_der(issuer.ecPubVal, tbsDer, sigBytesVal);
+        }
+        if (issuer.keyAlgVal == X509KeyAlgorithm.EC_P384) {
+          return p384_ecdsa_verify_der(issuer.ecPubVal, HashAlgorithm.SHA256, tbsDer, sigBytesVal);
+        }
+        return false;
+      case X509SignatureAlgorithm.ECDSA_SHA384:
+        if (issuer.keyAlgVal == X509KeyAlgorithm.EC_P384) {
+          return p384_ecdsa_verify_der(issuer.ecPubVal, HashAlgorithm.SHA384, tbsDer, sigBytesVal);
+        }
+        if (issuer.keyAlgVal == X509KeyAlgorithm.EC_P256) {
+          return p256_ecdsa_verify_der(issuer.ecPubVal, HashAlgorithm.SHA384, tbsDer, sigBytesVal);
+        }
+        return false;
+      case X509SignatureAlgorithm.ECDSA_SHA512:
+        if (issuer.keyAlgVal == X509KeyAlgorithm.EC_P384) {
+          return p384_ecdsa_verify_der(issuer.ecPubVal, HashAlgorithm.SHA512, tbsDer, sigBytesVal);
+        }
+        if (issuer.keyAlgVal == X509KeyAlgorithm.EC_P256) {
+          return p256_ecdsa_verify_der(issuer.ecPubVal, HashAlgorithm.SHA512, tbsDer, sigBytesVal);
+        }
+        return false;
       case X509SignatureAlgorithm.ED25519:
         return issuer.keyAlgVal == X509KeyAlgorithm.ED25519
           && ed25519_verify(issuer.ecPubVal, tbsDer, sigBytesVal);
@@ -905,7 +934,7 @@ class TrustStore {
         throw new SecurityException("Certificate chain DN mismatch between '\{child.subjectCommonName}' and '\{parent.subjectCommonName}'");
       }
       if (!child.verifySignedBy(parent)) {
-        throw new SecurityException("Invalid certificate signature on '\{child.subjectCommonName}'");
+        throw new SecurityException("Invalid certificate signature on '\{child.subjectCommonName}' (sigAlg=\{child.signatureAlgorithm}, issuer='\{parent.subjectCommonName}', issuerKeyAlg=\{parent.keyAlgorithm})");
       }
 
       if (containsExactCert(parent)) {

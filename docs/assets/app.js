@@ -376,6 +376,30 @@
             "desc": "Directory-inferred modules, directional visibility, intra-project cyclic imports, public import re-exports, multifile import child/parent handshakes, cross-target compilation, and LSP."
         },
         {
+            "title": "Projects, pack.yml & Precompiled Libraries (.marlib)",
+            "page": "Modules & Tooling",
+            "url": "modules.html#pack-marlib",
+            "desc": "Declarative pack.yml project manifests, mar init, mar pack, mar precompile-stdlib, --stdlib-lib, .marlib ZIP archive format (manifest.yml, sources, objects, resources), and mar.stdlib.marlib in VS Code."
+        },
+        {
+            "title": "Compile-Time Resource Embedding (embed_*)",
+            "page": "Modules & Tooling",
+            "url": "modules.html#embed-resources",
+            "desc": "Embed static bytes, strings, directories, and virtual EmbeddedFileSystem into .rodata via embed_bytes, embed_string, embed_dir, and embed_fs."
+        },
+        {
+            "title": "Simplified for Loops & Discard (_)",
+            "page": "Types & Literals",
+            "url": "types.html#foreach-and-discard",
+            "desc": "Zero-copy for (T x : source), indexed for (ulong i, T x : source), contiguous rectangular arrays T[,], and unnamed discard variable _."
+        },
+        {
+            "title": "Direct Dynamic Chaining (DynamicValue)",
+            "page": "Dummies",
+            "url": "dummies.html#dynamic-chaining",
+            "desc": "Chained field reads, safe navigation (?.), slice/map indexing, .length, and in-place mutations on dynamic dummy values from JSON.parse/YAML.parse/XML.parse."
+        },
+        {
             "title": "Standard Library (marstdlib)",
             "page": "Modules & Tooling",
             "url": "modules.html#marstdlib",
@@ -526,7 +550,7 @@
     // 6. Lightweight Mar syntax highlighter
     const MAR_KEYWORDS = new Set([
         "public", "private", "protected", "internal", "family", "static", "const", "weak", "volatile",
-        "abstract", "sealed", "nonsealed", "default", "extern", "synchronized", "record", "pack",
+        "abstract", "sealed", "nonsealed", "default", "extern", "synchronized", "record", "when",
         "class", "struct", "union", "interface", "enum", "annotation", "dummy", "extends", "implements",
         "permits", "import", "child", "parent", "as", "is", "has", "new", "this", "super", "null", "true", "false",
         "if", "else", "while", "do", "for", "switch", "case", "break", "continue", "return", "yield",
@@ -569,7 +593,19 @@
     "Ipv4Addr","Ipv6Addr","IpAddr","SocketAddr","TcpStream","TcpListener","UdpSocket",
     "AsyncTcpStream","AsyncTcpListener","TlsStream","TlsConfig","ProxyConfig",
     "Sha256","Sha512","Blake2b","Hmac","AesGcm","ChaCha20Poly1305","X509Certificate","TrustStore",
-    "Publisher","Subscriber","Subscription","Processor","Flow","SubmissionPublisher","BackpressureStrategy"
+    "Publisher","Subscriber","Subscription","Processor","Flow","SubmissionPublisher","BackpressureStrategy",
+    "Enum","EnumSet","EnumMap","BiMap","HashBiMap","ReadOnlyIterable","ReadOnlyIterator",
+    "Hashable","HashBuilder","SipHasher","FxHasher","TreeCodec","TextSource","EmbeddedEntry","EmbeddedFileSystem",
+    "DataInputStream","DataOutputStream","PipedInputStream","PipedOutputStream","LimitedInputStream",
+    "CountingInputStream","CountingOutputStream","NullInputStream","NullOutputStream","TeeOutputStream",
+    "SequenceInputStream","PushbackInputStream","HashingInputStream","HashingOutputStream",
+    "HttpClient","HttpClientConfig","HttpServer","HttpServerConfig","HttpRequest","HttpResponse",
+    "HttpHeaders","HttpMethod","MultipartForm","MultipartPart","WebSocket","Http2Client","Http3Client","FtpClient",
+    "Regex","Match","JsonValue","JsonCodec","JSON","YamlValue","YamlCodec","YAML","XmlNode","XmlCodec","XML",
+    "Image","ImageInfo","Color","PixelFormat","ImageCodec","PngCodec","PNG",
+    "AudioBuffer","AudioFormat","AudioInfo","AudioCodec","WavCodec","WAV",
+    "Uuid","ArgumentParser","Logger","Connection","PreparedStatement","ResultSet",
+    "CpuFeatures","SimdMask","U8x16","I32x4","F32x4","F64x2","U8x32","F32x8","F64x4"
   ]);
 
     const MAR_TOKEN_RE = new RegExp(

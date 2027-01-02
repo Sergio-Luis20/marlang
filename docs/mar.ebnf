@@ -89,7 +89,7 @@ TopLevelDecl
 (*       level and on local variables).                                       *)
 (*       'record' is restricted exclusively to 'struct' and 'class'           *)
 (*       declarations ('record struct', 'record class').                      *)
-(*       'pack' is restricted exclusively to type declarations                *)
+(*       Unpadded 1-byte layout uses the '@Pack' annotation on type decls.    *)
 (*       (struct/union/class/dummy), never on fields, parameters, or locals.  *)
 (*       'default' is restricted to instance methods of an interface (allows  *)
 (*       bodyless default methods returning void/primitives/nullable refs).   *)
@@ -151,7 +151,6 @@ Modifier
     | 'nonsealed'
     | 'default'                    (* interface instance methods only *)
     | 'record'                     (* 'struct' and 'class' declarations only *)
-    | 'pack'                       (* 'struct', 'union', 'class', and 'dummy' declarations only *)
     | 'volatile'                   (* seq_cst atomic happens-before semantics on variables/fields; also in 'asm' *)
     | 'synchronized'               (* reentrant monitor on class instance methods or static methods *)
     | 'async'                      (* stackless async function/method returning Promise<T> (or Promise<Unit> for async void) *)
@@ -510,6 +509,7 @@ NonFunctionSuffix
     | '?'                          (* OptionalType: native stack optional T? for value types *)
     | '[]' [ 'const' ]             (* ArrayType: 16-byte slice / fat pointer *)
     | '[' IntegerLiteral ']'       (* ArrayType (fixed-size): value array T[N] *)
+    | '[' ',' { ',' } ']'          (* RectangularArrayType: contiguous multi-dim ARC array T[,], T[,,], ... *)
     ;
 
 TypeSuffix
@@ -588,6 +588,11 @@ DoWhileStmt
 
 ForStmt
     = 'for' '(' [ ForInitializer ] ';' [ Expression ] ';' [ ExpressionList ] ')' Statement
+    | 'for' '(' [ ForEachVar ',' ] ForEachVar ':' Expression ')' Statement  (* simplified for-each / indexed for-each *)
+    ;
+
+ForEachVar
+    = { 'const' | 'weak' } Type IDENTIFIER                                  (* IDENTIFIER may be '_' discard *)
     ;
 
 ForInitializer
@@ -607,7 +612,8 @@ SwitchCase
     ;
 
 CaseHeader
-    = 'case' Expression { ',' Expression }
+    = 'case' Type [ IDENTIFIER ] [ 'when' Expression ]                      (* type pattern with optional binding / '_' and contextual 'when' guard *)
+    | 'case' Expression { ',' Expression } [ 'when' Expression ]
     | 'default'
     ;
 
@@ -826,7 +832,7 @@ PostfixOp
     | '<' TypeArgList '>' '.' IDENTIFIER             (* static member access on generic type *)
     | '(' [ ArgumentList ] ')'                       (* call *)
     | '!'                                            (* non-null assertion *)
-    | '[' Expression ']'                             (* indexing: T[], Slice<T>, T[N], T*, or Indexable/WritableIndexable *)
+    | '[' Expression { ',' Expression } ']'          (* indexing: T[], Slice<T>, T[N], T[,], T*, or Indexable/WritableIndexable *)
     | '[' [ Expression ] '..' [ Expression ] ']'     (* slicing: T[]/Slice<T>/T[N] -> Slice<T>, T* -> T[], or Sliceable/WritableSliceable *)
     | '++'
     | '--'
@@ -872,7 +878,7 @@ BlockExpr
 (* pointer array of size 'n'.                                                 *)
 NewExpr
     = 'new' '(' Expression ')'
-    | 'new' Type '[' Expression ']'
+    | 'new' Type '[' Expression { ',' Expression } ']'  (* 1D heap slice T[] or contiguous rectangular T[,] *)
     | 'new' NonFunctionType '(' [ ArgumentList ] ')'
     | 'new' [ NonFunctionType ] ( InitializerExpr | '{' '}' )
     ;

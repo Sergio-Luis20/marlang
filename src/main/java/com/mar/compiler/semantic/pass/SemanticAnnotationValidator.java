@@ -178,6 +178,19 @@ final class SemanticAnnotationValidator {
                 }
                 return true;
             }
+            case "Pack" -> {
+                if (target != AnnotationTarget.TYPE) {
+                    model.diagnostics().error(
+                            "E2052",
+                            use.pos(),
+                            "'@Pack' can only be applied to 'struct', 'union', 'class', or 'dummy' declarations."
+                    );
+                }
+                if (!use.arguments().isEmpty()) {
+                    model.diagnostics().error("E2056", use.pos(), "'@Pack' does not accept any arguments.");
+                }
+                return true;
+            }
             case "FullArgs" -> {
                 if (target != AnnotationTarget.FUNCTION) {
                     model.diagnostics().error(

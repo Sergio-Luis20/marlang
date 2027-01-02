@@ -2,6 +2,7 @@ import compression;
 import mario;
 import mem;
 import random;
+import strings;
 import testing;
 
 private void assert_bytes_equal(Slice<const ubyte> expected, Slice<const ubyte> actual) {
@@ -461,6 +462,45 @@ void test_zip_filesystem() {
   }
 }
 
+
+void test_zip_streaming_open_add_and_extract() {
+  StringBuilder sb = new StringBuilder(4096ul);
+  for (int i = 0; i < 200; i++) {
+    sb.append("streaming-zip-line-\{i}-payload!\n");
+  }
+  string bigText = sb.toString();
+
+  ZipArchive z = ZipArchive.create();
+  try (ByteArrayInputStream src = new ByteArrayInputStream(bigText.toBytes())) {
+    z.addEntry("docs/big.txt", src);
+  }
+  try (ByteArrayInputStream rawSrc = new ByteArrayInputStream("stored-stream".toBytes())) {
+    z.addEntry("raw.txt", rawSrc, ZipCompressionMethod.STORED, CompressionLevel.NONE);
+  }
+
+  ubyte[] archiveBytes = z.toBytes();
+  ZipArchive loaded = ZipArchive.fromBytes(archiveBytes);
+
+  // Streaming read via openEntry() with incremental CRC-32 + size check
+  try (InputStream in = loaded.openEntry("docs/big.txt"); ByteArrayOutputStream out = new ByteArrayOutputStream(256ul)) {
+    ulong n = in.transferTo(out);
+    assert_equals(bigText.length, n);
+    assert_equals(bigText, out.toString());
+  }
+  try (InputStream in2 = loaded.openEntry("raw.txt")) {
+    assert_equals("stored-stream", string.fromBytes(in2.readAllBytes()));
+  }
+
+  // Anti-zip-bomb limit enforced on streaming openEntry
+  assert_throws<CompressionException>(() -> { loaded.openEntry("docs/big.txt", 32ul); });
+
+  // Streaming extractTo into MemoryFileSystem
+  MemoryFileSystem mfs = new MemoryFileSystem();
+  loaded.extractTo(mfs, Path.of("/out"));
+  assert_equals(bigText, mfs.readAllText(Path.of("/out/docs/big.txt")));
+  assert_equals("stored-stream", mfs.readAllText(Path.of("/out/raw.txt")));
+}
+
 int main() {
   test_checksums();
   test_deflate_golden_vectors();
@@ -471,6 +511,7 @@ int main() {
   test_compression_streams();
   test_zip_golden_and_archive_api();
   test_zip_filesystem();
+  test_zip_streaming_open_add_and_extract();
   stdout.println("ALL compression tests passed!");
   return 0;
 }

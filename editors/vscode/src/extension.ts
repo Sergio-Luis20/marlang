@@ -57,14 +57,16 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     vscode.commands.registerCommand("mar.runFileWithOptimization", () =>
       runFileWithOptimizationPrompt()
     ),
-    vscode.commands.registerCommand("mar.buildFile", () => runCompilerCommand("build"))
+    vscode.commands.registerCommand("mar.buildFile", () => runCompilerCommand("build")),
+    vscode.commands.registerCommand("mar.precompileStdlib", () => runPrecompileStdlibCommand())
   );
 
   context.subscriptions.push(
     vscode.workspace.onDidChangeConfiguration((event) => {
       if (
-        event.affectsConfiguration("mar.lsp") &&
-        !event.affectsConfiguration("mar.lsp.trace.server")
+        (event.affectsConfiguration("mar.lsp") &&
+          !event.affectsConfiguration("mar.lsp.trace.server")) ||
+        event.affectsConfiguration("mar.stdlib")
       ) {
         enqueue(() => restartClient());
       }
@@ -125,7 +127,10 @@ async function startClient(): Promise<void> {
     documentSelector: [{ scheme: "file", language: "mar" }],
     outputChannel,
     synchronize: {
-      fileEvents: vscode.workspace.createFileSystemWatcher("**/*.mar"),
+      fileEvents: [
+        vscode.workspace.createFileSystemWatcher("**/*.mar"),
+        vscode.workspace.createFileSystemWatcher("**/pack.yml"),
+      ],
     },
   };
 
@@ -189,15 +194,25 @@ function buildServerOptions(
   const command = config.get<string>("command", "mar");
   const extraArgs = config.get<string[]>("args", []);
   const rawSourceRoot = config.get<string>("sourceRoot", "").trim();
+  const debounceMs = Math.max(0, Math.floor(config.get<number>("diagnosticsDebounceMs", 180)));
+  const stdlibConfig = vscode.workspace.getConfiguration("mar.stdlib");
+  const resolvedStdlibDir = resolveConfiguredPath(stdlibConfig.get<string>("path", ""), cwd);
+  const resolvedStdlibArchive = resolveConfiguredPath(stdlibConfig.get<string>("marlib", ""), cwd);
 
   const args = [...extraArgs, "lsp", "--stdio"];
   if (rawSourceRoot.length > 0) {
-    const resolvedRoot =
-      !path.isAbsolute(rawSourceRoot) && cwd
-        ? path.resolve(cwd, rawSourceRoot)
-        : rawSourceRoot;
-    args.push("--src", resolvedRoot);
+    const resolvedRoot = resolveConfiguredPath(rawSourceRoot, cwd);
+    if (resolvedRoot) {
+      args.push("--src", resolvedRoot);
+    }
   }
+  if (resolvedStdlibDir) {
+    args.push("--stdlib", resolvedStdlibDir);
+  }
+  if (resolvedStdlibArchive) {
+    args.push("--stdlib-lib", resolvedStdlibArchive);
+  }
+  args.push("--debounce-ms", String(debounceMs));
 
   outputChannel?.appendLine(`Starting Mar LSP: ${command} ${args.join(" ")}`);
   return {
@@ -401,9 +416,19 @@ function runViaCli(
   const command = lspConfig.get<string>("command", "mar");
   const extraArgs = lspConfig.get<string[]>("args", []);
 
+  const stdlibConfig = vscode.workspace.getConfiguration("mar.stdlib");
+  const resolvedStdlibDir = resolveConfiguredPath(stdlibConfig.get<string>("path", ""), cwd);
+  const resolvedStdlibArchive = resolveConfiguredPath(stdlibConfig.get<string>("marlib", ""), cwd);
+
   const args = [...extraArgs, action, filePath, optLevel];
   if (resolvedRoot) {
     args.push("--src", resolvedRoot);
+  }
+  if (resolvedStdlibDir) {
+    args.push("--stdlib", resolvedStdlibDir);
+  }
+  if (resolvedStdlibArchive) {
+    args.push("--stdlib-lib", resolvedStdlibArchive);
   }
   if (showTimings) {
     args.push("--timings");
@@ -448,4 +473,36 @@ function formatShellCommand(command: string, args: string[]): string {
   const quotePosix = (s: string) =>
     /^[A-Za-z0-9_./:=+-]+$/.test(s) ? s : `'${s.replace(/'/g, "'\\''")}'`;
   return [quotePosix(command), ...args.map(quotePosix)].join(" ");
+}
+
+function resolveConfiguredPath(raw: string, cwd: string | undefined): string | undefined {
+  const trimmed = (raw || "").trim();
+  if (trimmed.length === 0) {
+    return undefined;
+  }
+  return !path.isAbsolute(trimmed) && cwd ? path.resolve(cwd, trimmed) : trimmed;
+}
+
+function runPrecompileStdlibCommand(): void {
+  const workspaceFolder = vscode.workspace.workspaceFolders?.[0];
+  const cwd = workspaceFolder?.uri.fsPath ?? process.cwd();
+  const lspConfig = vscode.workspace.getConfiguration("mar.lsp");
+  const stdlibConfig = vscode.workspace.getConfiguration("mar.stdlib");
+  const command = lspConfig.get<string>("command", "mar");
+  const extraArgs = lspConfig.get<string[]>("args", []);
+  const resolvedStdlibDir = resolveConfiguredPath(stdlibConfig.get<string>("path", ""), cwd);
+  const resolvedStdlibArchive = resolveConfiguredPath(stdlibConfig.get<string>("marlib", ""), cwd);
+
+  const args = [...extraArgs, "precompile-stdlib"];
+  if (resolvedStdlibDir) {
+    args.push("--stdlib", resolvedStdlibDir);
+  }
+  if (resolvedStdlibArchive) {
+    args.push("-o", resolvedStdlibArchive);
+  }
+  args.push("--timings");
+
+  const terminal = vscode.window.activeTerminal ?? getOrCreateRunTerminal(cwd);
+  terminal.show(false);
+  terminal.sendText(formatShellCommand(command, args), true);
 }
